@@ -27,4 +27,5 @@ pub mod session;
 pub mod stash;
 pub mod status;
 pub mod tab_reorder;
+pub mod workspace;
 pub mod undo;
