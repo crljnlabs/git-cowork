@@ -1,0 +1,43 @@
+#!/bin/bash
+# Screenshot of the app in a hidden KWin (nothing opens on your desktop).
+#
+#   scripts/snapshot.sh OUT.png [--scale 2] [--size 1440x900] [--wait 6] -- [app args…]
+#
+# Example: scripts/snapshot.sh /tmp/dark.png --scale 2 -- git-cowork --dark
+set -euo pipefail
+out="$(realpath -m "$1")"; shift
+scale=1 size=1440x900 wait=6
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --scale) scale="$2"; shift 2 ;;
+    --size) size="$2"; shift 2 ;;
+    --wait) wait="$2"; shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+root="$(cd "$(dirname "$0")/.." && pwd)"
+app="${APP:-$root/target/release/git-cowork}"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+args=""
+for a in "$@"; do
+  case "$a" in /*|--*) args+=" $(printf %q "$a")" ;; *) args+=" $(printf %q "$root/$a")" ;; esac
+done
+cat > "$tmp/inner.sh" <<INNER
+#!/bin/bash
+"$app"$args > "$tmp/app.log" 2>&1 &
+p=\$!
+sleep $wait
+spectacle -b -n -f -o "$out" > "$tmp/spectacle.log" 2>&1
+sleep 1
+kill \$p
+INNER
+chmod +x "$tmp/inner.sh"
+timeout 90 dbus-run-session kwin_wayland --virtual --socket "gc-snapshot-$$" \
+  --width "${size%x*}" --height "${size#*x}" --scale "$scale" \
+  --exit-with-session "$tmp/inner.sh" > "$tmp/kwin.log" 2>&1 || true
+if [ ! -s "$out" ]; then
+  echo "no screenshot; app log:" >&2; cat "$tmp/app.log" >&2; exit 1
+fi
+echo "$out"

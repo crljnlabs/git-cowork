@@ -31,7 +31,23 @@ fn main() {
     } else {
         None
     };
-    let path = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    // --select N: select the Nth commit at start (for snapshots).
+    let select: Option<usize> =
+        args.iter().position(|a| a == "--select").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok());
+    // --window WxH: window size in logical pixels (default 1360x820).
+    let window_size: (f32, f32) = args
+        .iter()
+        .position(|a| a == "--window")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .unwrap_or((1360., 820.));
+    let path = args
+        .iter()
+        .enumerate()
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window")))
+        .map(|(_, a)| PathBuf::from(a))
+        .unwrap_or_else(|| PathBuf::from("."));
 
     let started = std::time::Instant::now();
     let repo = git::Repo::load(&path, 20_000);
@@ -64,14 +80,14 @@ fn main() {
         view::bind_keys(cx);
 
         let title = format!("{} — git-cowork", repo.name);
-        let bounds = Bounds::centered(None, size(px(1360.), px(820.)), cx);
+        let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
             app_id: Some("git-cowork".into()),
             ..Default::default()
         };
-        open_window(options, cx, move |window, cx| cx.new(|cx| view::HistoryView::new(repo, force_dark, window, cx)))
+        open_window(options, cx, move |window, cx| cx.new(|cx| view::HistoryView::new(repo, force_dark, select, window, cx)))
             .expect("window");
     });
 }

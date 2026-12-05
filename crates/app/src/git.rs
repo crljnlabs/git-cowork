@@ -56,7 +56,7 @@ pub enum SidebarRow {
     Section { key: &'static str, title: &'static str, icon: &'static str, count: usize, collapsed: bool },
     Folder { name: String, depth: usize },
     Branch { name: String, depth: usize, current: bool, remote: bool, ahead: usize },
-    Worktree { branch: String, folder: Option<String>, current: bool },
+    Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize },
     Note(&'static str),
     Link { title: &'static str, icon: &'static str },
 }
@@ -77,7 +77,8 @@ pub struct Repo {
     pub remote_names: Vec<String>,
     pub tags: usize,
     pub stashes: usize,
-    pub worktrees: Vec<(PathBuf, String)>,
+    /// Path, branch and number of uncommitted files.
+    pub worktrees: Vec<(PathBuf, String, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,13 +110,22 @@ impl Repo {
         let head_id = git(&path, &["rev-parse", "HEAD"]).trim().to_string();
         let remote_names: Vec<String> = git(&path, &["remote"]).lines().map(str::to_string).collect();
 
+        // The upstream, or else the same branch on the first remote (like
+        // the Mac's push target).
         let upstream = {
             let u = git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
-            let u = u.trim();
-            (!u.is_empty()).then(|| u.to_string())
+            let u = u.trim().to_string();
+            if !u.is_empty() {
+                Some(u)
+            } else {
+                remote_names.first().map(|r| format!("{r}/{head_branch}")).filter(|cand| {
+                    !git(&path, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{cand}")]).trim().is_empty()
+                })
+            }
         };
-        let (ahead, behind) = if upstream.is_some() {
-            let c = git(&path, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]);
+        let (ahead, behind) = if let Some(up) = &upstream {
+            let range = format!("HEAD...{up}");
+            let c = git(&path, &["rev-list", "--left-right", "--count", &range]);
             let mut it = c.split_whitespace().map(|n| n.parse().unwrap_or(0));
             (it.next().unwrap_or(0), it.next().unwrap_or(0))
         } else {
@@ -185,13 +195,17 @@ impl Repo {
                 current_path = Some(PathBuf::from(p));
             } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
                 if let Some(p) = current_path.take() {
-                    worktrees.push((p, b.to_string()));
+                    worktrees.push((p, b.to_string(), 0));
                 }
             } else if line == "detached" {
                 if let Some(p) = current_path.take() {
-                    worktrees.push((p, "(detached)".into()));
+                    worktrees.push((p, "(detached)".into(), 0));
                 }
             }
+        }
+
+        for wt in &mut worktrees {
+            wt.2 = git(&wt.0, &["status", "--porcelain"]).lines().count();
         }
 
         Repo {
@@ -247,7 +261,7 @@ impl Repo {
                 ahead: if name.full == self.head_branch { self.ahead } else { 0 },
             });
         }
-        if section(&mut out, "remote", "Remote", "cloud", self.remote_names.len()) {
+        if section(&mut out, "remote", "Remote", "cloud", self.remotes.len()) {
             for remote in &self.remote_names {
                 out.push(SidebarRow::Folder { name: remote.clone(), depth: 0 });
                 let prefix = format!("{remote}/");
@@ -263,11 +277,17 @@ impl Repo {
             }
         }
         if section(&mut out, "worktrees", "Worktrees", "layers", self.worktrees.len()) {
-            for (i, (path, branch)) in self.worktrees.iter().enumerate() {
-                let folder = (i > 0).then(|| {
-                    path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            for (i, (path, branch, dirty)) in self.worktrees.iter().enumerate() {
+                let folder =
+                    (i > 0).then(|| path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+                let current = path == &self.path;
+                out.push(SidebarRow::Worktree {
+                    branch: branch.clone(),
+                    folder,
+                    current,
+                    dirty: *dirty,
+                    ahead: if current { self.ahead } else { 0 },
                 });
-                out.push(SidebarRow::Worktree { branch: branch.clone(), folder, current: path == &self.path });
             }
         }
         if section(&mut out, "tasks", "Tasks", "list-todo", 0) {

@@ -30,10 +30,10 @@ pub mod graph {
     pub const HEAD_RING_GAP: f32 = 2.5;
     pub const HEAD_RING: f32 = 2.0;
     pub const NODE_RING: f32 = 2.0;
-    pub const INITIALS: f32 = 8.0;
+    pub const INITIALS: f32 = 7.5;
     pub const MIN_WIDTH: f32 = 60.0;
     pub const MAX_WIDTH: f32 = 360.0;
-    pub const BADGE_COLUMN: f32 = 130.0;
+    pub const BADGE_COLUMN: f32 = 150.0;
     /// Left inset of the first badge (Theme.Metrics.panelPadding).
     pub const BADGE_LEAD: f32 = 12.0;
     pub const DATE_COLUMN: f32 = 84.0;
@@ -112,6 +112,8 @@ pub fn badge_fill(c: Rgba) -> Rgba {
 pub struct Palette {
     pub dark: bool,
     pub toolbar: Rgba,
+    /// Inspector header and file-list header bars.
+    pub panel_header: Rgba,
     pub content: Rgba,
     pub sidebar: Rgba,
     pub tabbar: Rgba,
@@ -136,7 +138,9 @@ impl Palette {
         let accent = rgb(0.0, 0.478, 1.0);
         Palette {
             dark: false,
-            toolbar: white(0.975, 1.0),
+            // Sampled from docs/images/history.webp of the Mac app.
+            toolbar: white(0.941, 1.0),
+            panel_header: white(0.965, 1.0),
             content: white(1.0, 1.0),
             sidebar: white(0.93, 1.0),
             tabbar: white(0.895, 1.0),
@@ -145,7 +149,7 @@ impl Palette {
             tertiary: white(0.0, 0.26),
             separator: white(0.0, 0.10),
             accent,
-            card_fill: white(0.0, 0.04),
+            card_fill: white(0.0, 0.067),
             card_border: white(0.0, 0.08),
             control: white(0.0, 0.055),
             hover: white(0.0, 0.05),
@@ -162,6 +166,7 @@ impl Palette {
         Palette {
             dark: true,
             toolbar: white(0.175, 1.0),
+            panel_header: white(0.15, 1.0),
             content: white(0.118, 1.0),
             sidebar: white(0.20, 1.0),
             tabbar: white(0.145, 1.0),

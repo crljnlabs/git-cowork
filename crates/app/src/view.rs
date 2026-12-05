@@ -26,21 +26,25 @@ pub struct HistoryView {
 actions!(history, [SelectPrev, SelectNext, ToggleAppearance]);
 
 impl HistoryView {
-    pub fn new(repo: Repo, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(repo: Repo, force_dark: Option<bool>, select: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lanes = repo.graph.max_lanes.max(1);
         let graph_width = (g::INSET + lanes as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH);
-        let head = repo.commits.iter().position(|c| c.id == repo.head_id);
+        let head = select.filter(|&i| i < repo.commits.len()).or_else(|| repo.commits.iter().position(|c| c.id == repo.head_id));
         let details = head.map(|i| repo.details(&repo.commits[i].id));
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let scroll = UniformListScrollHandle::new();
+        if let Some(h) = head {
+            scroll.scroll_to_item(h, ScrollStrategy::Center);
+        }
         HistoryView {
             repo,
             selected: head,
             details,
             hovered: None,
             collapsed: HashSet::from(["stashes", "tags"]),
-            scroll: UniformListScrollHandle::new(),
+            scroll,
             force_dark,
             graph_width,
             focus,
@@ -301,7 +305,7 @@ impl HistoryView {
                     .bg(p.control)
                     .child(icon("list-filter", 13., p.secondary))
                     .child(text("Filter (Ctrl+Alt+F)", 13., p.secondary).flex_1())
-                    .child(text(format!("Viewing {}", self.repo.locals.len() + self.repo.remotes.len()), 11., p.tertiary)),
+                    .child(text(format!("Viewing {}", self.repo.commits.len()), 11., p.tertiary)),
             );
 
         let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
@@ -364,7 +368,7 @@ impl HistoryView {
                     )
                     .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
                     .into_any_element(),
-                SidebarRow::Worktree { branch, folder, current } => div()
+                SidebarRow::Worktree { branch, folder, current, dirty, ahead } => div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -384,6 +388,23 @@ impl HistoryView {
                     .when_some(folder, |d, f| {
                         d.child(icon("folder", 12., p.tertiary)).child(text(f, 12., p.secondary).min_w_0().truncate())
                     })
+                    .child(div().flex_1())
+                    .when(dirty > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .min_w(px(16.))
+                                .h(px(16.))
+                                .px(px(4.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(alpha(p.modified, 0.18))
+                                .child(text(dirty.to_string(), 10., p.readable_tint(p.modified)).font_weight(FontWeight::SEMIBOLD)),
+                        )
+                    })
+                    .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
                     .into_any_element(),
                 SidebarRow::Note(s) => div()
                     .flex()
@@ -734,6 +755,7 @@ impl HistoryView {
             .gap(px(6.))
             .h(px(m::PANEL_HEADER + 1.))
             .px(pad)
+            .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
             .child(text("Commit", 15., p.text).font_weight(FontWeight::SEMIBOLD))
@@ -776,17 +798,23 @@ impl HistoryView {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(text(c.author.clone(), 13., p.text).font_weight(FontWeight::SEMIBOLD).truncate())
-                    .child(text(format!("authored {}", c.stamp), 12., p.secondary)),
-            )
-            .children(c.parents.first().map(|parent| {
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .self_start()
-                    .child(text("parent:", 12., p.secondary))
-                    .child(text(parent[..7].to_string(), 12., p.accent).font_family(theme::MONO))
-            }));
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(text(c.author.clone(), 13., p.text).font_weight(FontWeight::SEMIBOLD).flex_1().min_w_0().truncate())
+                            .children(c.parents.first().map(|parent| {
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .gap(px(4.))
+                                    .child(text("parent:", 12., p.secondary))
+                                    .child(text(parent[..7].to_string(), 12., p.accent).font_family(theme::MONO))
+                            })),
+                    )
+                    .child(text(format!("authored {}", c.stamp), 12., p.secondary).whitespace_nowrap()),
+            );
 
         let chips = div().flex().flex_wrap().gap(px(4.)).children(c.badges.iter().map(|b| {
             let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
@@ -837,6 +865,7 @@ impl HistoryView {
             .items_center()
             .h(px(36.))
             .px(pad)
+            .bg(p.panel_header)
             .border_t_1()
             .border_b_1()
             .border_color(p.separator)
@@ -891,7 +920,7 @@ impl HistoryView {
             .gap(px(16.))
             .h(px(m::STATUSBAR))
             .px(px(12.))
-            .bg(p.toolbar)
+            .bg(p.content)
             .border_t_1()
             .border_color(p.separator)
             .child(item("refresh-cw", "Tasks synced now".into()))
