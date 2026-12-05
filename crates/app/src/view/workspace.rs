@@ -101,11 +101,16 @@ impl WorkspaceState {
             change(w);
             Some(w.clone())
         });
+        let before = self.workspace.as_ref().map(|w| w.repos.clone());
         match saved {
             Ok(w) => self.workspace = w,
             Err(e) => eprintln!("could not save the workspace: {e}"),
         }
-        self.reload(cx);
+        // Worktrees and badges only change with the repositories (not when a
+        // node opens or the name changes).
+        if self.workspace.as_ref().map(|w| w.repos.clone()) != before {
+            self.reload(cx);
+        }
         cx.notify();
     }
 

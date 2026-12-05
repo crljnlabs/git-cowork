@@ -1017,7 +1017,7 @@ impl HistoryView {
             .bg(p.toolbar)
             .border_b_1()
             .border_color(p.separator)
-            .when(self.workspace.is_some(), |d| {
+            .when(self.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some()), |d| {
                 // Leading edge, before the sidebar's (RepoToolbar).
                 d.child(
                     div()

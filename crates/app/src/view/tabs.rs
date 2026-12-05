@@ -64,13 +64,21 @@ enum Content {
 }
 
 struct Tab {
+    /// Which tab this is: a plain and a workspace tab may show the same folder.
+    id: u64,
     content: Content,
     /// A workspace tab: its tree, kept while the repository beside it changes.
     workspace: Option<Entity<super::workspace::WorkspaceState>>,
     _subs: Vec<Subscription>,
 }
 
+static NEXT_TAB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Tab {
+    fn new(content: Content, workspace: Option<Entity<super::workspace::WorkspaceState>>, subs: Vec<Subscription>) -> Self {
+        Tab { id: NEXT_TAB.fetch_add(1, std::sync::atomic::Ordering::Relaxed), content, workspace, _subs: subs }
+    }
+
     /// What the session keeps of this tab; None for a welcome tab.
     fn target(&self, cx: &App) -> Option<TabTarget> {
         let workspace = self.workspace.as_ref().map(|w| w.read(cx)).filter(|w| w.workspace.is_some()).map(|w| w.id.clone());
@@ -179,7 +187,7 @@ impl TabsView {
     /// workspace tab without a folder starts at the workspace's start
     /// repository; None when there is nothing left to show.
     fn unloaded_tab(&mut self, t: TabTarget, cx: &mut Context<Self>) -> Option<Tab> {
-        let Some(id) = t.workspace else { return t.path.map(|p| Tab { content: Content::Unloaded(p), workspace: None, _subs: vec![] }) };
+        let Some(id) = t.workspace else { return t.path.map(|p| Tab::new(Content::Unloaded(p), None, vec![])) };
         let saved = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id);
         let path = match (t.path, &saved) {
             (Some(p), _) => p,
@@ -188,11 +196,11 @@ impl TabsView {
         };
         // A deleted workspace: the repository alone.
         if saved.is_none() {
-            return Some(Tab { content: Content::Unloaded(path), workspace: None, _subs: vec![] });
+            return Some(Tab::new(Content::Unloaded(path), None, vec![]));
         }
         let current = git_cowork_core::workspace::real(&path.to_string_lossy());
         let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, Some(current), cx));
-        Some(Tab { content: Content::Unloaded(path), workspace: Some(state), _subs: vec![] })
+        Some(Tab::new(Content::Unloaded(path), Some(state), vec![]))
     }
 
     fn empty(force_dark: Option<bool>) -> Self {
@@ -249,14 +257,14 @@ impl TabsView {
         if let Some(w) = &workspace {
             subs.push(cx.observe(w, |_, _, cx| cx.notify()));
         }
-        Tab { content: Content::Repo(view), workspace, _subs: subs }
+        Tab::new(Content::Repo(view), workspace, subs)
     }
 
     fn welcome_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let force_dark = self.force_dark;
         let view = cx.new(|cx| WelcomeView::new(force_dark, window, cx));
         let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event)];
-        Tab { content: Content::Welcome(view), workspace: None, _subs: subs }
+        Tab::new(Content::Welcome(view), None, subs)
     }
 
     fn index_of(&self, id: EntityId) -> Option<usize> {
@@ -270,7 +278,10 @@ impl TabsView {
     fn on_tab_event<V: 'static>(&mut self, source: &Entity<V>, e: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.index_of(source.entity_id());
         match e {
-            TabEvent::OpenInTab(path) => self.open_in_tab(path.clone(), window, cx),
+            TabEvent::OpenInTab(path) => {
+                let except = from.map(|ix| self.tabs[ix].id);
+                self.open_in_tab(path.clone(), except, window, cx)
+            }
             TabEvent::Loaded(repo) => {
                 let Some(repo) = repo.borrow_mut().take() else { return };
                 let from_clone = self.clone.as_ref().is_some_and(|(c, _)| c.entity_id() == source.entity_id());
@@ -281,10 +292,10 @@ impl TabsView {
                     // A welcome tab becomes the repository.
                     Some(ix) if !from_clone => {
                         let tab = self.repo_tab(repo, Start::default(), None, window, cx);
-                        self.tabs[ix] = tab;
+                        self.replace_tab(ix, tab);
                         self.select(ix, window, cx);
                     }
-                    _ => self.add_repo_tab(repo, window, cx),
+                    _ => self.add_repo_tab(repo, None, window, cx),
                 }
             }
             TabEvent::Dismiss => {
@@ -381,7 +392,7 @@ impl TabsView {
                     w.reload(cx);
                 });
                 let tab = this.repo_tab(repo, Start { select_wip: true, ..Default::default() }, Some(ws.clone()), window, cx);
-                this.tabs[ix] = tab;
+                this.replace_tab(ix, tab);
                 if ix == this.active {
                     this.focus_active(window, cx);
                 }
@@ -403,16 +414,20 @@ impl TabsView {
         let Some(w) = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id) else { return };
         let start = w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).or_else(|| w.repos.iter().find(|r| git_cowork_core::workspace::exists(r)).map(|s| s.as_str())).map(|s| s.to_string());
         let Some(start) = start else {
-            if let Some(Content::Welcome(v)) = from.and_then(|ix| self.tabs.get(ix)).map(|t| &t.content) {
-                v.update(cx, |v, cx| v.note(format!("None of the repositories in {} are there anymore", w.name), cx));
+            // Nothing to show beside the tree (the Mac's "Choose a repository" tab isn't ported): say so.
+            let message = if w.repos.is_empty() { format!("{} has no repositories yet.", w.name) } else { format!("None of the repositories in {} are there anymore.", w.name) };
+            match from.and_then(|ix| self.tabs.get(ix)).map(|t| &t.content) {
+                Some(Content::Welcome(v)) => v.update(cx, |v, cx| v.note(message, cx)),
+                Some(Content::Repo(v)) => v.update(cx, |v, cx| v.inform("Nothing to open".into(), message, cx)),
+                _ => {}
             }
             return;
         };
         let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, Some(start.clone()), cx));
-        let tab = Tab { content: Content::Unloaded(PathBuf::from(&start)), workspace: Some(state), _subs: vec![] };
+        let tab = Tab::new(Content::Unloaded(PathBuf::from(&start)), Some(state), vec![]);
         let at = match from {
             Some(ix) if matches!(self.tabs.get(ix).map(|t| &t.content), Some(Content::Welcome(_))) => {
-                self.tabs[ix] = tab;
+                self.replace_tab(ix, tab);
                 ix
             }
             _ => {
@@ -424,27 +439,35 @@ impl TabsView {
         self.select(at, window, cx);
     }
 
-    /// RepoWindow.openTab: a tab already showing `path` comes to the front,
-    /// otherwise a new one next to this opens it.
-    fn open_in_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.tab_showing(&path, cx) {
+    /// Puts `tab` in the place of the tab at `ix`, which it continues.
+    fn replace_tab(&mut self, ix: usize, mut tab: Tab) {
+        tab.id = self.tabs[ix].id;
+        self.tabs[ix] = tab;
+    }
+
+    /// RepoWindow.openTab: another tab already showing `path` (of either
+    /// kind) comes to the front, otherwise a new one next to this opens it.
+    /// `except` is the asking tab, which never counts.
+    fn open_in_tab(&mut self, path: PathBuf, except: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tab_showing(&path, except, cx) {
             self.select(ix, window, cx);
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
             let repo = cx.background_executor().spawn(async move { Repo::load(&path, 20_000) }).await;
-            this.update_in(cx, |this, window, cx| this.add_repo_tab(repo, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.add_repo_tab(repo, except, window, cx)).ok();
         })
         .detach();
     }
 
-    fn tab_showing(&self, path: &std::path::Path, cx: &App) -> Option<usize> {
+    /// OpenSession.window(showing:except:).
+    fn tab_showing(&self, path: &std::path::Path, except: Option<u64>, cx: &App) -> Option<usize> {
         let want = git_cowork_core::session::real(path);
-        self.tabs.iter().position(|t| t.path(cx).is_some_and(|p| git_cowork_core::session::real(&p) == want))
+        self.tabs.iter().position(|t| Some(t.id) != except && t.path(cx).is_some_and(|p| git_cowork_core::session::real(&p) == want))
     }
 
-    fn add_repo_tab(&mut self, repo: Repo, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.tab_showing(&repo.path.clone(), cx) {
+    fn add_repo_tab(&mut self, repo: Repo, except: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tab_showing(&repo.path.clone(), except, cx) {
             self.select(ix, window, cx);
             return;
         }
@@ -480,7 +503,7 @@ impl TabsView {
         self.active = ix;
         self.menu = None;
         if let Content::Unloaded(path) = &self.tabs[ix].content {
-            self.load(path.clone(), window, cx);
+            self.load(self.tabs[ix].id, path.clone(), window, cx);
         }
         // Worktrees and badges are read again when the tab comes to the front.
         if let Some(w) = self.tabs[ix].workspace.clone() {
@@ -493,7 +516,7 @@ impl TabsView {
 
     /// Loads a tab from the last session in the background; a folder that
     /// is no repository anymore turns into a welcome tab.
-    fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn load(&mut self, id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let repo = cx
@@ -504,13 +527,14 @@ impl TabsView {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                let Some(ix) = this.tabs.iter().position(|t| matches!(&t.content, Content::Unloaded(p) if *p == path)) else { return };
+                // Still that tab, and still waiting.
+                let Some(ix) = this.tabs.iter().position(|t| t.id == id && matches!(&t.content, Content::Unloaded(p) if *p == path)) else { return };
                 let ws = this.tabs[ix].workspace.clone();
                 let tab = match repo {
                     Some(repo) => this.repo_tab(repo, Start::default(), ws, window, cx),
                     None => this.welcome_tab(window, cx),
                 };
-                this.tabs[ix] = tab;
+                this.replace_tab(ix, tab);
                 if ix == this.active {
                     this.focus_active(window, cx);
                 }
