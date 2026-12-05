@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::graph::{self, Graph};
 
@@ -93,12 +92,9 @@ pub struct Details {
     pub files: Vec<FileChange>,
 }
 
+/// Every git call goes through run.rs (the Mac's -c overrides and environment).
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        _ => String::new(),
-    }
+    crate::run::text(dir, args)
 }
 
 impl Repo {

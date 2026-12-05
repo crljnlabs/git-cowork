@@ -284,7 +284,7 @@ fn parse_into(doc: &mut DiffDocument, max_lines: usize) {
     let mut section_start = 0usize;
     let mut header_range = 0..0;
 
-    let mut show = |doc: &mut DiffDocument, line: Line| {
+    let show = |doc: &mut DiffDocument, line: Line| {
         if doc.lines.len() >= max_lines {
             doc.truncated = true;
         } else {
