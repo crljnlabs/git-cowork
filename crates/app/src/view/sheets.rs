@@ -39,6 +39,8 @@ pub enum SheetKind {
     RequestReview { branch: String },
     /// TeamSheet: handle, name and email per member; inputs come in threes.
     Team,
+    /// RenameWorkspaceSheet.
+    RenameWorkspace { old: String },
 }
 
 pub struct Sheet {
@@ -100,6 +102,7 @@ impl HistoryView {
             SheetKind::NewBranch { .. } => vec![field("Branch name", "", window, cx)],
             SheetKind::NewTag { .. } => vec![field("Tag name, e.g. v1.2.0", "", window, cx), field("Message (optional, makes an annotated tag)", "", window, cx)],
             SheetKind::RenameBranch(old) => vec![field("New name", old, window, cx)],
+            SheetKind::RenameWorkspace { old } => vec![field("Name", old, window, cx)],
             SheetKind::Stash => vec![field("Message (optional)", "", window, cx)],
             SheetKind::PushTarget { branch } => {
                 pick = self.default_remote().unwrap_or_else(|| "origin".into());
@@ -271,6 +274,7 @@ impl HistoryView {
                 (names::is_valid(&v0) && v0 != *old && !taken, taken.then(|| format!("A branch named {v0} already exists.")))
             }
             SheetKind::Stash => (true, None),
+            SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::RequestReview { .. } => (!v0.trim().is_empty() && !s.pick.is_empty() && !s.reviewers.is_empty(), None),
             SheetKind::Team => {
@@ -310,6 +314,14 @@ impl HistoryView {
         let v1 = s.value(1, cx);
         let check = s.check;
         match s.kind.clone() {
+            SheetKind::RenameWorkspace { .. } => {
+                let name = v0.trim().to_string();
+                if let Some(state) = self.workspace.clone() {
+                    state.update(cx, |w, cx| w.update(move |w| w.name = name, cx));
+                }
+                self.close_sheet(window, cx);
+                cx.emit(super::tabs::TabEvent::WorkspacesChanged);
+            }
             SheetKind::Team => {
                 let members: Vec<TeamMember> = team_rows(s, cx)
                     .into_iter()
@@ -663,6 +675,10 @@ impl HistoryView {
             SheetKind::RenameBranch(old) => {
                 body = body.child(field(&s.inputs[0], p)).children(note.clone().map(error_text));
                 (format!("Rename {old}"), "Rename")
+            }
+            SheetKind::RenameWorkspace { .. } => {
+                body = body.child(field(&s.inputs[0], p));
+                ("Rename Workspace".into(), "Rename")
             }
             SheetKind::Stash => {
                 body = body.child(field(&s.inputs[0], p)).child(small("Stashes all changes, including new files, and leaves a clean working copy.".into()));

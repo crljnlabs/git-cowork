@@ -216,7 +216,12 @@ impl HistoryView {
 
     /// The column header's ⋯ menu (WorkspaceMenu).
     fn workspace_menu(&self, w: &Workspace) -> Vec<MenuItem> {
-        let mut first = vec![];
+        let mut first = vec![MenuItem::new("Add Repository…", |this, _, cx| this.add_to_workspace(cx))];
+        if w.scan_root.is_some() {
+            first.push(MenuItem::new("Scan Folder Again", |this, _, cx| this.rescan_workspace(cx)));
+        }
+        let old = w.name.clone();
+        first.push(MenuItem::new("Rename…", move |this, window, cx| this.open_sheet(super::sheets::SheetKind::RenameWorkspace { old }, window, cx)));
         if let Some(root) = w.scan_root.clone() {
             first.push(MenuItem::new("Show in Files", move |_, _, _| {
                 let _ = external::open(&root);
@@ -225,6 +230,72 @@ impl HistoryView {
         let (id, name) = (w.id.clone(), w.name.clone());
         let delete = vec![MenuItem::new("Delete Workspace…", move |this, _, cx| this.confirm_delete_workspace(id, name, cx))];
         sections(vec![first, delete])
+    }
+
+    /// WorkspaceActions.addRepository: repositories, or folders whose
+    /// repositories are added (Settings' scan depth).
+    fn add_to_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.workspace.clone() else { return };
+        let pick = super::scan::pick_folders(cx, "Add", true);
+        let depth = git_cowork_core::settings::current().scan_depth;
+        cx.spawn(async move |this, cx| {
+            let Some(chosen) = pick.await else { return };
+            let known = state.read_with(cx, |s, _| s.workspace.as_ref().map(|w| w.repos.clone()).unwrap_or_default());
+            let ch = chosen.clone();
+            let (found, new) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut found: Vec<String> = vec![];
+                    for folder in &ch {
+                        let top = git_cowork_core::run::text(folder, &["rev-parse", "--show-toplevel"]);
+                        if top.trim().is_empty() {
+                            found.extend(ws::scan(&folder.to_string_lossy(), depth));
+                        } else {
+                            found.push(ws::real(top.trim()));
+                        }
+                    }
+                    let new = ws::without_linked_worktrees(&found, &known, ws::main_worktree_of);
+                    (found, new)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let mut added = 0;
+                state.update(cx, |s, cx| s.update(|w| added = w.add(&new), cx));
+                let chosen: Vec<String> = chosen.iter().map(|p| tilde(&p.to_string_lossy())).collect();
+                if found.is_empty() {
+                    this.inform("No git repositories found".into(), chosen.join("\n"), cx);
+                } else if added == 0 {
+                    this.inform("Already in this workspace".into(), found.iter().map(|f| tilde(f)).collect::<Vec<_>>().join("\n"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// WorkspaceActions.rescan: new repositories in the folder it was made
+    /// from, but not the ones removed from it by hand.
+    fn rescan_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.workspace.clone() else { return };
+        let Some(w) = state.read(cx).workspace.clone() else { return };
+        let Some(root) = w.scan_root.clone() else { return };
+        let depth = w.scan_depth.unwrap_or(git_cowork_core::settings::current().scan_depth);
+        cx.spawn(async move |this, cx| {
+            let (r, known) = (root.clone(), w.repos.clone());
+            let found = cx.background_executor().spawn(async move { ws::without_linked_worktrees(&ws::scan(&r, depth), &known, ws::main_worktree_of) }).await;
+            this.update(cx, |this, cx| {
+                let mut added = 0;
+                state.update(cx, |s, cx| s.update(|w| added = w.add_scanned(&found), cx));
+                let title = match added {
+                    0 => "No new repositories found".to_string(),
+                    1 => "Added 1 repository".to_string(),
+                    n => format!("Added {n} repositories"),
+                };
+                this.inform(title, tilde(&root), cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn confirm_delete_workspace(&mut self, id: String, name: String, cx: &mut Context<Self>) {
