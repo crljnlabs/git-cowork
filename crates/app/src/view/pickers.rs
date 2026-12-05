@@ -72,11 +72,22 @@ impl HistoryView {
             top.extend(recents);
         }
         let root = self.repo.path.clone();
+        // File › Open Workspace.
+        let workspaces: Vec<MenuItem> = git_cowork_core::workspace::sorted(git_cowork_core::workspace::load())
+            .into_iter()
+            .map(|w| {
+                let id = w.id.clone();
+                MenuItem::new(w.name, move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenWorkspace(id)))
+            })
+            .collect();
+        let open_workspace = if workspaces.is_empty() { MenuItem::disabled("Open Workspace") } else { MenuItem::Submenu { title: "Open Workspace".into(), items: workspaces } };
         sections(vec![
             top,
             vec![
                 MenuItem::new("Open Repository…", |this, _, cx| this.choose_repository(cx)),
                 MenuItem::new("Clone Repository…", |_, _, cx| cx.emit(super::tabs::TabEvent::ShowClone)),
+                MenuItem::new("Scan Folder…", |_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
+                open_workspace,
                 MenuItem::new("Settings…", |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
             ],
             vec![MenuItem::new("Show in Files", move |_, _, _| {

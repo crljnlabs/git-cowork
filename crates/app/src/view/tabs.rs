@@ -35,7 +35,7 @@ pub enum TabEvent {
     WorkspacesChanged,
 }
 
-actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab]);
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder]);
 
 pub fn bind_tab_keys(cx: &mut App) {
     cx.bind_keys([
@@ -45,6 +45,7 @@ pub fn bind_tab_keys(cx: &mut App) {
         KeyBinding::new("ctrl-pagedown", NextTab, Some("Tabs")),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Tabs")),
         KeyBinding::new("ctrl-pageup", PreviousTab, Some("Tabs")),
+        KeyBinding::new("ctrl-alt-o", ScanFolder, Some("Tabs")),
     ]);
 }
 
@@ -113,6 +114,8 @@ pub struct TabsView {
     clone: Option<(Entity<WelcomeView>, Subscription)>,
     /// Close Tab / Close Other Tabs, for the tab at this index.
     menu: Option<(usize, Point<Pixels>)>,
+    /// Scan Folder…: the sheet over the window.
+    scan: Option<(Entity<super::scan::ScanSheet>, Subscription)>,
     title: String,
 }
 
@@ -193,7 +196,7 @@ impl TabsView {
     }
 
     fn empty(force_dark: Option<bool>) -> Self {
-        Self { tabs: vec![], active: 0, force_dark, hovered: None, clone: None, menu: None, title: String::new() }
+        Self { tabs: vec![], active: 0, force_dark, hovered: None, clone: None, menu: None, scan: None, title: String::new() }
     }
 
     /// Saves every window's repository tabs, this window's first (OpenSession.save).
@@ -296,18 +299,69 @@ impl TabsView {
                 }
             }
             TabEvent::OpenWorkspace(id) => self.open_workspace(id.clone(), from, window, cx),
-            TabEvent::WorkspacesChanged => {
-                for t in &self.tabs {
-                    if let Content::Welcome(v) = &t.content {
-                        v.update(cx, |v, cx| v.reload_workspaces(cx));
-                    }
-                    if let Some(w) = &t.workspace {
-                        w.update(cx, |w, cx| w.reload(cx));
-                    }
+            TabEvent::WorkspacesChanged => self.workspaces_changed(cx),
+        }
+    }
+
+    /// File › Scan Folder…: pick a folder, then the sheet (RepoWindow.chooseScanFolder).
+    fn choose_scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pick = super::scan::pick_folders(cx, "Scan", false);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(paths) = pick.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| this.start_scan(folder, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// A folder that already has a workspace opens that one instead of making a second.
+    fn start_scan(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let root = git_cowork_core::workspace::real(&folder.to_string_lossy());
+        if let Some(w) = git_cowork_core::workspace::load().into_iter().find(|w| w.scan_root.as_deref() == Some(root.as_str())) {
+            let active = self.active;
+            self.open_workspace(w.id, Some(active), window, cx);
+            return;
+        }
+        let force_dark = self.force_dark;
+        let sheet = cx.new(|cx| super::scan::ScanSheet::new(folder.to_string_lossy().into_owned(), force_dark, window, cx));
+        let sub = cx.subscribe_in(&sheet, window, |this, _, e: &super::scan::ScanEvent, window, cx| {
+            this.scan = None;
+            match e {
+                super::scan::ScanEvent::Open(id) => {
+                    let active = this.active;
+                    this.open_workspace(id.clone(), Some(active), window, cx);
+                    this.workspaces_changed(cx);
                 }
-                cx.notify();
+                super::scan::ScanEvent::Cancel => this.focus_active(window, cx),
+            }
+            cx.notify();
+        });
+        self.scan = Some((sheet, sub));
+        cx.notify();
+    }
+
+    /// Lists and trees show the workspaces as saved now, in every window.
+    fn workspaces_changed(&mut self, cx: &mut Context<Self>) {
+        let windows: Vec<Entity<TabsView>> = cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default();
+        for w in windows {
+            if w.entity_id() == cx.entity_id() {
+                self.reload_workspaces(cx);
+            } else {
+                w.update(cx, |w, cx| w.reload_workspaces(cx));
             }
         }
+    }
+
+    fn reload_workspaces(&mut self, cx: &mut Context<Self>) {
+        for t in &self.tabs {
+            if let Content::Welcome(v) = &t.content {
+                v.update(cx, |v, cx| v.reload_workspaces(cx));
+            }
+            if let Some(w) = &t.workspace {
+                w.update(cx, |w, cx| w.reload(cx));
+            }
+        }
+        cx.notify();
     }
 
     /// RepoWindow.showInWorkspace: the tab's repository changes, the tree stays.
@@ -744,10 +798,12 @@ impl Render for TabsView {
         };
         let menu = self.menu.map(|(ix, at)| self.tab_menu(ix, at, &p, cx));
         let clone = self.clone.as_ref().map(|(v, _)| v.clone());
+        let scan = self.scan.as_ref().map(|(v, _)| v.clone());
         div()
             .id("tabs")
             .key_context("Tabs")
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
                 let n = this.tabs.len();
@@ -766,6 +822,7 @@ impl Render for TabsView {
             .child(div().flex_none().h(px(STRIP)).bg(p.toolbar).child(self.strip(&p, width, cx)))
             .child(div().flex_1().min_h_0().child(content))
             .children(clone.map(|v| div().id("clone-sheet").occlude().absolute().top_0().left_0().size_full().bg(alpha(theme::rgb(0., 0., 0.), 0.15)).child(v)))
+            .children(scan)
             .children(menu)
     }
 }

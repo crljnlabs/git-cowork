@@ -28,6 +28,7 @@ mod sheets;
 mod parts;
 mod stash;
 pub mod workspace;
+pub mod scan;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

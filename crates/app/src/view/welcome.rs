@@ -505,6 +505,10 @@ impl Render for WelcomeView {
                     .child(
                         self.tile("welcome-clone", "Clone Repository…", "From a URL into a new folder", "circle-arrow-down", "Ctrl+Shift+O", &p)
                             .on_click(cx.listener(|this, _, window, cx| this.show_clone(window, cx))),
+                    )
+                    .child(
+                        self.tile("welcome-scan", "Scan Folder…", "Keeps its repositories as a workspace", "layers", "Ctrl+Alt+O", &p)
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
                     ),
             )
             .when(has_workspaces, |d| d.child(div().flex().flex_col().gap(px(4.)).child(section("Workspaces", workspace_count)).child(workspaces)))
