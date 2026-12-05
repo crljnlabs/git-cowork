@@ -8,6 +8,7 @@ mod cowork_parts;
 mod log_panel;
 mod inbox;
 mod task_start;
+mod watch;
 mod reviews;
 mod task_panel;
 mod menu;
@@ -99,6 +100,7 @@ pub struct HistoryView {
     task_editor: Option<task_panel::TaskEditor>,
     review_editor: Option<reviews::ReviewEditor>,
     inbox: inbox::Inbox,
+    watch: watch::Watch,
     review_filter: reviews::ReviewFilter,
     /// The list's filter was settled for this window (ReviewsView.settledFilter).
     review_filter_settled: bool,
@@ -315,10 +317,12 @@ impl HistoryView {
             task_editor: None,
             review_editor: None,
             inbox: Default::default(),
+            watch: Default::default(),
             review_filter: Default::default(),
             review_filter_settled: false,
         };
         view.start_cowork(window, cx);
+        view.restart_watcher(cx);
         if let Some(h) = first {
             view.select(h, cx);
         }
@@ -489,6 +493,8 @@ impl HistoryView {
         if self.search.query.searches_history() {
             self.run_history_search(cx);
         }
+        // Worktrees may have come or gone.
+        self.restart_watcher(cx);
     }
 
     /// A menu, sheet or alert is up: shortcuts that start git or open
@@ -664,6 +670,7 @@ impl Render for HistoryView {
         let total = f32::from(window.viewport_size().width);
         let (sidebar_w, inspector_w) = fitted(total, self.sidebar_ideal, self.inspector_ideal, self.sidebar_visible);
         self.inspector_w = inspector_w;
+        self.watch.active = window.is_window_active();
         self.sync_task_editor(window, cx);
         self.sync_review_editor(window, cx);
         let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };

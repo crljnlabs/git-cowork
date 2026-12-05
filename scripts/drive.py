@@ -114,6 +114,8 @@ def main():
             elif op == "key":
                 chord(parts[1])
                 time.sleep(0.3)
+            elif op == "run":  # a shell command while the app runs (e.g. change a file)
+                subprocess.run(line.strip()[4:], shell=True)
             elif op == "shot":
                 time.sleep(0.4)
                 ImageGrab.grab(xdisplay=display).save(os.path.join(out, parts[1] + ".png"))

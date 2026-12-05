@@ -258,6 +258,8 @@ impl HistoryView {
     /// Reloads the working copy (and with All the history) in the background.
     pub(super) fn refresh(&mut self, what: Refresh, cx: &mut Context<Self>) {
         let root = self.repo.path.clone();
+        let started = std::time::Instant::now();
+        self.watch.pass_start = Some(started);
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             match what {
                 Refresh::Status => {
@@ -273,6 +275,7 @@ impl HistoryView {
                 Refresh::All => {
                     let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&root, 20_000) }).await;
                     this.update(cx, |this, cx| {
+                        this.note_refresh_duration(started.elapsed().as_secs_f64());
                         this.replace_repo(repo, cx);
                         this.follow_open_diff(cx);
                         cx.notify();
