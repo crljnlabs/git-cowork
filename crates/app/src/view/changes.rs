@@ -110,6 +110,38 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) {
         let label = label.into();
+        let l2 = label.clone();
+        self.run_git_result(
+            label,
+            refresh,
+            job,
+            move |this, r, window, cx| {
+                let value = match r {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        this.report(&l2, e, cx);
+                        None
+                    }
+                };
+                after(this, value, window, cx);
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// run_git that hands a failure to `after` instead of the alert (the
+    /// Mac's `perform(…, quiet: true)`, for sheets that show it themselves).
+    pub(super) fn run_git_result<T: Send + 'static>(
+        &mut self,
+        label: impl Into<String>,
+        refresh: Refresh,
+        job: impl FnOnce(&std::path::Path) -> Result<T, GitError> + Send + 'static,
+        after: impl FnOnce(&mut HistoryView, Result<T, GitError>, &mut Window, &mut Context<HistoryView>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = label.into();
         if self.busy {
             // One git action at a time (RepoModel.beginBusy).
             let running = self.busy_label.clone().unwrap_or_default();
@@ -132,14 +164,7 @@ impl HistoryView {
                 if r.is_ok() && (l.contains("fetch") || l.contains("pull") || l.contains("push")) {
                     this.update_host_status(true, cx);
                 }
-                let value = match r {
-                    Ok(v) => Some(v),
-                    Err(e) => {
-                        this.report(&label, e, cx);
-                        None
-                    }
-                };
-                after(this, value, window, cx);
+                after(this, r, window, cx);
                 this.refresh(refresh, cx);
             })
             .ok();

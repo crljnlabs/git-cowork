@@ -56,6 +56,9 @@ pub struct Sheet {
     check: bool,
     /// Create Release: "Pre-release".
     check2: bool,
+    /// Create Release: the tag this sheet made, so trying again after a
+    /// failed push doesn't count it as taken.
+    made_tag: Option<String>,
     /// Add Worktree: 0 new branch, 1 existing branch.
     mode: usize,
     /// The picked existing branch (Add Worktree) or remote (Push target).
@@ -219,6 +222,7 @@ impl HistoryView {
             check,
             mode,
             check2: false,
+            made_tag: None,
             pick,
             path_edited: false,
             error: None,
@@ -324,7 +328,7 @@ impl HistoryView {
             SheetKind::CreatePull { .. } => (!s.running && !v0.trim().is_empty() && !s.pick.is_empty() && !self.busy, None),
             SheetKind::CreateRelease { tag, .. } => {
                 let (name, title) = release_fields(s, tag, cx);
-                let taken = tag.is_none() && self.repo.tags.contains(&name);
+                let taken = tag.is_none() && self.repo.tags.contains(&name) && s.made_tag.as_deref() != Some(name.as_str());
                 (!busy && names::is_valid(&name) && !taken && !title.is_empty(), taken.then(|| format!("A tag named {name} already exists.")))
             }
             SheetKind::Team => {
@@ -1407,13 +1411,18 @@ impl HistoryView {
             return self.push_release_tag(d, window, cx);
         }
         let (tag, sha) = (d.tag.clone(), d.sha.clone());
-        self.run_git(
+        self.run_git_result(
             "Create tag",
             Refresh::All,
             move |root| refs::create_tag(root, &tag, &sha, ""),
             move |this, done, window, cx| match done {
-                Some(()) => this.push_release_tag(d, window, cx),
-                None => this.release_failed(format!("Couldn't create the tag {}.", d.tag), cx),
+                Ok(()) => {
+                    if let Some(s) = this.sheet.as_mut() {
+                        s.made_tag = Some(d.tag.clone());
+                    }
+                    this.push_release_tag(d, window, cx)
+                }
+                Err(e) => this.release_failed(git_problem(&e, &format!("Couldn't create the tag {}.", d.tag)), cx),
             },
             window,
             cx,
@@ -1425,13 +1434,13 @@ impl HistoryView {
             return self.release_failed("No remote. Add a remote to push the tag to.".into(), cx);
         };
         let tag = d.tag.clone();
-        self.run_git(
+        self.run_git_result(
             "Push tag",
             Refresh::All,
             move |root| git_cowork_core::log::run(root, &["push", &remote, &format!("refs/tags/{tag}")], None).map(|_| ()),
             move |this, done, window, cx| match done {
-                Some(()) => this.post_release(d, window, cx),
-                None => this.release_failed(format!("Couldn't push {}.", d.tag), cx),
+                Ok(()) => this.post_release(d, window, cx),
+                Err(e) => this.release_failed(git_problem(&e, &format!("Couldn't push {}.", d.tag)), cx),
             },
             window,
             cx,
@@ -1696,6 +1705,12 @@ fn checkbox_with(id: &'static str, label: impl Into<SharedString>, on: bool, p: 
             }
             cx.notify();
         }))
+}
+
+/// RepoModel.lastProblemText: git's own message, else `fallback`.
+fn git_problem(e: &GitError, fallback: &str) -> String {
+    let m = e.message.trim();
+    if m.is_empty() { fallback.to_string() } else { m.to_string() }
 }
 
 /// Create Release: the tag (the given one, or what's typed) and the title.
