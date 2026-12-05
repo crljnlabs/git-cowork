@@ -1,14 +1,19 @@
 //! SettingsView.swift: one window (Ctrl+,), changes apply at once and are
 //! saved in core::settings. Shown are the settings that do something here:
-//! Language, Accounts, Scan depth and the update check
-//! aren't ported (updates come with the package manager).
+//! Language, Scan depth and the update check aren't ported (updates come
+//! with the package manager). Accounts (AccountsSettings.swift) has Add
+//! Token; browser sign-in and SSH keys aren't ported.
 
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::base::input::{Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use git_cowork_core::host::{self, HostAccount};
+use git_cowork_core::remote_links::HostKind;
 use git_cowork_core::settings::{self, Appearance, Settings};
+
+use crate::accounts;
 
 use super::text;
 use crate::theme::{self, Palette, white};
@@ -59,8 +64,25 @@ pub struct SettingsView {
     terminal: Entity<InputState>,
     hosts: Entity<TextareaState>,
     git_path: String,
+    /// Add Access Token, while open.
+    token_sheet: Option<TokenSheet>,
+    /// Signing out failed (the keyring kept the token).
+    account_error: Option<String>,
     _subs: Vec<Subscription>,
 }
+
+/// TokenSheet: a personal access token, checked with the host before it is kept.
+struct TokenSheet {
+    kind: HostKind,
+    host: Entity<InputState>,
+    token: Entity<InputState>,
+    working: bool,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+const KINDS: [HostKind; 3] = [HostKind::Github, HostKind::Gitlab, HostKind::Gitea];
 
 /// Saves a change and redraws every window (appearance, link labels).
 fn change(f: impl FnOnce(&mut Settings), cx: &mut App) {
@@ -99,7 +121,219 @@ impl SettingsView {
             }),
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
-        Self { force_dark, editor, terminal, hosts, git_path, _subs: subs }
+        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, account_error: None, _subs: subs }
+    }
+
+    fn open_token_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = HostKind::Github;
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder("Server").default_value(kind.default_host()));
+        let token = cx.new(|cx| InputState::new(window, cx).placeholder("Token").masked(true));
+        let subs = [&host, &token]
+            .into_iter()
+            .map(|st| {
+                cx.subscribe_in(st, window, |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.add_token(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        token.update(cx, |s, cx| s.focus(window, cx));
+        self.token_sheet = Some(TokenSheet { kind, host, token, working: false, error: None, _task: None, _subs: subs });
+        cx.notify();
+    }
+
+    /// The typed server and token, when Add can go.
+    fn token_input(&self, cx: &App) -> Option<(HostKind, String, String)> {
+        let t = self.token_sheet.as_ref()?;
+        let host = HostAccount::normalize_host(&t.host.read(cx).value())?;
+        let token = t.token.read(cx).value().trim().to_string();
+        (!t.working && !token.is_empty()).then_some((t.kind, host, token))
+    }
+
+    /// TokenSheet.add: asks the host whose token it is, then keeps it.
+    fn add_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, host_name, token)) = self.token_input(cx) else { return };
+        let job = cx.background_executor().spawn(async move {
+            let name = accounts::username(kind, &host_name, &token)?;
+            let (account, tokens) = accounts::new_token(&host_name, kind, &name, &token);
+            accounts::add(account, &tokens)
+        });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let r = job.await;
+            this.update(cx, |this, cx| {
+                match r {
+                    Ok(()) => this.token_sheet = None,
+                    Err(e) => {
+                        if let Some(t) = this.token_sheet.as_mut() {
+                            t.working = false;
+                            t.error = Some(e);
+                        }
+                    }
+                }
+                cx.refresh_windows();
+                cx.notify();
+            })
+            .ok();
+        });
+        if let Some(t) = self.token_sheet.as_mut() {
+            t.working = true;
+            t.error = None;
+            t._task = Some(task);
+        }
+        cx.notify();
+    }
+
+    fn sign_out(&mut self, account: HostAccount, cx: &mut Context<Self>) {
+        self.account_error = accounts::sign_out(&account).err();
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    /// Settings › Accounts: the signed-in accounts and Add Token.
+    fn accounts_card(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let mut c = card(f);
+        for (i, a) in accounts::all().into_iter().enumerate() {
+            let label = div()
+                .flex()
+                .flex_col()
+                .child(text(a.username.clone(), 13., p.text))
+                .child(text(format!("{} · {}", accounts::kind_title(a.kind), a.host), 11., p.secondary));
+            c = c
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .min_h(px(44.))
+                        .px(px(10.))
+                        .child(label)
+                        .child(div().flex_1())
+                        .child(super::sheets::push_button("sign-out", "Sign Out", false, true, p).id(("sign-out", i)).on_click(cx.listener(move |this, _, _, cx| this.sign_out(a.clone(), cx)))),
+                )
+                .child(separator(f));
+        }
+        c.child(
+            div()
+                .flex()
+                .items_center()
+                .min_h(px(40.))
+                .px(px(10.))
+                .child(div().flex_1())
+                .child(super::sheets::push_button("add-token", "Add Token…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(window, cx)))),
+        )
+        .children(self.account_error.clone().map(|e| div().px(px(10.)).pb(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
+        .child(separator(f))
+        .child(note(
+            "Used for HTTPS remotes on these servers, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens are kept in your desktop keyring (Secret Service).",
+            p,
+        ))
+        .child(separator(f))
+        .child(note(
+            "With several accounts on one server, a repository uses the account you pick in its status bar, else the one named in its URL, else the one added first.",
+            p,
+        ))
+    }
+
+    /// TokenSheet over the Settings window.
+    fn token_sheet_view(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.token_sheet.as_ref()?;
+        let mut seg = div().flex().items_center().p(px(2.)).rounded(px(6.)).bg(f.segment);
+        for (i, kind) in KINDS.into_iter().enumerate() {
+            let on = t.kind == kind;
+            if i > 0 && !on && KINDS[i - 1] != t.kind {
+                seg = seg.child(div().w(px(1.)).h(px(12.)).bg(f.segment_divider));
+            }
+            seg = seg.child(
+                div()
+                    .id(("token-kind", i))
+                    .flex_1()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(f.segment_on).shadow_sm())
+                    .child(text(accounts::kind_title(kind), 13., p.text))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(t) = this.token_sheet.as_mut() else { return };
+                        // A server still at the old kind's default follows the kind.
+                        let old = t.kind.default_host();
+                        t.kind = kind;
+                        if t.host.read(cx).value() == old {
+                            t.host.update(cx, |s, cx| s.set_value(kind.default_host(), window, cx));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let host_name = HostAccount::normalize_host(&t.host.read(cx).value());
+        let page = host_name.as_deref().and_then(|h| host::new_token_page(t.kind, h));
+        let hint = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .child(text(format!("Needs the scopes {}.", accounts::scopes_hint(t.kind)), 11., p.secondary))
+            .when_some(page, |d, url| {
+                d.child(
+                    div()
+                        .id("token-page")
+                        .cursor_pointer()
+                        .child(text("Create one…", 11., p.accent))
+                        .on_click(move |_, _, _| {
+                            let _ = crate::external::open(&url);
+                        }),
+                )
+            });
+        let ok = self.token_input(cx).is_some();
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(t.working, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Checking the token…", 11., p.secondary)))
+            .child(div().flex_1())
+            .child(super::sheets::push_button("token-cancel", "Cancel", false, true, p).on_click(cx.listener(|this, _, _, cx| {
+                this.token_sheet = None;
+                cx.notify();
+            })))
+            .child(super::sheets::push_button("token-add", "Add", true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.add_token(window, cx)))));
+        let card = div()
+            .id("token-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text("Add Access Token", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(seg)
+            .child(super::sheets::field(&t.host, p))
+            .child(super::sheets::field(&t.token, p))
+            .child(hint)
+            .children(t.error.clone().map(|e| text(e, 11., p.deleted).line_height(px(14.))))
+            .child(buttons);
+        Some(
+            div()
+                .id("token-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
     }
 }
 
@@ -188,6 +422,8 @@ impl Render for SettingsView {
             .child(row("Appearance", seg, &p))
             .child(separator(&f))
             .child(row("Reopen repositories at launch", switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p));
+        let accounts_card = self.accounts_card(&f, &p, cx);
+        let sheet = self.token_sheet_view(&f, &p, cx);
         let apps = card(&f)
             .child(row("Editor", field(&self.editor), &p))
             .child(separator(&f))
@@ -233,10 +469,14 @@ impl Render for SettingsView {
             .child(row("Version", text(env!("CARGO_PKG_VERSION"), 13., p.secondary), &p));
 
         div()
+            .size_full()
+            .relative()
+            .font_family(theme::FONT)
+            .child(
+        div()
             .id("settings")
             .key_context("Settings")
             .size_full()
-            .font_family(theme::FONT)
             .bg(f.window)
             .overflow_y_scroll()
             .child(
@@ -247,12 +487,15 @@ impl Render for SettingsView {
                     .pt(px(20.))
                     .pb(px(24.))
                     .child(general)
+                    .child(section("Accounts", accounts_card, &p))
                     .child(section("Apps", apps, &p))
                     .child(section("Self-hosted servers", servers, &p))
                     .child(section("Cowork", cowork, &p))
                     .child(section("Git", git, &p))
                     .child(section("Updates", updates, &p)),
+            ),
             )
+            .children(sheet)
     }
 }
 

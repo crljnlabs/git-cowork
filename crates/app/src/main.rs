@@ -6,6 +6,7 @@
 
 mod external;
 mod net;
+mod accounts;
 mod theme;
 mod view;
 
