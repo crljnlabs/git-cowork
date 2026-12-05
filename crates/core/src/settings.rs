@@ -1,0 +1,161 @@
+//! Prefs.swift: the user's settings, in `$XDG_CONFIG_HOME/git-cowork/settings`
+//! as "key = value" lines. Read once at start; every window reads the
+//! current values through `current()`.
+
+use std::path::PathBuf;
+use std::sync::RwLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Appearance {
+    /// Follow the desktop.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub appearance: Appearance,
+    /// Editor and terminal commands; empty: the first one installed.
+    pub editor: String,
+    pub terminal: String,
+    /// "host = github | gitlab | gitea | forgejo" lines (RemoteLinks.parseOverrides).
+    pub host_overrides: String,
+    /// Fetch/push refs/cowork/main about once a minute while the app is in front.
+    pub cowork_auto_sync: bool,
+    /// `git fetch --all --prune` every 5 minutes while the app is in front.
+    pub auto_fetch: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true }
+    }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(o) => out.push(o),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+impl Settings {
+    /// Unknown keys and bad values are skipped: their defaults stay.
+    pub fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), unescape(v.trim()));
+            let flag = |v: &str| match v {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            };
+            match k {
+                "appearance" => {
+                    s.appearance = match v.as_str() {
+                        "light" => Appearance::Light,
+                        "dark" => Appearance::Dark,
+                        _ => Appearance::System,
+                    }
+                }
+                "editor" => s.editor = v,
+                "terminal" => s.terminal = v,
+                "host_overrides" => s.host_overrides = v,
+                "cowork_auto_sync" => s.cowork_auto_sync = flag(&v).unwrap_or(true),
+                "auto_fetch" => s.auto_fetch = flag(&v).unwrap_or(true),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn serialize(&self) -> String {
+        let a = match self.appearance {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        };
+        format!(
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\n",
+            escape(&self.editor),
+            escape(&self.terminal),
+            escape(&self.host_overrides),
+            self.cowork_auto_sync,
+            self.auto_fetch
+        )
+    }
+}
+
+pub fn path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("git-cowork").join("settings"))
+}
+
+static CURRENT: RwLock<Option<Settings>> = RwLock::new(None);
+
+/// The settings in effect (read from disk the first time).
+pub fn current() -> Settings {
+    if let Some(s) = CURRENT.read().ok().and_then(|g| g.clone()) {
+        return s;
+    }
+    let s = path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Settings::parse(&t)).unwrap_or_default();
+    if let Ok(mut g) = CURRENT.write() {
+        *g = Some(s.clone());
+    }
+    s
+}
+
+/// Changes the settings in effect and saves them.
+pub fn update(change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+    let mut s = current();
+    change(&mut s);
+    if let Ok(mut g) = CURRENT.write() {
+        *g = Some(s.clone());
+    }
+    let Some(p) = path() else { return Ok(()) };
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(p, s.serialize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let s = Settings {
+            appearance: Appearance::Dark,
+            editor: "code".into(),
+            terminal: "kitty".into(),
+            host_overrides: "git.a.com = gitlab\nforge.b = forgejo\\x".into(),
+            cowork_auto_sync: false,
+            auto_fetch: true,
+        };
+        assert_eq!(Settings::parse(&s.serialize()), s);
+    }
+
+    #[test]
+    fn defaults_for_missing_or_bad_values() {
+        let s = Settings::parse("auto_fetch = maybe\nunknown = 1\nappearance = light\n");
+        assert_eq!(s, Settings { appearance: Appearance::Light, ..Settings::default() });
+    }
+}

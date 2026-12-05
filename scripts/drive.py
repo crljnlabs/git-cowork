@@ -39,7 +39,8 @@ def main():
     app = None
     try:
         time.sleep(1.5)
-        env = dict(os.environ, DISPLAY=display, GIT_COWORK_NO_RECENT="1", GIT_COWORK_NO_SYNC="1")
+        # No window manager here, so no window is ever "active": pretend it is.
+        env = dict(os.environ, DISPLAY=display, GIT_COWORK_NO_RECENT="1", GIT_COWORK_NO_SYNC="1", GIT_COWORK_ASSUME_ACTIVE="1")
         if os.environ.get("DRIVE_SYNC") == "1":  # only for repos whose remote is a throwaway
             env.pop("GIT_COWORK_NO_SYNC")
         if os.environ.get("DRIVE_PERSIST") == "1":  # set XDG_CONFIG_HOME / XDG_STATE_HOME to a scratch folder too
@@ -121,11 +122,15 @@ def main():
                 ImageGrab.grab(xdisplay=display).save(os.path.join(out, parts[1] + ".png"))
                 print(os.path.join(out, parts[1] + ".png"))
     finally:
-        if app:
-            app.terminate()
-            app.wait(timeout=5)
-        xvfb.terminate()
-        xvfb.wait(timeout=5)
+        # Xvfb must go even when the app doesn't quit in time.
+        for p in [app, xvfb]:
+            if p:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
 
 
 if __name__ == "__main__":

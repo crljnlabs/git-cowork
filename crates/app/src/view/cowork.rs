@@ -203,7 +203,7 @@ impl HistoryView {
                 this.cowork.remote = remote;
                 this.cowork.repo_id = repo_id;
                 this.reload_cowork(false, cx);
-                if sync_enabled() {
+                if auto_sync_enabled() {
                     this.sync_cowork(cx);
                 }
                 this.start_cowork_timer(cx);
@@ -222,7 +222,7 @@ impl HistoryView {
                 };
                 // Also redraws "Tasks synced 2m ago".
                 this.update(cx, |this, cx| {
-                    if due && sync_enabled() {
+                    if due && auto_sync_enabled() {
                         this.sync_cowork(cx);
                     }
                     cx.notify();
@@ -561,6 +561,12 @@ fn known_authors(repo: &git_cowork_core::git::Repo) -> Vec<(String, String)> {
 }
 
 /// Off with GIT_COWORK_NO_SYNC=1 (snapshots, tests); the Mac's coworkAutoSync.
+/// Settings › Sync tasks automatically: the sync at start and once a minute.
+/// Edits are pushed either way, like on the Mac.
+pub fn auto_sync_enabled() -> bool {
+    sync_enabled() && git_cowork_core::settings::current().cowork_auto_sync
+}
+
 pub fn sync_enabled() -> bool {
     std::env::var_os("GIT_COWORK_NO_SYNC").is_none()
 }

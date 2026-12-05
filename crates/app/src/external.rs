@@ -1,6 +1,6 @@
 //! External.swift for Linux: a terminal or an editor in the repository.
-//! The Mac app lets the user pick both in Settings; until Settings exist
-//! here, $TERMINAL / $GIT_COWORK_EDITOR win, then the first one installed.
+//! Settings › Apps wins, then $TERMINAL / $GIT_COWORK_EDITOR, then the
+//! first one installed.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -34,6 +34,10 @@ const TERMINALS: &[(&str, &[&str])] = &[
 
 /// The terminal that `open_terminal` would use, for the button's tooltip.
 pub fn terminal_name() -> Option<String> {
+    let set = git_cowork_core::settings::current().terminal;
+    if !set.trim().is_empty() {
+        return Some(set.trim().to_string());
+    }
     if let Ok(t) = std::env::var("TERMINAL")
         && !t.is_empty()
     {
@@ -43,6 +47,18 @@ pub fn terminal_name() -> Option<String> {
 }
 
 pub fn open_terminal(dir: &Path) -> Result<(), String> {
+    let set = git_cowork_core::settings::current().terminal;
+    if !set.trim().is_empty() {
+        // A known terminal is told the folder its own way; any other starts in it.
+        let name = set.trim();
+        let mut c = Command::new(name);
+        if let Some((_, flags)) = TERMINALS.iter().find(|(n, _)| *n == name)
+            && !flags.is_empty()
+        {
+            c.args(*flags).arg(dir);
+        }
+        return spawn(c, dir);
+    }
     if let Ok(t) = std::env::var("TERMINAL")
         && !t.is_empty()
     {
@@ -59,6 +75,10 @@ pub fn open_terminal(dir: &Path) -> Result<(), String> {
 const EDITORS: &[&str] = &["zed", "zeditor", "code", "codium", "cursor", "subl", "kate", "gnome-text-editor", "gedit", "mousepad"];
 
 pub fn editor_name() -> Option<String> {
+    let set = git_cowork_core::settings::current().editor;
+    if !set.trim().is_empty() {
+        return Some(set.trim().to_string());
+    }
     if let Ok(e) = std::env::var("GIT_COWORK_EDITOR")
         && !e.is_empty()
     {

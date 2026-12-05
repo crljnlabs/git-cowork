@@ -1,9 +1,7 @@
 //! RepoModel.links(for:) and the menu items built on it (SidebarMenu's
 //! pullLink/branchLink, the history menu's links): the host's web pages for
 //! a remote. Without accounts (not ported), a pull request is always made on
-//! the host's page. Host overrides from Settings aren't ported yet either.
-
-use std::collections::HashMap;
+//! the host's page. Self-hosted servers' kinds come from Settings.
 
 use gpui_kit::*;
 
@@ -29,7 +27,8 @@ impl HistoryView {
     pub(super) fn links(&self, remote: Option<&str>) -> Option<RemoteLinks> {
         let name = remote.map(str::to_string).or_else(|| self.default_remote())?;
         let url = self.repo.remote_urls.iter().find(|(n, _)| *n == name).map(|(_, u)| u)?;
-        RemoteLinks::new(url, &HashMap::new())
+        let overrides = RemoteLinks::parse_overrides(&git_cowork_core::settings::current().host_overrides);
+        RemoteLinks::new(url, &overrides)
     }
 
     /// pullLink: "Create Pull Request on github.com" for a branch other than the base.

@@ -92,9 +92,14 @@ fn record(dir: &Path, args: &[&str], start: SystemTime, took: Duration, o: &Outp
 
 /// run::run, logged (git.run(..., logged: true) on the Mac).
 pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output, GitError> {
+    run_env(dir, args, input, &[])
+}
+
+/// `run` with extra environment variables.
+pub fn run_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> Result<Output, GitError> {
     let start = SystemTime::now();
     let t = Instant::now();
-    let o = run::execute(dir, args, input);
+    let o = run::execute_env(dir, args, input, env);
     record(dir, args, start, t.elapsed(), &o);
     if o.ok() {
         Ok(o)

@@ -10,6 +10,7 @@ mod inbox;
 mod links;
 mod task_start;
 mod watch;
+mod auto_fetch;
 pub mod welcome;
 mod reviews;
 mod task_panel;
@@ -103,6 +104,7 @@ pub struct HistoryView {
     review_editor: Option<reviews::ReviewEditor>,
     inbox: inbox::Inbox,
     watch: watch::Watch,
+    auto_fetch: auto_fetch::AutoFetcher,
     review_filter: reviews::ReviewFilter,
     /// The list's filter was settled for this window (ReviewsView.settledFilter).
     review_filter_settled: bool,
@@ -320,11 +322,13 @@ impl HistoryView {
             review_editor: None,
             inbox: Default::default(),
             watch: Default::default(),
+            auto_fetch: Default::default(),
             review_filter: Default::default(),
             review_filter_settled: false,
         };
         view.start_cowork(window, cx);
         view.restart_watcher(cx);
+        view.start_auto_fetch(cx);
         if let Some(h) = first {
             view.select(h, cx);
         }
@@ -512,11 +516,7 @@ impl HistoryView {
     }
 
     fn palette(&self, window: &Window) -> Palette {
-        let dark = self.force_dark.unwrap_or(matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        ));
-        if dark { Palette::dark() } else { Palette::light() }
+        palette_for(self.force_dark, window)
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -651,6 +651,17 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// --dark/--light, else Settings › Appearance, else the desktop's.
+pub fn palette_for(force_dark: Option<bool>, window: &Window) -> Palette {
+    use git_cowork_core::settings::{Appearance, current};
+    let dark = force_dark.unwrap_or_else(|| match current().appearance {
+        Appearance::Dark => true,
+        Appearance::Light => false,
+        Appearance::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+    });
+    if dark { Palette::dark() } else { Palette::light() }
+}
 
 fn icon(name: &str, size: f32, color: Rgba) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).flex_none().size(px(size)).text_color(color)
@@ -2106,6 +2117,19 @@ impl HistoryView {
             .child(div().flex_1())
             .border_t_1()
             .border_color(p.separator)
+            // AutoFetchStatus: only when background fetching paused for a sign-in.
+            .when(self.auto_fetch.paused.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("auto-fetch-paused")
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .when(!self.busy, |d| d.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
+                        .child(icon("triangle-alert", 11., p.modified))
+                        .child(text("Auto-fetch paused", 11., p.secondary)),
+                )
+            })
             .child(self.cowork_sync_status(p, cx))
             .child({
                 // StatusBar.upstream: "↑2 ↓1 origin/main", a check when in

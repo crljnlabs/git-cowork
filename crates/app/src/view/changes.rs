@@ -126,6 +126,7 @@ impl HistoryView {
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 this.busy_label = None;
+                this.note_remote_action(&label, r.is_ok());
                 let value = match r {
                     Ok(v) => Some(v),
                     Err(e) => {
@@ -898,6 +899,8 @@ impl HistoryView {
                 this.busy = false;
                 this.selected = None;
                 this.replace_repo(repo, cx);
+                // Another worktree: its own FETCH_HEAD.
+                this.start_auto_fetch(cx);
                 if this.selected.is_none() {
                     if let Some(r) = this.rows.wip_row() {
                         this.select(r, cx);

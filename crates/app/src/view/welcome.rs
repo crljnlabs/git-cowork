@@ -67,8 +67,7 @@ impl WelcomeView {
     }
 
     fn palette(&self, window: &Window) -> Palette {
-        let dark = self.force_dark.unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
-        if dark { Palette::dark() } else { Palette::light() }
+        super::palette_for(self.force_dark, window)
     }
 
     /// Loads `path` and opens it in a window of its own, closing this one.
