@@ -428,7 +428,7 @@ impl HistoryView {
             .h(px(m::PANEL_HEADER + 1.))
             .border_b_1()
             .border_color(p.separator)
-            .child(div().w(px(g::BADGE_COLUMN)).pl(px(14.)).child(head("Branch / tag")))
+            .child(div().w(px(g::BADGE_COLUMN)).pl(px(g::BADGE_LEAD)).child(head("Branch / tag")))
             .child(hairline_v(p).h(px(18.)))
             .child(div().w(px(gw - 1.)).pl(px(10.)).child(head("Graph")))
             .child(hairline_v(p).h(px(18.)))
@@ -533,7 +533,8 @@ impl HistoryView {
                     );
                 }
                 if let Some(c) = connector {
-                    window.paint_quad(fill(Bounds::new(at(16., mid - 0.75), size(px(node_x - 16.), px(1.5))), c));
+                    let x0 = g::BADGE_COLUMN;
+                    window.paint_quad(fill(Bounds::new(at(x0, mid - 0.75), size(px(node_x - g::NODE / 2. - x0), px(1.5))), c));
                 }
                 let y = |a: Anchor| match a {
                     Anchor::Top => 0.0,
@@ -655,32 +656,40 @@ impl HistoryView {
             .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
             .child(paint)
             .child(
+                // Badges, then the connector from their right edge to the
+                // column end (HistoryCell.drawBadges); never behind a badge.
                 div()
                     .w(px(g::BADGE_COLUMN))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .pl(px(14.))
-                    .pr(px(8.))
+                    .pl(px(g::BADGE_LEAD))
                     .when_some(badge, |d, b| {
-                        d.child(badge_view(&b, lane_c, dimmed, p))
-                            .when(commit.badges.len() > 1, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(5.))
-                                        .h(px(18.))
-                                        .flex()
-                                        .items_center()
-                                        .rounded(px(4.))
-                                        .bg(p.content)
-                                        .border_1()
-                                        .border_color(p.separator)
-                                        .child(text(format!("+{}", commit.badges.len() - 1), 10., p.secondary).font_weight(FontWeight::SEMIBOLD)),
-                                )
-                            })
-                    }),
+                        let more = commit.badges.len() - 1;
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .min_w_0()
+                                .max_w(px(g::BADGE_COLUMN - g::BADGE_LEAD - 6.))
+                                .child(badge_view(&b, lane_c, p))
+                                .when(more > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .h(px(m::CHIP - 4.))
+                                            .px(px(5.))
+                                            .rounded(px(4.))
+                                            .bg(alpha(lane_c, 0.22))
+                                            .child(text(format!("+{more}"), 10., p.secondary).font_weight(FontWeight::SEMIBOLD)),
+                                    )
+                                }),
+                        )
+                    })
+                    .when_some(connector, |d, c| d.child(div().flex_1().min_w_0().h(px(1.5)).bg(c))),
             )
             .child(div().w(px(gw)).flex_none())
             .child(
@@ -894,16 +903,16 @@ impl HistoryView {
     }
 }
 
-fn badge_view(b: &Badge, lane_c: Rgba, dimmed: bool, p: &Palette) -> impl IntoElement {
-    let (fill_c, text_c, border) = if b.tag {
-        (blend(p.content, lane_c, 0.18), p.readable_tint(lane_c), Some(lane_c))
-    } else {
-        let f = theme::badge_fill(lane_c);
-        let f = if b.local { f } else { alpha(f, 0.5) };
-        (f, theme::readable_text(f), if b.head { Some(theme::badge_fill(lane_c)) } else { None })
-    };
-    let fill_c = if dimmed { alpha(fill_c, 0.6) } else { fill_c };
-    div()
+/// One badge, as in BadgePainter.draw: a local branch is filled with the lane
+/// color (a little darker), a remote-only branch or a tag gets the lane color
+/// at half strength with a lane border. The checked-out branch has a light
+/// ring outside.
+fn badge_view(b: &Badge, lane_c: Rgba, p: &Palette) -> AnyElement {
+    let strong = b.local;
+    let fill_c = if strong { theme::badge_fill(lane_c) } else { alpha(lane_c, 0.5) };
+    let fg = if strong { theme::readable_text(fill_c) } else { p.text };
+    let trailing = alpha(fg, 0.9);
+    let inner = div()
         .flex()
         .flex_shrink(1.)
         .min_w_0()
@@ -913,18 +922,32 @@ fn badge_view(b: &Badge, lane_c: Rgba, dimmed: bool, p: &Palette) -> impl IntoEl
         .px(px(6.))
         .rounded(px(4.))
         .bg(fill_c)
-        .when_some(border, |d, c| d.border_1().border_color(c))
-        .when(b.tag, |d| d.child(icon("tag", 10., text_c)))
+        .when(!strong, |d| d.border_1().border_color(lane_c))
+        .when(b.tag, |d| d.child(icon("tag", 10., fg)))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .text_size(px(11.))
                 .font_weight(if b.head { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
-                .text_color(text_c)
+                .text_color(fg)
                 .child(b.name.clone()),
         )
-        .when(b.head, |d| d.child(icon("check", 10., text_c)))
-        .when(b.local, |d| d.child(icon("laptop", 10., text_c)))
-        .when(b.remote, |d| d.child(icon("cloud", 10., text_c)))
+        .when(b.head, |d| d.child(icon("check", 10., trailing)))
+        .when(b.local, |d| d.child(icon("laptop", 10., trailing)))
+        .when(b.remote, |d| d.child(icon("cloud", 10., trailing)));
+    if b.head {
+        div()
+            .flex()
+            .flex_shrink(1.)
+            .min_w_0()
+            .m(px(-1.5))
+            .border(px(1.5))
+            .border_color(alpha(p.text, 0.85))
+            .rounded(px(5.5))
+            .child(inner)
+            .into_any_element()
+    } else {
+        inner.into_any_element()
+    }
 }

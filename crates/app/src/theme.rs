@@ -34,6 +34,8 @@ pub mod graph {
     pub const MIN_WIDTH: f32 = 60.0;
     pub const MAX_WIDTH: f32 = 360.0;
     pub const BADGE_COLUMN: f32 = 130.0;
+    /// Left inset of the first badge (Theme.Metrics.panelPadding).
+    pub const BADGE_LEAD: f32 = 12.0;
     pub const DATE_COLUMN: f32 = 84.0;
 
     pub mod band {
