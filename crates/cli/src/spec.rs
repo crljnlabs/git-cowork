@@ -29,6 +29,7 @@ fn spec(name: &str) -> Option<Spec> {
         "changes" => (&[], None),
         "inbox" => (&[], Some(0)),
         "sync" => (&[], Some(0)),
+        "open" => (&[], Some(1)),
         _ => return None,
     };
     Some(Spec { options, max_args })

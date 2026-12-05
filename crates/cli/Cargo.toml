@@ -10,8 +10,9 @@ name = "git_cowork_cli"
 path = "src/lib.rs"
 
 # Named `git-cowork-cli` here: `git-cowork` is the app's binary. The package
-# installs it as `git-cowork` (so `git cowork` works) and the app as
-# `git-cowork-app`, like the Mac, where `git-cowork` on PATH is the CLI.
+# installs it as `git-cowork` (so `git cowork` works), like the Mac, where
+# `git-cowork` on PATH is the CLI; the app goes to /usr/lib/git-cowork/ and
+# starts with `git cowork open`.
 [[bin]]
 name = "git-cowork-cli"
 path = "src/main.rs"

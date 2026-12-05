@@ -4,8 +4,8 @@
 //!
 //! Cargo builds it as `git-cowork-cli` (`git-cowork` is the app's binary
 //! there); the package installs it as `git-cowork`, so `git cowork` finds it,
-//! and the app as `git-cowork-app` (packaging/aur/PKGBUILD). Its messages say
-//! `git cowork`, as on the Mac.
+//! and the app in `/usr/lib/git-cowork/`, started by `git cowork open`
+//! (packaging/aur/PKGBUILD). Its messages say `git cowork`, as on the Mac.
 //!
 //! | Rust | Swift |
 //! |---|---|
@@ -20,6 +20,7 @@
 pub mod args;
 pub mod commands;
 pub mod json;
+pub mod open;
 pub mod output;
 pub mod people;
 pub mod spec;

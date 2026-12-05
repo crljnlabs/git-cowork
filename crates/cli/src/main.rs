@@ -2,8 +2,8 @@
 //! (main.swift). Same data as the app (refs/cowork/main), written the same way.
 //!
 //! Built as `git-cowork-cli` (`git-cowork` is the app's binary in the
-//! workspace); the package installs it as `git-cowork`, the app as
-//! `git-cowork-app`.
+//! workspace); the package installs it as `git-cowork`, the app in
+//! `/usr/lib/git-cowork/` (`git cowork open`).
 
 use git_cowork_cli::args::{Args, CliError};
 use git_cowork_cli::commands::{self, Commands};
@@ -42,6 +42,7 @@ Reviews
   changes <R-ID> <what should change>
 
 Other
+  open [PATH]                    open the app on this repository (or PATH)
   inbox                          assigned to you, review requests, @mentions, replies
   sync                           fetch, merge and push the shared tasks now
 
@@ -83,6 +84,16 @@ fn main() -> ExitCode {
         return fail(&format!("{m} (see git cowork help)"), 2);
     }
     let command = spec::canonical(&typed).unwrap_or_else(|| typed.clone());
+
+    // Linux only: no repository needed, the app shows its welcome screen
+    // for a folder that isn't one.
+    if command == "open" {
+        let path = args.positional.get(1).map(String::as_str).or(args.value("C")).unwrap_or(".");
+        return match git_cowork_cli::open::open(std::path::Path::new(path)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(m) => fail(&m, 1),
+        };
+    }
 
     let start = match args.value("C") {
         Some(c) => PathBuf::from(c),
