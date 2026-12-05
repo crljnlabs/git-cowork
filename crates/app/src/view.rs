@@ -157,6 +157,14 @@ mod layout {
     pub const INSPECTOR_MAX: f32 = 680.;
 }
 
+/// RepoView.minimumWidth with the sidebar shown, and RepoWindow's minimum
+/// height. GPUI sets a window's minimum only when it opens, so it doesn't
+/// shrink when the sidebar is hidden (the Mac's does).
+pub fn window_min_size() -> Size<Pixels> {
+    use layout::*;
+    size(px(SIDEBAR_MIN + CENTER_MIN + INSPECTOR_MIN + 2.), px(500.))
+}
+
 /// The workspace column, shown or hidden in every tab (Prefs.workspaceVisible).
 fn toggle_workspace_column(cx: &mut App) {
     if let Err(e) = git_cowork_core::settings::update(|s| s.workspace_visible = !s.workspace_visible) {

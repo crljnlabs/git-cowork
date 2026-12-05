@@ -864,6 +864,7 @@ pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<b
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
+        window_min_size: Some(super::window_min_size()),
         ..Default::default()
     };
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, others, force_dark, start, window, cx))) {
@@ -878,6 +879,7 @@ pub fn open_session_window(session: git_cowork_core::session::Session, force_dar
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
+        window_min_size: Some(super::window_min_size()),
         ..Default::default()
     };
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::restore(session, force_dark, window, cx))) {
@@ -892,6 +894,7 @@ pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
+        window_min_size: Some(super::window_min_size()),
         ..Default::default()
     };
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_welcome(force_dark, window, cx))) {
