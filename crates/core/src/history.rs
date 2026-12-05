@@ -13,6 +13,8 @@ pub enum HistoryRow {
     Wip,
     /// Another worktree's uncommitted changes (index into Repo::worktrees).
     OtherWip(usize),
+    /// A stash (index into Repo::stashes), above the commit it was made on.
+    Stash(usize),
     /// Index into Repo::commits.
     Commit(usize),
 }
@@ -34,6 +36,8 @@ pub struct WipInfo {
     pub dashed_through: Vec<(usize, u32)>,
     pub branch: Option<String>,
     pub changes: usize,
+    /// Drawn as a dashed square with a tray instead of a ring.
+    pub stash: bool,
 }
 
 /// A dashed WIP line that enters a commit row from the top in `lane` and
@@ -54,6 +58,8 @@ pub struct WipSource {
     /// Other worktrees with changes: (worktree index, branch, changes,
     /// commit index of its HEAD).
     pub others: Vec<(usize, Option<String>, usize, usize)>,
+    /// Stashes on loaded commits: (stash index, branch, commit index), newest first.
+    pub stashes: Vec<(usize, Option<String>, usize)>,
 }
 
 #[derive(Default)]
@@ -76,6 +82,13 @@ impl HistoryRows {
 
         // WIP rows waiting to be placed above a commit; None = top of the list.
         let mut above: HashMap<Option<usize>, Vec<(HistoryRow, WipInfo)>> = HashMap::new();
+        // Stashes first, so they sit furthest from their commit, newest on top.
+        for (ix, branch, commit) in &src.stashes {
+            let mut w = wip_row_info(graph, Some(*commit));
+            w.stash = true;
+            w.branch = branch.clone();
+            above.entry(Some(*commit)).or_default().push((HistoryRow::Stash(*ix), w));
+        }
         for (wt, branch, changes, head) in &src.others {
             if *changes == 0 {
                 continue;
@@ -183,6 +196,7 @@ fn wip_row_info(graph: &Graph, target: Option<usize>) -> WipInfo {
         dashed_through: Vec::new(),
         branch: None,
         changes: 0,
+        stash: false,
     };
     let Some(t) = target.filter(|&t| t < graph.len()) else { return empty };
     let g = &graph.rows[t];
@@ -241,6 +255,7 @@ mod tests {
             changes: 4,
             head: Some(0),
             others: vec![(1, Some("claude/fix-login".into()), 1, 1), (2, Some("codex/rate-limit".into()), 2, 3)],
+            stashes: vec![],
         };
         let h = HistoryRows::build(&g, &src);
         use HistoryRow::*;
@@ -278,7 +293,7 @@ mod tests {
     #[test]
     fn two_wips_on_one_commit() {
         let g = layout(&[commit("b", &["a"]), commit("a", &[])]);
-        let src = WipSource { changes: 3, head: Some(0), others: vec![(1, None, 2, 0)] };
+        let src = WipSource { changes: 3, head: Some(0), others: vec![(1, None, 2, 0)], stashes: vec![] };
         let h = HistoryRows::build(&g, &src);
         assert_eq!(h.rows[..3], [HistoryRow::OtherWip(1), HistoryRow::Wip, HistoryRow::Commit(0)]);
         // Nearest (own WIP) keeps lane 0, the other moves to lane 1.
@@ -290,9 +305,23 @@ mod tests {
     }
 
     #[test]
+    fn stash_sits_above_other_wips_and_moves_aside() {
+        // Like Mac screenshot 02: stash and WIP on HEAD; the stash is furthest
+        // from the commit and both join the node from free lanes.
+        let g = layout(&[commit("b", &["a"]), commit("a", &[])]);
+        let src = WipSource { changes: 2, head: Some(0), others: vec![], stashes: vec![(0, Some("main".into()), 0)] };
+        let h = HistoryRows::build(&g, &src);
+        assert_eq!(h.rows[..3], [HistoryRow::Stash(0), HistoryRow::Wip, HistoryRow::Commit(0)]);
+        assert!(h.wip[&0].stash && !h.wip[&1].stash);
+        assert_eq!(h.wip[&1].lane, 0);
+        assert_eq!(h.wip[&0].lane, 1);
+        assert!(!h.joins[&0][0].dimmed);
+    }
+
+    #[test]
     fn clean_working_copy_has_no_wip_and_maps_one_to_one() {
         let g = demo();
-        let h = HistoryRows::build(&g, &WipSource { changes: 0, head: Some(0), others: vec![] });
+        let h = HistoryRows::build(&g, &WipSource { changes: 0, head: Some(0), others: vec![], stashes: vec![] });
         assert_eq!(h.len(), g.len());
         assert!(h.wip.is_empty() && h.wip_row().is_none());
         assert_eq!(h.commit_range(2..5), 2..5);
@@ -301,7 +330,7 @@ mod tests {
     #[test]
     fn wip_without_loaded_head_goes_on_top() {
         let g = demo();
-        let h = HistoryRows::build(&g, &WipSource { changes: 1, head: None, others: vec![] });
+        let h = HistoryRows::build(&g, &WipSource { changes: 1, head: None, others: vec![], stashes: vec![] });
         assert_eq!(h.rows[0], HistoryRow::Wip);
         assert_eq!(h.wip[&0].target, None);
         assert_eq!(h.commit_range(0..1), 0..1);

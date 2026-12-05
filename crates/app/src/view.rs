@@ -2,6 +2,8 @@
 //! commit inspector and status bar. Layout and sizes follow the Mac app.
 
 mod changes;
+mod parts;
+mod stash;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -9,7 +11,7 @@ use std::ops::Range;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::status::{ChangeCounts, FileStatus};
+use git_cowork_core::status::ChangeCounts;
 use git_cowork_core::git::{self, Badge, Details, Repo, SidebarRow};
 use git_cowork_core::graph::{Anchor, GraphLine, Span};
 use git_cowork_core::history::{HistoryRow, HistoryRows, WipInfo, WipSource};
@@ -46,6 +48,10 @@ pub struct HistoryView {
     /// Status of other worktrees, loaded when their WIP row is selected.
     wt_status: HashMap<std::path::PathBuf, WorkingStatus>,
     wt_task: Option<Task<()>>,
+    /// Contents of the selected stash, keyed by its sha.
+    stash_contents: Option<(String, git_cowork_core::stash::StashContents)>,
+    /// An open "Are you sure?" alert.
+    confirm: Option<parts::Confirm>,
 }
 
 /// What to show at start (for snapshots): --select N|wip, --diff PATH[:staged].
@@ -55,6 +61,8 @@ pub struct Start {
     pub select_wip: bool,
     /// Select the first other worktree's WIP row.
     pub select_worktree: bool,
+    /// Select the newest stash's row.
+    pub select_stash: bool,
     pub diff: Option<(String, bool)>,
 }
 
@@ -73,7 +81,13 @@ fn build_rows(repo: &Repo) -> HistoryRows {
             Some((i, w.branch.clone(), w.changes, head))
         })
         .collect();
-    let src = WipSource { changes: repo.status.change_count(), head: index.get(repo.head_id.as_str()).copied(), others };
+    let stashes = repo
+        .stashes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i, s.branch().map(str::to_string), *index.get(s.parent.as_deref()?)?)))
+        .collect();
+    let src = WipSource { changes: repo.status.change_count(), head: index.get(repo.head_id.as_str()).copied(), others, stashes };
     HistoryRows::build(&repo.graph, &src)
 }
 
@@ -92,6 +106,20 @@ pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, wind
     }
 }
 
+/// Rounded square path: (x0, y0, x1, y1, corner radius, bezier handle).
+fn rounded_square(b: &mut PathBuilder, at: &impl Fn(f32, f32) -> Point<Pixels>, (x0, y0, x1, y1, q, k): (f32, f32, f32, f32, f32, f32)) {
+    b.move_to(at(x0 + q, y0));
+    b.line_to(at(x1 - q, y0));
+    b.cubic_bezier_to(at(x1, y0 + q), at(x1 - q + k, y0), at(x1, y0 + q - k));
+    b.line_to(at(x1, y1 - q));
+    b.cubic_bezier_to(at(x1 - q, y1), at(x1, y1 - q + k), at(x1 - q + k, y1));
+    b.line_to(at(x0 + q, y1));
+    b.cubic_bezier_to(at(x0, y1 - q), at(x0 + q - k, y1), at(x0, y1 - q + k));
+    b.line_to(at(x0, y0 + q));
+    b.cubic_bezier_to(at(x0 + q, y0), at(x0, y0 + q - k), at(x0 + q - k, y0));
+    b.close();
+}
+
 fn graph_width(rows: &HistoryRows) -> f32 {
     (g::INSET + rows.max_lanes.max(1) as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH)
 }
@@ -100,6 +128,7 @@ fn graph_width(rows: &HistoryRows) -> f32 {
 #[derive(PartialEq)]
 enum SelKey {
     Wip,
+    Stash(String),
     Worktree(std::path::PathBuf),
     Commit(String),
 }
@@ -113,7 +142,16 @@ impl HistoryView {
             .filter(|&i| i < repo.commits.len())
             .or_else(|| repo.commits.iter().position(|c| c.id == repo.head_id));
         let other = rows.rows.iter().position(|r| matches!(r, HistoryRow::OtherWip(_)));
-        let first = if start.select_wip { rows.wip_row() } else if start.select_worktree { other } else { None }.or_else(|| head_commit.and_then(|i| rows.row_of_commit(i)));
+        let stash_row = rows.rows.iter().position(|r| matches!(r, HistoryRow::Stash(_)));
+        let first = if start.select_wip {
+            rows.wip_row()
+        } else if start.select_worktree {
+            other
+        } else if start.select_stash {
+            stash_row
+        } else {
+            None
+        }.or_else(|| head_commit.and_then(|i| rows.row_of_commit(i)));
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -145,6 +183,8 @@ impl HistoryView {
             diff_task: None,
             wt_status: HashMap::new(),
             wt_task: None,
+            stash_contents: None,
+            confirm: None,
         };
         if let Some(h) = first {
             view.select(h, cx);
@@ -159,10 +199,18 @@ impl HistoryView {
         view
     }
 
+    /// Contents of the stash whose row is selected, once loaded.
+    fn selected_stash_contents(&self) -> Option<&git_cowork_core::stash::StashContents> {
+        let HistoryRow::Stash(i) = self.rows.rows.get(self.selected?)? else { return None };
+        let sha = &self.repo.stashes.get(*i)?.sha;
+        self.stash_contents.as_ref().filter(|(s, _)| s == sha).map(|(_, c)| c)
+    }
+
     fn sel_key(&self) -> Option<SelKey> {
         Some(match self.rows.rows.get(self.selected?)? {
             HistoryRow::Wip => SelKey::Wip,
             HistoryRow::OtherWip(w) => SelKey::Worktree(self.repo.worktrees.get(*w)?.path.clone()),
+            HistoryRow::Stash(i) => SelKey::Stash(self.repo.stashes.get(*i)?.sha.clone()),
             HistoryRow::Commit(i) => SelKey::Commit(self.repo.commits[*i].id.clone()),
         })
     }
@@ -171,6 +219,7 @@ impl HistoryView {
         self.rows.rows.iter().position(|r| match (r, key) {
             (HistoryRow::Wip, SelKey::Wip) => true,
             (HistoryRow::OtherWip(w), SelKey::Worktree(p)) => self.repo.worktrees.get(*w).is_some_and(|x| &x.path == p),
+            (HistoryRow::Stash(i), SelKey::Stash(sha)) => self.repo.stashes.get(*i).is_some_and(|x| &x.sha == sha),
             (HistoryRow::Commit(i), SelKey::Commit(id)) => &self.repo.commits[*i].id == id,
             _ => false,
         })
@@ -225,6 +274,11 @@ impl HistoryView {
                 cx.notify();
                 return;
             }
+            HistoryRow::Stash(i) => {
+                self.load_stash(i, cx);
+                cx.notify();
+                return;
+            }
             HistoryRow::Wip => {
                 cx.notify();
                 return;
@@ -259,6 +313,11 @@ impl HistoryView {
     }
 
     fn close_diff_action(&mut self, _: &CloseDiff, _: &mut Window, cx: &mut Context<Self>) {
+        // Esc closes an open alert first.
+        if self.confirm.is_some() {
+            self.confirm_no(cx);
+            return;
+        }
         self.close_diff(cx);
     }
 
@@ -326,6 +385,8 @@ impl Render for HistoryView {
                     .child(self.inspector(&p, window, cx)),
             )
             .child(self.statusbar(&p))
+            .relative()
+            .children(self.confirm_overlay(&p, cx))
     }
 }
 
@@ -425,7 +486,7 @@ impl HistoryView {
             .child(tool("Branch", "git-branch", false, true))
             .child(tool("Worktree", "folder-git", false, true))
             .child(tool("Stash", "archive", false, true))
-            .child(tool("Pop", "archive-restore", false, self.repo.stashes > 0))
+            .child(tool("Pop", "archive-restore", false, !self.repo.stashes.is_empty()))
             .child(div().w(px(1.)).h(px(28.)).mx(px(6.)).bg(p.separator))
             .child(tool("Terminal", "square-terminal", false, true))
             .child(tool("Editor", "code-xml", false, true))
@@ -589,6 +650,44 @@ impl HistoryView {
                         )
                     })
                     .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
+                    .into_any_element(),
+                SidebarRow::Stash { index, label } => {
+                    let row = self.rows.rows.iter().position(|r| *r == HistoryRow::Stash(index));
+                    let selected = row.is_some() && row == self.selected;
+                    div()
+                        .id(SharedString::from(format!("side-stash-{index}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(m::ROW))
+                        .mx(px(6.))
+                        .pl(px(22.))
+                        .pr(px(6.))
+                        .rounded(px(5.))
+                        .when(selected, |d| d.bg(p.selection))
+                        .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
+                        .when_some(row, |d, r| {
+                            d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                                window.focus(&this.focus, cx);
+                                this.select(r, cx);
+                            }))
+                        })
+                        .child(icon("archive", 13., p.secondary))
+                        .child(text(label, 13., p.secondary).flex_1().min_w_0().truncate())
+                        .into_any_element()
+                }
+                SidebarRow::Tag { name } => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(m::ROW))
+                    .mx(px(6.))
+                    .pl(px(22.))
+                    .pr(px(6.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon("tag", 13., p.secondary))
+                    .child(text(name, 13., p.secondary).flex_1().min_w_0().truncate())
                     .into_any_element(),
                 SidebarRow::Note(s) => div()
                     .flex()
@@ -958,6 +1057,11 @@ impl HistoryView {
             HistoryRow::OtherWip(i) => Some(i),
             _ => None,
         };
+        let stash = match self.rows.rows[ix] {
+            HistoryRow::Stash(i) => self.repo.stashes.get(i).cloned(),
+            _ => None,
+        };
+        let is_stash = stash.is_some();
         let gw = self.graph_width;
         let selected = self.selected == Some(ix);
         let hovered = self.hovered == Some(ix);
@@ -1030,6 +1134,22 @@ impl HistoryView {
                         window.paint_path(path, stroke);
                     }
                 }
+                if is_stash {
+                    // A dashed rounded square, lightly filled (drawWIPGraph(stash:)).
+                    let (x0, y0, x1, y1, q) = (node_x - r, mid - r, node_x + r, mid + r, 4.0);
+                    let k = 0.552_284_8 * q;
+                    let mut b = PathBuilder::fill();
+                    rounded_square(&mut b, &at, (x0, y0, x1, y1, q, k));
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, alpha(lane_c, 0.18));
+                    }
+                    let mut b = PathBuilder::stroke(px(2.)).dash_array(&dash);
+                    rounded_square(&mut b, &at, (x0, y0, x1, y1, q, k));
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, stroke);
+                    }
+                    return;
+                }
                 // Dashed ring: a circle from four cubic arcs.
                 let k = 0.552_284_8 * r;
                 let (cx0, cy0) = (node_x, mid);
@@ -1064,8 +1184,21 @@ impl HistoryView {
                 .child(text(n.to_string(), 12., alpha(col, count_alpha)).font_weight(FontWeight::MEDIUM))
         };
 
-        let message: AnyElement = match other {
-            None => {
+        let message: AnyElement = match (&stash, other) {
+            // "fix login  on main", or "Stashed changes" in italics.
+            (Some(st), _) => div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_w_0()
+                .whitespace_nowrap()
+                .child(match st.title() {
+                    Some(t) => text(t.to_string(), 13., primary).min_w_0().truncate(),
+                    None => text("Stashed changes", 12., primary).italic(),
+                })
+                .when_some(st.branch().map(str::to_string), |d, b| d.child(text(format!("on {b}"), 11., secondary).flex_none()))
+                .into_any_element(),
+            (None, None) => {
                 let summary = self.composer.summary.read(cx).value();
                 let empty = summary.is_empty();
                 let groups = ChangeCounts::new(&self.repo.status.all()).groups();
@@ -1096,7 +1229,7 @@ impl HistoryView {
                     .children(groups.into_iter().map(|(st, n)| count(st, n)))
                     .into_any_element()
             }
-            Some(_) => div()
+            (None, Some(_)) => div()
                 .flex()
                 .items_center()
                 .gap(px(g::WIP_COUNT_SPACING))
@@ -1130,9 +1263,16 @@ impl HistoryView {
                 this.select(ix, cx);
             }))
             .child(paint)
+            .when(is_stash, |d| {
+                d.child(div().absolute().top(px(mid - 5.5)).left(px(node_x - 5.5)).child(icon("archive", 11., lane_c)))
+            })
             .child(div().w(px(g::BADGE_COLUMN + gw)).flex_none())
             .child(div().flex_1().min_w_0().px(px(10.)).child(message))
-            .child(div().w(px(g::DATE_COLUMN)).flex_none())
+            .child(
+                div().w(px(g::DATE_COLUMN)).flex_none().children(
+                    stash.as_ref().and_then(|s| s.time.map(|t| text(git::relative(t, &s.short_date), 12., secondary).whitespace_nowrap())),
+                ),
+            )
             .into_any_element()
     }
 
@@ -1144,6 +1284,7 @@ impl HistoryView {
             Some(HistoryRow::Commit(i)) => i,
             Some(HistoryRow::Wip) => return self.changes_panel(p, window, cx),
             Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p, cx),
+            Some(HistoryRow::Stash(i)) => return self.stash_panel(i, p, cx),
             None => {
                 return div()
                     .w(px(m::INSPECTOR))
@@ -1155,7 +1296,6 @@ impl HistoryView {
         };
         let c = &self.repo.commits[ix];
         let details = self.details.as_ref();
-        let avatar_c = theme::person(&c.email);
         let pad = px(m::PANEL_PADDING);
 
         let header = div()
@@ -1171,60 +1311,8 @@ impl HistoryView {
             .child(text("Commit", 15., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(text(c.short().to_string(), 13., p.accent).font_family(theme::MONO));
 
-        let card = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .p(px(10.))
-            .rounded(px(8.))
-            .bg(p.card_fill)
-            .border_1()
-            .border_color(p.card_border)
-            .child(text(c.subject.clone(), 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .when_some(details.filter(|d| !d.body.is_empty()), |d, det| {
-                d.child(text(det.body.clone(), 12., p.secondary).line_height(px(17.)))
-            });
-
-        let author = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .size(px(36.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(avatar_c)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        text(git::initials(&c.author), 14., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(text(c.author.clone(), 13., p.text).font_weight(FontWeight::SEMIBOLD).flex_1().min_w_0().truncate())
-                            .children(c.parents.first().map(|parent| {
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .gap(px(4.))
-                                    .child(text("parent:", 12., p.secondary))
-                                    .child(text(parent[..7].to_string(), 12., p.accent).font_family(theme::MONO))
-                            })),
-                    )
-                    .child(text(format!("authored {}", c.stamp), 12., p.secondary).whitespace_nowrap()),
-            );
+        let card = parts::message_card(c.subject.clone(), details.map(|d| d.body.clone()), p);
+        let author = parts::author_block(&c.author, &c.email, &c.stamp, c.parents.first().map(String::as_str), p);
 
         let chips = div().flex().flex_wrap().gap(px(4.)).children(c.badges.iter().map(|b| {
             let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
@@ -1242,63 +1330,14 @@ impl HistoryView {
         }));
 
         let files = details.map(|d| d.files.clone()).unwrap_or_default();
-        let mut summary = div().flex().items_center().gap(px(10.)).flex_1();
-        for (st, n) in ChangeCounts::new(&files).groups() {
-            let (ic, col) = p.status(st);
-            let label = match st {
-                FileStatus::Conflicted => "conflicted",
-                FileStatus::Added => "added",
-                FileStatus::Deleted => "deleted",
-                FileStatus::Renamed => "renamed",
-                _ => "modified",
-            };
-            summary = summary.child(
-                div().flex().items_center().gap(px(4.)).child(icon(ic, 11., col)).child(text(format!("{n} {label}"), 12., p.secondary)),
-            );
-        }
-        let seg = |s: &'static str, on: bool| {
-            div()
-                .px(px(8.))
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .rounded(px(5.))
-                .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
-                .child(text(s, 12., if on { p.text } else { p.secondary }))
-        };
-        let files_header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(36.))
-            .px(pad)
-            .bg(p.panel_header)
-            .border_t_1()
-            .border_b_1()
-            .border_color(p.separator)
-            .child(summary)
-            .child(div().flex().p(px(2.)).rounded(px(7.)).bg(p.control).child(seg("Path", true)).child(seg("Tree", false)));
-
-        let open_file = self.open_diff.as_ref().map(|d| d.target.file().clone());
-        let file_list = div().id("files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().py(px(4.)).children(
-            files.into_iter().map(|f| {
-                let (ic, col) = p.status(f.status);
-                let open = open_file.as_ref() == Some(&f);
-                let target = DiffTarget::Commit { id: c.id.clone(), parent: c.parents.first().cloned(), file: f.clone() };
-                div()
-                    .id(SharedString::from(format!("commit-file-{}", f.path)))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_diff(target.clone(), cx)))
-                    .when(open, |d| d.bg(p.selection))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(m::ROW))
-                    .px(pad)
-                    .hover(|s| s.bg(p.hover))
-                    .child(icon(ic, 12., col))
-                    .child(text(f.path.clone(), 13., p.text).min_w_0().truncate())
-            }),
+        let files_header = parts::files_header(&files, p);
+        let (id, parent) = (c.id.clone(), c.parents.first().cloned());
+        let file_list = self.file_list(
+            "files",
+            files,
+            move |f| DiffTarget::Commit { id: id.clone(), parent: parent.clone(), file: f.clone() },
+            p,
+            cx,
         );
 
         div()
@@ -1310,7 +1349,7 @@ impl HistoryView {
             .bg(p.content)
             .child(header)
             .children(self.working_copy_banner(p, cx))
-            .child(div().flex().flex_col().gap(px(14.)).p(pad).child(card).child(author).child(chips))
+            .child(div().flex().flex_col().gap(px(m::SECTION_GAP)).p(pad).child(card).child(author).child(chips))
             .child(files_header)
             .child(file_list)
             .into_any_element()

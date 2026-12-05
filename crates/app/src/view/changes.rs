@@ -284,7 +284,10 @@ impl HistoryView {
                 let st = &self.repo.status;
                 st.conflicted.iter().chain(&st.unstaged).chain(&st.untracked).chain(&st.staged).cloned().collect()
             }
-            Some(DiffTarget::Commit { .. }) => self.details.as_ref().map(|d| d.files.clone()).unwrap_or_default(),
+            Some(DiffTarget::Commit { .. }) => match self.selected_stash_contents() {
+                Some(c) => c.files.clone(),
+                None => self.details.as_ref().map(|d| d.files.clone()).unwrap_or_default(),
+            },
             Some(DiffTarget::Worktree { path, .. }) => self.wt_status.get(path).map(worktree_files).unwrap_or_default(),
             None => Vec::new(),
         }
@@ -301,7 +304,14 @@ impl HistoryView {
         let f = files[j as usize].clone();
         let next = match target {
             DiffTarget::Working(_) => DiffTarget::Working(f),
-            DiffTarget::Commit { id, parent, .. } => DiffTarget::Commit { id, parent, file: f },
+            DiffTarget::Commit { id, parent, .. } => match self.selected_stash_contents() {
+                // A stash's untracked files live in another commit.
+                Some(c) => {
+                    let (id, parent) = c.source(&f);
+                    DiffTarget::Commit { id, parent, file: f }
+                }
+                None => DiffTarget::Commit { id, parent, file: f },
+            },
             DiffTarget::Worktree { path, .. } => DiffTarget::Worktree { path, file: f },
         };
         self.open_diff(next, cx);
@@ -561,7 +571,7 @@ impl HistoryView {
     }
 
     /// FileRow: status icon, grey folder + file name, a hover button.
-    fn file_row(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn file_row(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let (ic, col) = p.status(f.status);
         let id = SharedString::from(format!("file-{:?}-{}", f.area, f.path));
         let hovered = editable && self.hovered_file.as_ref() == Some(&id);
@@ -1117,7 +1127,7 @@ pub(super) fn action_button(id: &'static str, title: &'static str, ic: Option<&'
 }
 
 /// ActionButtonStyle.secondary() without a tint: faint fill, hairline border.
-fn neutral_button(id: &'static str, title: &'static str, p: &Palette) -> Stateful<Div> {
+pub(super) fn neutral_button(id: &'static str, title: &'static str, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -1135,7 +1145,7 @@ fn neutral_button(id: &'static str, title: &'static str, p: &Palette) -> Statefu
 }
 
 /// ActionButtonStyle.primary: filled with the tint, white semibold text.
-fn primary_button(id: &'static str, title: &'static str, ic: Option<&'static str>, tint: Rgba, _p: &Palette) -> Stateful<Div> {
+pub(super) fn primary_button(id: &'static str, title: &'static str, ic: Option<&'static str>, tint: Rgba, _p: &Palette) -> Stateful<Div> {
     let fg = theme::white(1., 1.);
     div()
         .id(id)

@@ -7,4 +7,5 @@ pub mod git;
 pub mod graph;
 pub mod history;
 pub mod run;
+pub mod stash;
 pub mod status;

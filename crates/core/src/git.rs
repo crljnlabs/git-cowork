@@ -57,6 +57,8 @@ pub enum SidebarRow {
     Folder { name: String, depth: usize },
     Branch { name: String, depth: usize, current: bool, remote: bool, ahead: usize },
     Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize },
+    Stash { index: usize, label: String },
+    Tag { name: String },
     Note(&'static str),
     Link { title: &'static str, icon: &'static str },
 }
@@ -74,8 +76,9 @@ pub struct Repo {
     pub locals: Vec<String>,
     pub remotes: Vec<String>,
     pub remote_names: Vec<String>,
-    pub tags: usize,
-    pub stashes: usize,
+    /// Tag names, newest version first (SidebarItems.sortedTags).
+    pub tags: Vec<String>,
+    pub stashes: Vec<crate::stash::Stash>,
     pub worktrees: Vec<Worktree>,
 }
 
@@ -204,8 +207,10 @@ impl Repo {
             .filter(|r| !r.ends_with("/HEAD") && r.contains('/'))
             .map(str::to_string)
             .collect();
-        let tags = git(&path, &["for-each-ref", "--format=x", "refs/tags"]).lines().count();
-        let stashes = git(&path, &["stash", "list"]).lines().count();
+        let mut tags: Vec<String> =
+            git(&path, &["for-each-ref", "--format=%(refname:short)", "refs/tags"]).lines().map(str::to_string).collect();
+        tags.sort_by(|a, b| natural_cmp(b, a));
+        let stashes = crate::stash::load(&path);
 
         let mut worktrees = parse_worktrees(&git(&path, &["worktree", "list", "--porcelain"]));
         for wt in &mut worktrees {
@@ -305,8 +310,16 @@ impl Repo {
             out.push(SidebarRow::Note("No open reviews"));
             out.push(SidebarRow::Link { title: "All Reviews…", icon: "list" });
         }
-        section(&mut out, "stashes", "Stashes", "archive", self.stashes);
-        section(&mut out, "tags", "Tags", "tag", self.tags);
+        if section(&mut out, "stashes", "Stashes", "archive", self.stashes.len()) {
+            for (index, s) in self.stashes.iter().enumerate() {
+                out.push(SidebarRow::Stash { index, label: s.message.clone() });
+            }
+        }
+        if section(&mut out, "tags", "Tags", "tag", self.tags.len()) {
+            for t in &self.tags {
+                out.push(SidebarRow::Tag { name: t.clone() });
+            }
+        }
         out
     }
 }
@@ -483,4 +496,53 @@ pub fn stable_hash(s: &str) -> usize {
         h = (h ^ b as u32).wrapping_mul(16_777_619);
     }
     (h % 10_000) as usize
+}
+
+/// Finder-like order (localizedStandardCompare): digit runs compare as
+/// numbers, letters without case, so v0.10.0 sorts after v0.9.0.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let mut n = String::new();
+                while let Some(c) = x.peek().copied().filter(char::is_ascii_digit) {
+                    n.push(c);
+                    x.next();
+                }
+                let mut m = String::new();
+                while let Some(d) = y.peek().copied().filter(char::is_ascii_digit) {
+                    m.push(d);
+                    y.next();
+                }
+                let (n, m) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
+                let o = n.len().cmp(&m.len()).then_with(|| n.cmp(m));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod natural_tests {
+    #[test]
+    fn versions_sort_by_number() {
+        let mut v = vec!["v0.9.0", "v0.10.1-beta", "v0.10.0", "v0.8.0"];
+        v.sort_by(|a, b| super::natural_cmp(b, a));
+        assert_eq!(v, ["v0.10.1-beta", "v0.10.0", "v0.9.0", "v0.8.0"]);
+    }
 }
