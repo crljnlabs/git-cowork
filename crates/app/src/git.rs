@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::graph::{self, GraphRow};
+use crate::graph::{self, Graph};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefKind {
@@ -70,7 +70,7 @@ pub struct Repo {
     pub ahead: usize,
     pub behind: usize,
     pub commits: Vec<Commit>,
-    pub rows: Vec<GraphRow>,
+    pub graph: Graph,
     pub on_head: HashSet<String>,
     pub locals: Vec<String>,
     pub remotes: Vec<String>,
@@ -163,7 +163,7 @@ impl Repo {
                 badges,
             });
         }
-        let rows = graph::layout(&commits);
+        let graph = graph::layout(&commits);
 
         let on_head: HashSet<String> =
             git(&path, &["rev-list", &limit_arg, "HEAD"]).lines().map(str::to_string).collect();
@@ -203,7 +203,7 @@ impl Repo {
             ahead,
             behind,
             commits,
-            rows,
+            graph,
             on_head,
             locals,
             remotes,

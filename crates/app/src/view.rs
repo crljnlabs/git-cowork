@@ -8,7 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::git::{self, Badge, Details, Repo, SidebarRow};
-use crate::graph::Anchor;
+use crate::graph::{Anchor, GraphLine, Span};
 use crate::theme::{self, Palette, alpha, blend, graph as g, metrics as m};
 
 pub struct HistoryView {
@@ -27,7 +27,7 @@ actions!(history, [SelectPrev, SelectNext, ToggleAppearance]);
 
 impl HistoryView {
     pub fn new(repo: Repo, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let lanes = repo.rows.iter().map(|r| r.lane_count).max().unwrap_or(1);
+        let lanes = repo.graph.max_lanes.max(1);
         let graph_width = (g::INSET + lanes as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH);
         let head = repo.commits.iter().position(|c| c.id == repo.head_id);
         let details = head.map(|i| repo.details(&repo.commits[i].id));
@@ -450,23 +450,24 @@ impl HistoryView {
             .child(
                 uniform_list("history", count, cx.processor(|this, range: Range<usize>, window, cx| {
                     let p = this.palette(window);
-                    range.map(|ix| this.row(ix, &p, cx)).collect::<Vec<_>>()
+                    let spans = this.repo.graph.spans_in(range.clone());
+                    range.map(|ix| this.row(ix, &p, &spans, cx)).collect::<Vec<_>>()
                 }))
                 .track_scroll(&self.scroll)
                 .flex_1(),
             )
     }
 
-    fn row(&self, ix: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, ix: usize, p: &Palette, spans: &[Span], cx: &mut Context<Self>) -> AnyElement {
         let commit = &self.repo.commits[ix];
-        let row = &self.repo.rows[ix];
+        let row = self.repo.graph.rows[ix];
         let gw = self.graph_width;
         let selected = self.selected == Some(ix);
         let hovered = self.hovered == Some(ix);
         let is_head = commit.id == self.repo.head_id;
         let dimmed = !self.repo.on_head.contains(&commit.id);
-        let lane_c = theme::lane(row.color);
-        let node_x = g::BADGE_COLUMN + g::node_x(row.lane, gw);
+        let lane_c = theme::lane(row.color as usize);
+        let node_x = g::BADGE_COLUMN + g::node_x(row.lane as usize, gw);
         let mid = g::ROW / 2.0;
 
         // Row band, as in GraphStyle.Band.
@@ -489,7 +490,17 @@ impl HistoryView {
             None
         };
 
-        let lines = row.lines.clone();
+        let lines: Vec<GraphLine> = self.repo.graph.lines(ix).to_vec();
+        // Lanes passing straight through. Lanes past the right edge share
+        // the last slot; one line per slot is enough.
+        let mut through: Vec<(f32, u32)> = Vec::new();
+        for s in spans.iter().filter(|s| s.start as usize <= ix && ix <= s.end as usize) {
+            let x = g::BADGE_COLUMN + g::node_x(s.lane as usize, gw);
+            match through.iter_mut().find(|(tx, _)| *tx == x) {
+                Some(t) => t.1 = s.color,
+                None => through.push((x, s.color)),
+            }
+        }
         let badge = commit.badges.first().cloned();
         let connector = badge.as_ref().map(|b| {
             let c = if b.tag { lane_c } else { lane_c };
@@ -530,10 +541,18 @@ impl HistoryView {
                     Anchor::Middle => mid,
                     Anchor::Bottom => g::ROW,
                 };
+                for (x, c) in &through {
+                    let mut b = PathBuilder::stroke(px(g::LINE));
+                    b.move_to(at(*x, 0.));
+                    b.line_to(at(*x, g::ROW));
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, fade(theme::lane(*c as usize)));
+                    }
+                }
                 let r = g::BEND;
                 for line in &lines {
-                    let x1 = g::BADGE_COLUMN + g::node_x(line.from_lane, gw);
-                    let x2 = g::BADGE_COLUMN + g::node_x(line.to_lane, gw);
+                    let x1 = g::BADGE_COLUMN + g::node_x(line.from_lane as usize, gw);
+                    let x2 = g::BADGE_COLUMN + g::node_x(line.to_lane as usize, gw);
                     let (y1, y2) = (y(line.from), y(line.to));
                     let mut b = PathBuilder::stroke(px(g::LINE));
                     b.move_to(at(x1, y1));
@@ -551,7 +570,7 @@ impl HistoryView {
                         b.line_to(at(x2, y2));
                     }
                     if let Ok(path) = b.build() {
-                        window.paint_path(path, fade(theme::lane(line.color)));
+                        window.paint_path(path, fade(theme::lane(line.color as usize)));
                     }
                 }
             },
@@ -759,7 +778,7 @@ impl HistoryView {
             }));
 
         let chips = div().flex().flex_wrap().gap(px(4.)).children(c.badges.iter().map(|b| {
-            let tint = theme::lane(self.repo.rows[ix].color);
+            let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
             div()
                 .flex()
                 .items_center()

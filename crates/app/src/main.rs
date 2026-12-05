@@ -14,6 +14,14 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 
+fn rss_anon_mb() -> usize {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("RssAnon")).map(|l| l.split_whitespace().nth(1).unwrap_or("0").parse().unwrap_or(0)))
+        .unwrap_or(0)
+        / 1024
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let force_dark = if args.iter().any(|a| a == "--dark") {
@@ -28,6 +36,19 @@ fn main() {
     let started = std::time::Instant::now();
     let repo = git::Repo::load(&path, 20_000);
     eprintln!("loaded {} commits in {:?}", repo.commits.len(), started.elapsed());
+    if args.iter().any(|a| a == "--measure") {
+        let g = &repo.graph;
+        let lines: usize = (0..g.len()).map(|i| g.lines(i).len()).sum();
+        eprintln!(
+            "rows {} | graph lines {} + spans {} | max lanes {} | private memory {} MB",
+            g.len(),
+            lines,
+            g.spans_in(0..g.len()).len(),
+            g.max_lanes,
+            rss_anon_mb()
+        );
+        return;
+    }
 
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
