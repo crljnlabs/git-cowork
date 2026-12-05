@@ -1,0 +1,52 @@
+# Maintainer: crljn.labs <crljn.labs@gmail.com>
+#
+# Builds the newest commit of git-cowork-linux. Installs two commands, like the
+# Mac app: `git-cowork` is the command line tool (so `git cowork list` works),
+# `git-cowork-app` opens the app (also in the application menu).
+
+pkgname=git-cowork-git
+_name=git-cowork-linux
+pkgver=r0
+pkgrel=1
+pkgdesc='Git client with a task board and code reviews that live in the repository (Linux port of git-cowork)'
+arch=(x86_64 aarch64)
+url=https://github.com/crljnlabs/git-cowork-linux
+license=(MIT)
+depends=(git gcc-libs glibc libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland ttf-jetbrains-mono)
+makedepends=(cargo)
+optdepends=('libnotify: desktop notifications for new tasks and reviews'
+            'xdg-utils: open links, folders and files')
+provides=(git-cowork)
+conflicts=(git-cowork)
+options=(!lto)
+source=("$_name::git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd "$_name"
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_name"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p git-cowork -p git-cowork-cli
+}
+
+package() {
+  cd "$_name"
+  install -Dm755 target/release/git-cowork "$pkgdir/usr/bin/git-cowork-app"
+  install -Dm755 target/release/git-cowork-cli "$pkgdir/usr/bin/git-cowork"
+  install -Dm644 packaging/git-cowork.desktop -t "$pkgdir/usr/share/applications"
+  for s in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "packaging/icons/git-cowork-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/git-cowork.png"
+  done
+  install -Dm644 LICENSE THIRD-PARTY.md -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 crates/app/assets/fonts/Inter-LICENSE.txt -t "$pkgdir/usr/share/licenses/$pkgname"
+}
