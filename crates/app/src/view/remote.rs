@@ -45,7 +45,7 @@ impl HistoryView {
                     "It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.".into(),
                     cx,
                 ),
-                Some(PullResult::Diverged { ahead, behind }) => this.ask_merge_or_rebase(&name, ahead, behind, cx),
+                Some(PullResult::Diverged { ahead, behind }) => this.ask_merge_or_rebase(&name, None, ahead, behind, cx),
                 _ => {}
             },
             window,
@@ -53,8 +53,15 @@ impl HistoryView {
         );
     }
 
-    fn ask_merge_or_rebase(&mut self, name: &str, ahead: usize, behind: usize, cx: &mut Context<Self>) {
-        let branch = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+    /// `target`: the branch to merge or rebase onto and the branch checked
+    /// out by then (the status may not show it yet); None for the upstream.
+    pub(super) fn ask_merge_or_rebase(&mut self, name: &str, target: Option<(String, String)>, ahead: usize, behind: usize, cx: &mut Context<Self>) {
+        let branch = match &target {
+            Some((_, b)) => b.clone(),
+            None => self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into()),
+        };
+        let target = target.map(|(t, _)| t);
+        let t2 = target.clone();
         self.alert(
             format!("{branch} and {name} both have new commits"),
             format!(
@@ -63,11 +70,11 @@ impl HistoryView {
             None,
             vec![
                 AlertButton::cancel("Cancel"),
-                AlertButton::new("Rebase", Role::Normal, |this, window, cx| {
-                    this.run_git("Pull", Refresh::All, remote::rebase_upstream, |_, _, _, _| {}, window, cx)
+                AlertButton::new("Rebase", Role::Normal, move |this, window, cx| {
+                    this.run_git("Pull", Refresh::All, move |root| remote::rebase_onto(root, t2.as_deref().unwrap_or("@{upstream}")), |_, _, _, _| {}, window, cx)
                 }),
-                AlertButton::new("Merge", Role::Primary, |this, window, cx| {
-                    this.run_git("Pull", Refresh::All, remote::merge_upstream, |_, _, _, _| {}, window, cx)
+                AlertButton::new("Merge", Role::Primary, move |this, window, cx| {
+                    this.run_git("Pull", Refresh::All, move |root| remote::merge_with(root, target.as_deref().unwrap_or("@{upstream}")), |_, _, _, _| {}, window, cx)
                 }),
             ],
             cx,
@@ -166,7 +173,7 @@ impl HistoryView {
                 Some(PullResult::Done) => this.push(false, window, cx),
                 Some(PullResult::Diverged { ahead, behind }) => {
                     let name = this.repo.status.upstream.clone().unwrap_or_default();
-                    this.ask_merge_or_rebase(&name, ahead, behind, cx)
+                    this.ask_merge_or_rebase(&name, None, ahead, behind, cx)
                 }
                 _ => {}
             },

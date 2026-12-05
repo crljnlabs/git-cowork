@@ -104,6 +104,45 @@ impl HistoryView {
     /// only), and when both sides moved it offers to check it out and catch
     /// up there. Interim: the checked-out branch always pulls from its
     /// upstream (the Mac's checkoutAndPull for another source is missing).
+    /// RepoActions.checkoutAndPull: double-click on a remote branch checks
+    /// out its local branch (a new tracking one if there is none) and brings
+    /// it up to date with the remote, asking first when both have new commits.
+    pub(super) fn checkout_and_pull(&mut self, remote_ref: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((remote, local)) = names::split_remote(&remote_ref, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string())) else { return };
+        if !self.repo.locals.contains(&local) || self.other_worktree(&local).is_some() {
+            self.checkout_remote(remote_ref, window, cx);
+            return;
+        }
+        let on_it = self.repo.status.branch.as_deref() == Some(local.as_str());
+        let (l2, r2) = (local.clone(), remote.clone());
+        self.run_git(
+            "Pull",
+            Refresh::All,
+            move |root| {
+                let undo = if on_it { None } else { branch::checkout_local(root, &l2)? };
+                Ok((undo, git_cowork_core::remote::fetch_and_catch_up(root, &r2, &l2)))
+            },
+            move |this, res, _, cx| {
+                let Some((undo, pulled)) = res else { return };
+                if let Some(u) = undo {
+                    this.last_undo = Some(u);
+                }
+                match pulled {
+                    Ok(git_cowork_core::remote::PullResult::Diverged { ahead, behind }) => this.ask_merge_or_rebase(&remote_ref, Some((remote_ref.clone(), local.clone())), ahead, behind, cx),
+                    Ok(git_cowork_core::remote::PullResult::UpstreamGone) => this.inform(
+                        format!("{remote_ref} doesn't exist anymore"),
+                        "It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.".into(),
+                        cx,
+                    ),
+                    Ok(_) => {}
+                    Err(e) => this.report("Pull", e, cx),
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     fn pull_branch(&mut self, local: String, source: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.repo.status.branch.as_deref() == Some(local.as_str()) {
             self.pull(git_cowork_core::remote::PullMode::Default, window, cx);

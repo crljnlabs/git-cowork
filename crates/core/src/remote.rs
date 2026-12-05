@@ -76,20 +76,41 @@ pub enum PullResult {
 /// then fast-forward when only the upstream moved.
 pub fn pull_catching_up(root: &Path) -> Result<PullResult, GitError> {
     perform(root, &["fetch"])?;
-    match catch_up_plan(root, "@{upstream}") {
+    catch_up(root, "@{upstream}")
+}
+
+/// RepoModel.catchUp(with:): brings the checked-out branch up to `target`
+/// when only `target` moved; says so when both did or `target` is gone.
+pub fn catch_up(root: &Path, target: &str) -> Result<PullResult, GitError> {
+    match catch_up_plan(root, target) {
         None => Ok(PullResult::UpstreamGone),
         Some(CatchUp::UpToDate) | Some(CatchUp::AheadOnly) => Ok(PullResult::Done),
-        Some(CatchUp::FastForward) => perform(root, &["merge", "--ff-only", "--autostash", "@{upstream}"]).map(|_| PullResult::Done),
+        Some(CatchUp::FastForward) => perform(root, &["merge", "--ff-only", "--autostash", target]).map(|_| PullResult::Done),
         Some(CatchUp::Diverged { ahead, behind }) => Ok(PullResult::Diverged { ahead, behind }),
     }
 }
 
+/// RepoModel.checkoutAndPull after the checkout: fetch just that branch
+/// (offline, the last fetch still works), then catch up with it.
+pub fn fetch_and_catch_up(root: &Path, remote: &str, branch: &str) -> Result<PullResult, GitError> {
+    let _ = perform(root, &["fetch", "--end-of-options", remote, branch]);
+    catch_up(root, &format!("{remote}/{branch}"))
+}
+
 pub fn merge_upstream(root: &Path) -> Result<(), GitError> {
-    perform(root, &["merge", "--no-edit", "--autostash", "@{upstream}"])
+    merge_with(root, "@{upstream}")
 }
 
 pub fn rebase_upstream(root: &Path) -> Result<(), GitError> {
-    perform(root, &["rebase", "--autostash", "@{upstream}"])
+    rebase_onto(root, "@{upstream}")
+}
+
+pub fn merge_with(root: &Path, target: &str) -> Result<(), GitError> {
+    perform(root, &["merge", "--no-edit", "--autostash", target])
+}
+
+pub fn rebase_onto(root: &Path, target: &str) -> Result<(), GitError> {
+    perform(root, &["rebase", "--autostash", target])
 }
 
 /// `git push`, optionally with lease.

@@ -143,7 +143,8 @@ impl HistoryView {
 
     /// HistoryTable.doubleClick: the working copy focuses the commit summary,
     /// another worktree's changes open it in a tab, a branch tip is checked
-    /// out (a remote-only tip as a new tracking branch).
+    /// out (a remote-only tip: its local branch, then pulled; a new tracking
+    /// one when there is none).
     pub(super) fn double_click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.rows.rows.get(ix).cloned() {
             Some(HistoryRow::Wip) => self.composer.summary.update(cx, |s, cx| s.focus(window, cx)),
@@ -163,7 +164,7 @@ impl HistoryView {
                     self.checkout_local(name, window, cx);
                 } else if let Some(remote) = branches.iter().find(|b| b.remote && !b.name.ends_with("/HEAD")) {
                     let name = remote.name.clone();
-                    self.checkout_remote(name, window, cx);
+                    self.checkout_and_pull(name, window, cx);
                 }
             }
             _ => {}
