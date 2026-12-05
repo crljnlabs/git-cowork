@@ -6,6 +6,7 @@ mod changes;
 mod cowork;
 mod cowork_parts;
 mod log_panel;
+mod inbox;
 mod reviews;
 mod task_panel;
 mod menu;
@@ -95,6 +96,7 @@ pub struct HistoryView {
     /// The text fields of the selected task.
     task_editor: Option<task_panel::TaskEditor>,
     review_editor: Option<reviews::ReviewEditor>,
+    inbox: inbox::Inbox,
     review_filter: reviews::ReviewFilter,
     /// The list's filter was settled for this window (ReviewsView.settledFilter).
     review_filter_settled: bool,
@@ -310,6 +312,7 @@ impl HistoryView {
             board: board::BoardFilter::default(),
             task_editor: None,
             review_editor: None,
+            inbox: Default::default(),
             review_filter: Default::default(),
             review_filter_settled: false,
         };
@@ -391,6 +394,10 @@ impl HistoryView {
                 if let Some(id) = d.strip_prefix("board:") {
                     view.cowork_selection = Some(cowork::CoworkSelection::Task(id.to_string()));
                 }
+            }
+            Some("inbox") => {
+                let w = f32::from(window.viewport_size().width);
+                view.inbox.open_at = Some(point(px(w - 690.), px(m::TOOLBAR - 2.)));
             }
             Some(d) if d.starts_with("request-review:") => {
                 view.center = CenterMode::Reviews;
@@ -733,6 +740,7 @@ impl Render for HistoryView {
             .child(self.statusbar(&p, cx))
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
+            .children(self.inbox_overlay(&p, cx))
             .children(self.menu_overlay(&p, cx))
             .children(self.confirm_overlay(&p, cx))
     }
@@ -934,7 +942,7 @@ impl HistoryView {
             .child(tool("tb-terminal", "Terminal", "square-terminal", 0, true).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
             .child(tool("tb-editor", "Editor", "code-xml", 0, true).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
             .child(div().flex_1())
-            .child(div().p(px(6.)).rounded(px(6.)).hover(|s| s.bg(p.hover)).child(icon("bell", 17., p.secondary)))
+            .child(self.inbox_bell(p, cx))
             .child(self.search_field(p, cx))
     }
 

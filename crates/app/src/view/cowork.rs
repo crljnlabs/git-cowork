@@ -261,6 +261,7 @@ impl HistoryView {
                     }
                     this.cowork.tip = tip;
                     this.cowork.snapshot = snap;
+                    this.refresh_inbox();
                 }
                 cx.notify();
             })
