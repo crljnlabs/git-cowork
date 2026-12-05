@@ -38,6 +38,8 @@ pub struct WelcomeView {
     pending_open: Option<PathBuf>,
     /// A recent repository's menu (Open, Show in Files, Remove from Recents) and where.
     menu: Option<(PathBuf, Point<Pixels>)>,
+    /// Opened for "Clone Repository…" from a repository window: cancelling closes it.
+    only_clone: bool,
     focus: FocusHandle,
     _task: Option<Task<()>>,
 }
@@ -65,7 +67,7 @@ impl WelcomeView {
     pub fn new(force_dark: Option<bool>, window_size: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { force_dark, window_size, recents: visible_recents(), clone: None, note: None, opening: false, pending_open: None, menu: None, focus, _task: None }
+        Self { force_dark, window_size, recents: visible_recents(), clone: None, note: None, opening: false, pending_open: None, menu: None, only_clone: false, focus, _task: None }
     }
 
     fn palette(&self, window: &Window) -> Palette {
@@ -120,6 +122,16 @@ impl WelcomeView {
             .ok();
         })
         .detach();
+    }
+
+    fn cancel_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clone = None;
+        if self.only_clone {
+            window.remove_window();
+            return;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,11 +373,7 @@ impl WelcomeView {
                     .when(c.running, |d| d.child(icon("loader-circle", 12., p.secondary)).child(text("Cloning…", 11., p.secondary)))
                     .child(div().flex_1())
                     .child(push_button("clone-cancel", "Cancel", false, !c.running, p).when(!c.running, |d| {
-                        d.on_click(cx.listener(|this, _, window, cx| {
-                            this.clone = None;
-                            window.focus(&this.focus, cx);
-                            cx.notify();
-                        }))
+                        d.on_click(cx.listener(|this, _, window, cx| this.cancel_clone(window, cx)))
                     }))
                     .child(push_button("clone-confirm", "Clone", true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_clone(window, cx))))),
             );
@@ -381,7 +389,9 @@ impl WelcomeView {
             .items_start()
             .pt(px(60.))
             .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
-            .child(card)
+            // A window of its own (from a repository window): the sheet is the window.
+            .when(self.only_clone, |d| d.pt_0().bg(p.content))
+            .child(card.when(self.only_clone, |d| d.w_full().rounded_none().border_0().shadow_none()))
             .into_any_element()
     }
 }
@@ -467,9 +477,7 @@ impl Render for WelcomeView {
             .on_action(cx.listener(|this, _: &WelcomeSettings, _, cx| super::settings_window::open_settings(this.force_dark, cx)))
             .on_action(cx.listener(|this, _: &WelcomeCancel, window, cx| {
                 if this.clone.as_ref().is_some_and(|c| !c.running) {
-                    this.clone = None;
-                    window.focus(&this.focus, cx);
-                    cx.notify();
+                    this.cancel_clone(window, cx);
                 }
             }))
             .relative()
@@ -484,7 +492,7 @@ impl Render for WelcomeView {
                     this.open(p.clone(), window, cx);
                 }
             }))
-            .child(div().pt(px(72.)).px(px(32.)).pb(px(32.)).child(content))
+            .when(!self.only_clone, |d| d.child(div().pt(px(72.)).px(px(32.)).pb(px(32.)).child(content)))
             .children(clone)
             .children(menu)
     }
@@ -502,15 +510,29 @@ pub fn bind_welcome_keys(cx: &mut App) {
 }
 
 /// A window with the welcome screen.
-pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+/// The welcome window; with `clone`, showing only the clone sheet
+/// (RepositoryPicker's "Clone Repository…").
+pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), clone: bool, cx: &mut App) {
+    // `window_size` is also what the repository opened from here gets.
+    let own = if clone { (480., 210.) } else { window_size };
+    let bounds = Bounds::centered(None, size(px(own.0), px(own.1)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some(if clone { "Clone Repository" } else { "git-cowork" }.into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
         ..Default::default()
     };
-    if let Err(e) = cx.open_window(options, move |window, cx| cx.new(|cx| WelcomeView::new(force_dark, window_size, window, cx))) {
+    let build = move |window: &mut Window, cx: &mut App| {
+        cx.new(|cx| {
+            let mut v = WelcomeView::new(force_dark, window_size, window, cx);
+            if clone {
+                v.only_clone = true;
+                v.show_clone(window, cx);
+            }
+            v
+        })
+    };
+    if let Err(e) = cx.open_window(options, build) {
         eprintln!("could not open a window: {e}");
     }
 }

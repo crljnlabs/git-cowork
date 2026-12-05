@@ -1,9 +1,9 @@
 //! `git cowork`: the team's tasks and review requests from the terminal
 //! (main.swift). Same data as the app (refs/cowork/main), written the same way.
 //!
-//! Built as `git-cowork-cli` for now (`git-cowork` is the app's binary);
-//! packaging will install it as `git-cowork-cli` and/or as the `git cowork`
-//! subcommand later.
+//! Built as `git-cowork-cli` (`git-cowork` is the app's binary in the
+//! workspace); the package installs it as `git-cowork`, the app as
+//! `git-cowork-app`.
 
 use git_cowork_cli::args::{Args, CliError};
 use git_cowork_cli::commands::{self, Commands};

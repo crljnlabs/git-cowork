@@ -2,9 +2,10 @@
 //! Same data as the app (refs/cowork/main), written the same way, through
 //! git-cowork-core. Port of the Mac app's GitCoworkCLI / GitCoworkCLIKit.
 //!
-//! The binary is `git-cowork-cli` for now, since `git-cowork` is the app's
-//! binary; packaging will install it as `git-cowork-cli` and/or as the
-//! `git cowork` subcommand later. Its messages say `git cowork`, as on the Mac.
+//! Cargo builds it as `git-cowork-cli` (`git-cowork` is the app's binary
+//! there); the package installs it as `git-cowork`, so `git cowork` finds it,
+//! and the app as `git-cowork-app` (packaging/aur/PKGBUILD). Its messages say
+//! `git cowork`, as on the Mac.
 //!
 //! | Rust | Swift |
 //! |---|---|

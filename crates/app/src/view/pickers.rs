@@ -76,6 +76,10 @@ impl HistoryView {
             top,
             vec![
                 MenuItem::new("Open Repository…", |this, _, cx| this.choose_repository(cx)),
+                MenuItem::new("Clone Repository…", |this, window, cx| {
+                    let size = window.bounds().size;
+                    super::welcome::open_welcome_window(this.force_dark, (size.width.into(), size.height.into()), true, cx)
+                }),
                 MenuItem::new("Settings…", |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
             ],
             vec![MenuItem::new("Show in Files", move |_, _, _| {
