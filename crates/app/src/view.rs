@@ -9,6 +9,7 @@ mod log_panel;
 mod inbox;
 mod task_start;
 mod watch;
+pub mod welcome;
 mod reviews;
 mod task_panel;
 mod menu;

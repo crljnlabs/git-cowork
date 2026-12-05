@@ -60,13 +60,26 @@ fn main() {
         .iter()
         .enumerate()
         .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window" | "--diff" | "--demo")))
-        .map(|(_, a)| PathBuf::from(a))
-        .unwrap_or_else(|| PathBuf::from("."));
+        .map(|(_, a)| PathBuf::from(a));
 
-    let started = std::time::Instant::now();
-    let repo = git::Repo::load(&path, 20_000);
-    eprintln!("loaded {} commits in {:?}", repo.commits.len(), started.elapsed());
+    // No folder given, or one that isn't a repository: the welcome screen
+    // (the Mac opens an empty tab with WelcomeView).
+    let in_repo = |p: &std::path::Path| p.is_dir() && !git_cowork_core::run::text(p, &["rev-parse", "--show-toplevel"]).trim().is_empty();
+    let repo = match &path {
+        Some(p) if in_repo(p) => {
+            let started = std::time::Instant::now();
+            let repo = git::Repo::load(p, 20_000);
+            eprintln!("loaded {} commits in {:?}", repo.commits.len(), started.elapsed());
+            Some(repo)
+        }
+        Some(p) => {
+            eprintln!("{} isn't a git repository; showing the welcome screen", p.display());
+            None
+        }
+        None => None,
+    };
     if args.iter().any(|a| a == "--measure") {
+        let Some(repo) = &repo else { return };
         let g = &repo.graph;
         let lines: usize = (0..g.len()).map(|i| g.lines(i).len()).sum();
         eprintln!(
@@ -80,6 +93,7 @@ fn main() {
         return;
     }
 
+    let mut repo = repo;
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
         cx.text_system()
@@ -92,7 +106,11 @@ fn main() {
             ])
             .expect("fonts");
         view::bind_keys(cx);
+        view::welcome::bind_welcome_keys(cx);
 
-        view::open_repo_window(repo, force_dark, start.clone(), window_size, cx);
+        match repo.take() {
+            Some(repo) => view::open_repo_window(repo, force_dark, start.clone(), window_size, cx),
+            None => view::welcome::open_welcome_window(force_dark, window_size, cx),
+        }
     });
 }

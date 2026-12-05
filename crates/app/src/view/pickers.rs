@@ -22,6 +22,13 @@ pub fn recent_repos() -> Vec<PathBuf> {
     recent_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
 }
 
+/// "Remove from Recents".
+pub fn remove_recent(path: &Path) {
+    let Some(file) = recent_file() else { return };
+    let list: Vec<String> = recent_repos().into_iter().filter(|p| p != path).map(|p| p.to_string_lossy().into_owned()).collect();
+    let _ = std::fs::write(file, list.join("\n") + "\n");
+}
+
 /// Puts `path` first in the recent list (at most 20).
 pub fn remember_repo(path: &Path) {
     let Some(file) = recent_file() else { return };

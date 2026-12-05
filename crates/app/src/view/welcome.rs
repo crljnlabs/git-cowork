@@ -1,0 +1,468 @@
+//! WelcomeView.swift and CloneSheet (Sheets.swift): shown when the app
+//! starts without a repository. Open a folder, clone from a URL, or pick a
+//! recent repository; a folder dropped anywhere in the window opens too.
+//! Scan Folder (workspaces) isn't ported yet.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::git::Repo;
+
+use super::pickers::{recent_repos, remove_recent};
+use super::sheets::{field, push_button};
+use super::{Start, icon, text};
+use crate::theme::{self, Palette, alpha};
+
+struct Clone {
+    url: Entity<InputState>,
+    parent: PathBuf,
+    running: bool,
+    error: Option<String>,
+    /// The destination already holds a repository: offer to open it.
+    existing: Option<PathBuf>,
+    _sub: Subscription,
+}
+
+pub struct WelcomeView {
+    force_dark: Option<bool>,
+    window_size: (f32, f32),
+    recents: Vec<PathBuf>,
+    clone: Option<Clone>,
+    /// Opening a folder that isn't a repository, or a load in progress.
+    note: Option<String>,
+    opening: bool,
+    /// A folder to open once the window is at hand (from a file dialog or a clone).
+    pending_open: Option<PathBuf>,
+    focus: FocusHandle,
+    _task: Option<Task<()>>,
+}
+
+/// RemoteLinks.cloneFolderName's fallback: the last path part without ".git"
+/// ("git@github.com:org/repo.git" → "repo").
+pub fn clone_folder_name(url: &str) -> String {
+    let mut s = url.trim();
+    while let Some(t) = s.strip_suffix('/') {
+        s = t;
+    }
+    let s = s.strip_suffix(".git").unwrap_or(s);
+    s.rsplit(['/', ':']).next().unwrap_or("").to_string()
+}
+
+/// CloneSheet.defaultParent: ~/Documents/GitHub when it exists, else home.
+fn default_parent() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let gh = home.join("Documents").join("GitHub");
+    if gh.is_dir() { gh } else { home }
+}
+
+fn tilde(p: &Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+        _ => s,
+    }
+}
+
+impl WelcomeView {
+    pub fn new(force_dark: Option<bool>, window_size: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { force_dark, window_size, recents: recent_repos(), clone: None, note: None, opening: false, pending_open: None, focus, _task: None }
+    }
+
+    fn palette(&self, window: &Window) -> Palette {
+        let dark = self.force_dark.unwrap_or(matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark));
+        if dark { Palette::dark() } else { Palette::light() }
+    }
+
+    /// Loads `path` and opens it in a window of its own, closing this one.
+    fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening {
+            return;
+        }
+        self.opening = true;
+        self.note = None;
+        let (force_dark, size) = (self.force_dark, self.window_size);
+        let handle = window.window_handle();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let p = path.clone();
+            let repo = cx
+                .background_executor()
+                .spawn(async move {
+                    let top = git_cowork_core::run::text(&p, &["rev-parse", "--show-toplevel"]);
+                    (!top.trim().is_empty() && p.is_dir()).then(|| Repo::load(&p, 20_000))
+                })
+                .await;
+            let Some(repo) = repo else {
+                this.update(cx, |this, cx| {
+                    this.opening = false;
+                    this.note = Some(format!("{} isn't a git repository or worktree folder.", tilde(&path)));
+                    cx.notify();
+                })
+                .ok();
+                return;
+            };
+            cx.update(|cx| {
+                super::open_repo_window(repo, force_dark, Start::default(), size, cx);
+                handle.update(cx, |_, window, _| window.remove_window()).ok();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| {
+                // open() needs the window: ask it through the window handle.
+                this.pending_open = Some(path);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder("git@github.com:org/repo.git or https://…"));
+        let sub = cx.subscribe_in(&url, window, |this, _, e: &InputEvent, window, cx| match e {
+            InputEvent::Change => {
+                if let Some(c) = this.clone.as_mut() {
+                    c.existing = None;
+                    c.error = None;
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.start_clone(window, cx),
+            _ => {}
+        });
+        url.update(cx, |s, cx| s.focus(window, cx));
+        self.clone = Some(Clone { url, parent: default_parent(), running: false, error: None, existing: None, _sub: sub });
+        cx.notify();
+    }
+
+    fn clone_destination(parent: &Path, name: &str) -> PathBuf {
+        let base = parent.join(name).to_string_lossy().into_owned();
+        PathBuf::from(git_cowork_core::refs::unique_path(&base, |p| Path::new(p).exists()))
+    }
+
+    /// CloneSheet.clone: a folder of that name that already is a repository
+    /// is offered for opening instead; otherwise `git clone` into a free name.
+    fn start_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.clone.as_mut() else { return };
+        if c.running {
+            return;
+        }
+        let url = c.url.read(cx).value().trim().to_string();
+        let name = clone_folder_name(&url);
+        if name.is_empty() {
+            return;
+        }
+        c.error = None;
+        let taken = c.parent.join(&name);
+        if taken.join(".git").exists() {
+            c.existing = Some(taken);
+            cx.notify();
+            return;
+        }
+        c.existing = None;
+        c.running = true;
+        let dest = Self::clone_destination(&c.parent, &name);
+        let parent = c.parent.clone();
+        let _ = window;
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let d = dest.clone();
+            let r = cx
+                .background_executor()
+                .spawn(async move { git_cowork_core::log::run(&parent, &["clone", "--", &url, &d.to_string_lossy()], None).map(|_| ()) })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(c) = this.clone.as_mut() {
+                    c.running = false;
+                }
+                match r {
+                    Ok(()) => {
+                        this.clone = None;
+                        this.pending_open = Some(dest);
+                    }
+                    Err(e) => {
+                        if let Some(c) = this.clone.as_mut() {
+                            c.error = Some(e.message.trim().to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn choose_parent(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| {
+                if let Some(c) = this.clone.as_mut() {
+                    c.parent = path;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn tile(&self, id: &'static str, title: &'static str, subtitle: &'static str, ic: &'static str, shortcut: &'static str, p: &Palette) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex_1()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .p(px(12.))
+            .rounded(px(6.))
+            .bg(p.card_fill)
+            .border_1()
+            .border_color(p.card_border)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .child(div().w(px(24.)).flex_none().child(icon(ic, 20., p.accent)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(2.))
+                    .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM))
+                    .child(text(subtitle, 11., p.secondary)),
+            )
+            .child(text(shortcut, 11., p.tertiary).flex_none())
+    }
+
+    fn clone_sheet(&self, c: &Clone, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let name = clone_folder_name(&c.url.read(cx).value());
+        let ok = !name.is_empty() && !c.running;
+        let small = |t: String, col: Rgba| text(t, 11., col).line_height(px(14.));
+        let mut body = div().flex().flex_col().gap(px(10.)).child(field(&c.url, p)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(small(tilde(&c.parent), p.secondary).truncate()))
+                .child(push_button("clone-choose", "Choose…", false, !c.running, p).on_click(cx.listener(|this, _, _, cx| this.choose_parent(cx)))),
+        );
+        if let Some(existing) = c.existing.clone() {
+            let e2 = existing.clone();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(alpha(p.accent, 0.10))
+                    .child(icon("folder", 14., p.accent))
+                    .child(div().flex_1().min_w_0().child(small(format!("{} already holds a git repository.", tilde(&existing)), p.text)))
+                    .child(push_button("clone-open-it", "Open It", false, true, p).on_click(cx.listener(move |this, _, window, cx| {
+                        this.clone = None;
+                        this.open(e2.clone(), window, cx);
+                    }))),
+            );
+        } else if !name.is_empty() {
+            body = body.child(small(format!("Clones into {}", tilde(&Self::clone_destination(&c.parent, &name))), p.secondary));
+        }
+        let card = div()
+            .id("clone-card")
+            .w(px(480.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text("Clone Repository", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(body)
+            .children(c.error.clone().map(|e| small(e, p.deleted).font_family(theme::MONO)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(c.running, |d| d.child(icon("loader-circle", 12., p.secondary)).child(text("Cloning…", 11., p.secondary)))
+                    .child(div().flex_1())
+                    .child(push_button("clone-cancel", "Cancel", false, !c.running, p).when(!c.running, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| {
+                            this.clone = None;
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        }))
+                    }))
+                    .child(push_button("clone-confirm", "Clone", true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_clone(window, cx))))),
+            );
+        div()
+            .id("clone-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(60.))
+            .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
+            .child(card)
+            .into_any_element()
+    }
+}
+
+impl Render for WelcomeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(path) = self.pending_open.take() {
+            self.open(path, window, cx);
+        }
+        let p = self.palette(window);
+        let section = |title: &'static str, n: usize| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                .child(text(n.to_string(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+        };
+        let mut recent = div().flex().flex_col();
+        if self.recents.is_empty() {
+            recent = recent.child(div().p(px(8.)).child(text("Repositories you open show up here", 11., p.tertiary)));
+        }
+        for (i, path) in self.recents.iter().enumerate() {
+            let (open, forget) = (path.clone(), path.clone());
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            recent = recent.child(
+                div()
+                    .id(("recent", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(4.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(div().w(px(20.)).flex().justify_center().child(icon("folder", 15., p.secondary)))
+                    .child(text(name, 13., p.text).font_weight(FontWeight::MEDIUM).flex_none())
+                    .child(text(tilde(path), 11., p.secondary).min_w_0().truncate())
+                    .on_click(cx.listener(move |this, _, window, cx| this.open(open.clone(), window, cx)))
+                    // "Remove from Recents" (the Mac's context menu), on right-click.
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                        remove_recent(&forget);
+                        this.recents = recent_repos();
+                        cx.notify();
+                    })),
+            );
+        }
+        let content = div()
+            .w(px(640.))
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(text("git-cowork", 26., p.text).font_weight(FontWeight::SEMIBOLD))
+                    .child(text("Branches, history and worktrees. Plain git underneath.", 13., p.secondary)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(16.))
+                    .child(self.tile("welcome-open", "Open Repository…", "A repository or worktree folder", "folder", "Ctrl+O", &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
+                    .child(
+                        self.tile("welcome-clone", "Clone Repository…", "From a URL into a new folder", "circle-arrow-down", "Ctrl+Shift+O", &p)
+                            .on_click(cx.listener(|this, _, window, cx| this.show_clone(window, cx))),
+                    ),
+            )
+            .child(div().flex().flex_col().gap(px(4.)).child(section("Recent", self.recents.len())).child(recent))
+            .children(self.note.clone().map(|n| div().px(px(8.)).child(text(n, 11., p.deleted))))
+            .when(self.opening, |d| d.child(div().px(px(8.)).flex().items_center().gap(px(6.)).child(icon("loader-circle", 12., p.secondary)).child(text("Opening…", 11., p.secondary))))
+            .child(div().px(px(8.)).child(text("Tip: drop a folder anywhere in this window", 11., p.tertiary)));
+        let clone = self.clone.as_ref().map(|c| self.clone_sheet(c, &p, cx));
+        div()
+            .id("welcome")
+            .track_focus(&self.focus)
+            .key_context("Welcome")
+            .on_action(cx.listener(|this, _: &WelcomeOpen, _, cx| this.choose_folder(cx)))
+            .on_action(cx.listener(|this, _: &WelcomeClone, window, cx| this.show_clone(window, cx)))
+            .on_action(cx.listener(|this, _: &WelcomeCancel, window, cx| {
+                if this.clone.as_ref().is_some_and(|c| !c.running) {
+                    this.clone = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }))
+            .relative()
+            .size_full()
+            .font_family(theme::FONT)
+            .bg(p.content)
+            .flex()
+            .justify_center()
+            .overflow_y_scroll()
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if let Some(p) = paths.paths().first() {
+                    this.open(p.clone(), window, cx);
+                }
+            }))
+            .child(div().pt(px(72.)).px(px(32.)).pb(px(32.)).child(content))
+            .children(clone)
+    }
+}
+
+actions!(welcome, [WelcomeOpen, WelcomeClone, WelcomeCancel]);
+
+pub fn bind_welcome_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-o", WelcomeOpen, Some("Welcome")),
+        KeyBinding::new("ctrl-shift-o", WelcomeClone, Some("Welcome")),
+        KeyBinding::new("escape", WelcomeCancel, Some("Welcome")),
+    ]);
+}
+
+/// A window with the welcome screen.
+pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        ..Default::default()
+    };
+    if let Err(e) = cx.open_window(options, move |window, cx| cx.new(|cx| WelcomeView::new(force_dark, window_size, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clone_folder_name;
+
+    #[test]
+    fn folder_names() {
+        assert_eq!(clone_folder_name("git@github.com:org/repo.git"), "repo");
+        assert_eq!(clone_folder_name("https://gitlab.com/a/b/tool/"), "tool");
+        assert_eq!(clone_folder_name("  ssh://host:22/x/y.git "), "y");
+        assert_eq!(clone_folder_name(""), "");
+    }
+}

@@ -1163,7 +1163,7 @@ mod tests {
 }
 
 /// NSTextField, rounded border.
-fn field(state: &Entity<InputState>, p: &Palette) -> Div {
+pub(super) fn field(state: &Entity<InputState>, p: &Palette) -> Div {
     div()
         .flex()
         .items_center()
@@ -1178,7 +1178,7 @@ fn field(state: &Entity<InputState>, p: &Palette) -> Div {
 }
 
 /// NSButton (push button): white with a hairline, the default one blue.
-fn push_button(id: &'static str, title: &'static str, default: bool, enabled: bool, p: &Palette) -> Stateful<Div> {
+pub(super) fn push_button(id: &'static str, title: &'static str, default: bool, enabled: bool, p: &Palette) -> Stateful<Div> {
     let (bg, fg) = match (default, enabled) {
         (true, true) => (p.accent, theme::white(1., 1.)),
         (_, false) => (if p.dark { theme::white(1., 0.05) } else { theme::white(0., 0.03) }, p.tertiary),
