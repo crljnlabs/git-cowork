@@ -1,0 +1,629 @@
+//! Sheets.swift and PushSheets.swift: small forms that slide down from the
+//! toolbar (SheetScaffold): New Branch, New Tag, Rename Branch, Stash,
+//! Add Worktree, Push target, Add Remote.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::names;
+use git_cowork_core::refs;
+use git_cowork_core::remote;
+use git_cowork_core::run::GitError;
+use git_cowork_core::stash;
+
+use super::changes::Refresh;
+use super::menu::MenuItem;
+use super::{HistoryView, icon, text};
+use crate::theme::{self, Palette, alpha};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SheetKind {
+    NewBranch { from: String, label: String },
+    NewTag { sha: String },
+    RenameBranch(String),
+    AddWorktree { base: Option<String> },
+    Stash,
+    PushTarget { branch: String },
+    AddRemote { then_push: Option<String> },
+}
+
+pub struct Sheet {
+    pub kind: SheetKind,
+    /// The text fields, in the order the sheet shows them.
+    inputs: Vec<Entity<InputState>>,
+    /// "Check out after creating", "Open in a new window".
+    check: bool,
+    /// Add Worktree: 0 new branch, 1 existing branch.
+    mode: usize,
+    /// The picked existing branch (Add Worktree) or remote (Push target).
+    pick: String,
+    /// The folder was typed or chosen, so it no longer follows the branch.
+    path_edited: bool,
+    error: Option<String>,
+    running: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl Sheet {
+    fn value(&self, i: usize, cx: &App) -> String {
+        self.inputs.get(i).map(|e| e.read(cx).value().to_string()).unwrap_or_default()
+    }
+}
+
+impl HistoryView {
+    fn free_branches(&self) -> Vec<String> {
+        let mut v: Vec<String> =
+            self.repo.locals.iter().filter(|b| !self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(b.as_str()))).cloned().collect();
+        v.sort_by(|a, b| git_cowork_core::git::natural_cmp(a, b));
+        v
+    }
+
+    fn main_worktree(&self) -> PathBuf {
+        self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone())
+    }
+
+    fn default_remote(&self) -> Option<String> {
+        let r = &self.repo.remote_names;
+        r.iter().find(|n| *n == "origin").or(r.first()).cloned()
+    }
+
+    pub(super) fn open_sheet(&mut self, kind: SheetKind, window: &mut Window, cx: &mut Context<Self>) {
+        let field = |placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let (placeholder, value) = (placeholder.to_string(), value.to_string());
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+        };
+        let mut check = true;
+        let mut mode = 0;
+        let mut pick = String::new();
+        let inputs = match &kind {
+            SheetKind::NewBranch { .. } => vec![field("Branch name", "", window, cx)],
+            SheetKind::NewTag { .. } => vec![field("Tag name, e.g. v1.2.0", "", window, cx), field("Message (optional, makes an annotated tag)", "", window, cx)],
+            SheetKind::RenameBranch(old) => vec![field("New name", old, window, cx)],
+            SheetKind::Stash => vec![field("Message (optional)", "", window, cx)],
+            SheetKind::PushTarget { branch } => {
+                pick = self.default_remote().unwrap_or_else(|| "origin".into());
+                vec![field("Branch name", branch, window, cx)]
+            }
+            SheetKind::AddRemote { .. } => {
+                let free = ["origin", "upstream"].into_iter().find(|n| !self.repo.remote_names.iter().any(|r| r == n)).unwrap_or("");
+                vec![field("Name", free, window, cx), field("git@github.com:org/repo.git or https://…", "", window, cx)]
+            }
+            SheetKind::AddWorktree { base } => {
+                let free = self.free_branches();
+                let is_remote = base.as_ref().is_some_and(|b| self.repo.remotes.contains(b));
+                let suggested = if is_remote {
+                    names::split_remote(base.as_deref().unwrap_or(""), &self.repo.remote_names).map(|(_, b)| b.to_string()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let start_existing = base.as_ref().is_some_and(|b| self.repo.locals.contains(b) && free.contains(b));
+                mode = if start_existing { 1 } else { 0 };
+                pick = if start_existing { base.clone().unwrap_or_default() } else { free.first().cloned().unwrap_or_default() };
+                let base_value = base.clone().or(self.repo.status.branch.clone()).unwrap_or_else(|| "HEAD".into());
+                vec![field("e.g. claude/fix-login", &suggested, window, cx), field("", &base_value, window, cx), field("", "", window, cx)]
+            }
+        };
+        if matches!(kind, SheetKind::AddWorktree { .. }) {
+            check = true;
+        }
+        let mut subs = Vec::new();
+        for (i, input) in inputs.iter().enumerate() {
+            subs.push(cx.subscribe_in(input, window, move |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => {
+                    this.sheet_changed(i, window, cx);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.submit_sheet(window, cx),
+                _ => {}
+            }));
+        }
+        if let Some(first) = inputs.first() {
+            first.update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.sheet = Some(Sheet { kind, inputs, check, mode, pick, path_edited: false, error: None, running: false, _subs: subs });
+        self.update_worktree_path(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.sheet.take().is_some();
+        if open {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+        open
+    }
+
+    fn sheet_changed(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet.as_mut() else { return };
+        if !matches!(sheet.kind, SheetKind::AddWorktree { .. }) {
+            return;
+        }
+        if field == 2 {
+            // Typed by the user (not our own update) unless it still matches the suggestion.
+            let typed = sheet.value(2, cx);
+            let target = self.worktree_target(cx);
+            if typed != self.suggested_path(&target) {
+                if let Some(s) = self.sheet.as_mut() {
+                    s.path_edited = true;
+                }
+            }
+        } else {
+            self.update_worktree_path(window, cx);
+        }
+    }
+
+    fn worktree_target(&self, cx: &App) -> String {
+        let Some(s) = self.sheet.as_ref() else { return String::new() };
+        if s.mode == 0 { s.value(0, cx) } else { s.pick.clone() }
+    }
+
+    fn suggested_path(&self, target: &str) -> String {
+        if target.is_empty() { String::new() } else { refs::suggest_worktree_path(&self.main_worktree(), target) }
+    }
+
+    fn update_worktree_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.sheet.as_ref() else { return };
+        if !matches!(s.kind, SheetKind::AddWorktree { .. }) || s.path_edited {
+            return;
+        }
+        let path = self.suggested_path(&self.worktree_target(cx));
+        let input = s.inputs[2].clone();
+        if input.read(cx).value() != path.as_str() {
+            input.update(cx, |st, cx| st.set_value(path, window, cx));
+        }
+    }
+
+    /// Whether the confirm button is enabled, and a note under the fields
+    /// ("A branch named x already exists.").
+    fn sheet_state(&self, cx: &App) -> (bool, Option<String>) {
+        let Some(s) = self.sheet.as_ref() else { return (false, None) };
+        let busy = self.busy || s.running;
+        let v0 = s.value(0, cx);
+        let (ok, note) = match &s.kind {
+            SheetKind::NewBranch { .. } => {
+                let taken = self.repo.locals.contains(&v0);
+                (names::is_valid(&v0) && !taken, taken.then(|| format!("A branch named {v0} already exists.")))
+            }
+            SheetKind::NewTag { .. } => {
+                let taken = self.repo.tags.contains(&v0);
+                (names::is_valid(&v0) && !taken, taken.then(|| format!("A tag named {v0} already exists.")))
+            }
+            SheetKind::RenameBranch(old) => {
+                let taken = v0 != *old && self.repo.locals.contains(&v0);
+                (names::is_valid(&v0) && v0 != *old && !taken, taken.then(|| format!("A branch named {v0} already exists.")))
+            }
+            SheetKind::Stash => (true, None),
+            SheetKind::PushTarget { .. } => (names::is_valid(&v0), None),
+            SheetKind::AddRemote { .. } => {
+                let taken = self.repo.remote_names.contains(&v0);
+                let url = s.value(1, cx).trim().to_string();
+                (names::is_valid(&v0) && !taken && refs::is_usable_url(&url), taken.then(|| format!("A remote named {v0} already exists.")))
+            }
+            SheetKind::AddWorktree { .. } => {
+                let path = s.value(2, cx);
+                let exists = !path.is_empty() && Path::new(&path).exists();
+                let ok = !path.is_empty()
+                    && !exists
+                    && if s.mode == 0 { names::is_valid(&v0) && !self.repo.locals.contains(&v0) } else { !s.pick.is_empty() };
+                (ok, exists.then(|| "That folder already exists".to_string()))
+            }
+        };
+        (ok && !busy, note)
+    }
+
+    pub(super) fn submit_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sheet_state(cx).0 {
+            return;
+        }
+        let Some(s) = self.sheet.as_ref() else { return };
+        let v0 = s.value(0, cx);
+        let v1 = s.value(1, cx);
+        let check = s.check;
+        match s.kind.clone() {
+            SheetKind::NewBranch { from, .. } => self.run_sheet("Create branch", move |root| refs::create_branch(root, &v0, &from, check), |_, _, _| {}, window, cx),
+            SheetKind::NewTag { sha } => self.run_sheet("Create tag", move |root| refs::create_tag(root, &v0, &sha, v1.trim()), |_, _, _| {}, window, cx),
+            SheetKind::RenameBranch(old) => self.run_sheet("Rename branch", move |root| refs::rename_branch(root, &old, &v0), |_, _, _| {}, window, cx),
+            SheetKind::Stash => self.run_sheet("Stash", move |root| stash::push(root, v0.trim()), |_, _, _| {}, window, cx),
+            SheetKind::PushTarget { branch } => {
+                let remote = s.pick.clone();
+                self.run_sheet("Push", move |root| remote::push_to(root, &branch, &remote, &v0), |_, _, _| {}, window, cx)
+            }
+            SheetKind::AddRemote { then_push } => {
+                let url = v1.trim().to_string();
+                let name = v0.clone();
+                self.run_sheet(
+                    if then_push.is_some() { "Add and push" } else { "Add remote" },
+                    move |root| {
+                        refs::add_remote(root, &v0, &url)?;
+                        match &then_push {
+                            Some(b) => remote::push_to(root, b, &v0, b),
+                            None => Ok(()),
+                        }
+                    },
+                    move |this, window, cx| {
+                        // Nothing was pushed, so nothing of the remote is here yet: get its branches.
+                        this.run_git("Fetch", Refresh::All, move |root| refs::fetch_remote(root, &name), |_, _, _, _| {}, window, cx);
+                    },
+                    window,
+                    cx,
+                )
+            }
+            SheetKind::AddWorktree { .. } => {
+                let path = s.value(2, cx);
+                let (new_branch, base) = if s.mode == 0 { (Some(v0.clone()), v1.trim().to_string()) } else { (None, s.pick.clone()) };
+                // A new branch from a remote branch of the same name tracks it.
+                let track = new_branch.as_ref().is_some_and(|nb| {
+                    self.repo.remotes.contains(&base) && names::split_remote(&base, &self.repo.remote_names).map(|(_, b)| b) == Some(nb.as_str())
+                });
+                let open = check;
+                let p2 = path.clone();
+                self.run_sheet(
+                    "Add worktree",
+                    move |root| refs::add_worktree(root, &p2, new_branch.as_deref(), &base, track),
+                    move |this, _, cx| {
+                        if open {
+                            this.open_worktree_window(PathBuf::from(&path), cx);
+                        }
+                    },
+                    window,
+                    cx,
+                )
+            }
+        }
+    }
+
+    /// Runs a sheet's git work; closes the sheet when it worked, else shows
+    /// the failure inside it (the Mac's quiet perform + lastProblemText).
+    fn run_sheet(
+        &mut self,
+        label: &'static str,
+        job: impl FnOnce(&Path) -> Result<(), GitError> + Send + 'static,
+        after: impl FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(s) = self.sheet.as_mut() else { return };
+        s.running = true;
+        s.error = None;
+        self.busy = true;
+        self.busy_label = Some(label.to_string());
+        let root = self.repo.path.clone();
+        cx.notify();
+        self.action_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { job(&root) }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                this.busy_label = None;
+                match r {
+                    Ok(()) => {
+                        this.close_sheet(window, cx);
+                        after(this, window, cx);
+                    }
+                    Err(e) => {
+                        let (title, message, _, _) = this.describe(label, &e);
+                        if let Some(s) = this.sheet.as_mut() {
+                            s.running = false;
+                            s.error = Some(format!("{title}\n{message}"));
+                        }
+                    }
+                }
+                this.refresh(Refresh::All, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.sheet.as_ref() else { return };
+        let current = s.value(2, cx);
+        let p = PathBuf::from(&current);
+        let dir = p.parent().map(Path::to_path_buf).unwrap_or_else(|| self.main_worktree().parent().map(Path::to_path_buf).unwrap_or_default());
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let rx = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let Some(s) = this.sheet.as_mut() else { return };
+                s.path_edited = true;
+                let input = s.inputs[2].clone();
+                input.update(cx, |st, cx| st.set_value(path.to_string_lossy().into_owned(), window, cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn sheet_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.sheet.as_ref()?;
+        let (ok, note) = self.sheet_state(cx);
+        let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
+        let error_text = |t: String| text(t, 11., p.deleted).line_height(px(14.));
+        let mut body = div().flex().flex_col().gap(px(12.));
+        let (title, confirm): (String, &str) = match &s.kind {
+            SheetKind::NewBranch { label, .. } => {
+                body = body
+                    .child(field(&s.inputs[0], p))
+                    .children(note.clone().map(error_text))
+                    .child(small(format!("Starts from {label}")))
+                    .child(checkbox("sheet-check", "Check out after creating", s.check, p, cx));
+                ("New Branch".into(), "Create Branch")
+            }
+            SheetKind::NewTag { sha } => {
+                body = body
+                    .child(field(&s.inputs[0], p))
+                    .children(note.clone().map(error_text))
+                    .child(field(&s.inputs[1], p))
+                    .child(small(format!("On commit {}", &sha[..7.min(sha.len())])));
+                ("New Tag".into(), "Create Tag")
+            }
+            SheetKind::RenameBranch(old) => {
+                body = body.child(field(&s.inputs[0], p)).children(note.clone().map(error_text));
+                (format!("Rename {old}"), "Rename")
+            }
+            SheetKind::Stash => {
+                body = body.child(field(&s.inputs[0], p)).child(small("Stashes all changes, including new files, and leaves a clean working copy.".into()));
+                ("Stash Changes".into(), "Stash")
+            }
+            SheetKind::PushTarget { branch } => {
+                let remote = s.pick.clone();
+                let exists = self.repo.remotes.contains(&format!("{remote}/{}", s.value(0, cx)));
+                body = body
+                    .child(small(format!("{branch} isn't on a remote yet. Where should it push to and pull from?")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(popup("sheet-remote", remote.clone(), p).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                let items = this
+                                    .repo
+                                    .remote_names
+                                    .clone()
+                                    .into_iter()
+                                    .map(|r| {
+                                        let chosen = this.sheet.as_ref().is_some_and(|s| s.pick == r);
+                                        MenuItem::new(r.clone(), move |this, _, cx| {
+                                            if let Some(s) = this.sheet.as_mut() {
+                                                s.pick = r;
+                                            }
+                                            cx.notify();
+                                        })
+                                        .checked(chosen)
+                                    })
+                                    .collect();
+                                this.open_menu(ev.position(), items, cx);
+                            })))
+                            .child(text("/", 13., p.secondary))
+                            .child(div().flex_1().child(field(&s.inputs[0], p))),
+                    )
+                    .when(exists, |d| {
+                        d.child(small(format!("{remote}/{} already exists; the push adds your commits to it if it can.", s.value(0, cx))))
+                    });
+                (format!("Push {branch}"), "Push")
+            }
+            SheetKind::AddRemote { then_push } => {
+                let first = self.repo.remote_names.is_empty();
+                body = body
+                    .child(small(if first {
+                        "This repository has no remote yet. Create an empty repository on GitHub, GitLab or your server, then paste its URL.".into()
+                    } else {
+                        "Another place to fetch from and push to, for example your fork or the repository you forked from. Its branches show under Remote once it's fetched.".into()
+                    }))
+                    .child(field(&s.inputs[0], p))
+                    .children(note.clone().map(error_text))
+                    .child(field(&s.inputs[1], p));
+                ("Add Remote".into(), if then_push.is_some() { "Add and Push" } else { "Add" })
+            }
+            SheetKind::AddWorktree { .. } => {
+                let mode = s.mode;
+                let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
+                let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
+                let existing = s.pick.clone();
+                let mut form = div().flex().flex_col().gap(px(8.));
+                if mode == 0 {
+                    form = form.child(row("Branch", field(&s.inputs[0], p).into_any_element())).child(row("Based on", field(&s.inputs[1], p).into_any_element()));
+                } else {
+                    form = form.child(row(
+                        "Branch",
+                        popup("sheet-existing", if existing.is_empty() { "No free branch".into() } else { existing }, p)
+                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                let items = this
+                                    .free_branches()
+                                    .into_iter()
+                                    .map(|b| {
+                                        let chosen = this.sheet.as_ref().is_some_and(|s| s.pick == b);
+                                        MenuItem::new(b.clone(), move |this, window, cx| {
+                                            if let Some(s) = this.sheet.as_mut() {
+                                                s.pick = b;
+                                            }
+                                            this.update_worktree_path(window, cx);
+                                            cx.notify();
+                                        })
+                                        .checked(chosen)
+                                    })
+                                    .collect();
+                                this.open_menu(ev.position(), items, cx);
+                            }))
+                            .into_any_element(),
+                    ));
+                }
+                form = form.child(row(
+                    "Folder",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(field(&s.inputs[2], p)))
+                        .child(push_button("sheet-choose", "Choose…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))))
+                        .into_any_element(),
+                ));
+                body = body
+                    .child(segmented_wide(&["New branch", "Existing branch"], mode, p, cx))
+                    .child(form)
+                    .children(note.clone().map(error_text))
+                    .child(checkbox("sheet-check", "Open in a new window", s.check, p, cx));
+                ("Add Worktree".into(), "Create Worktree")
+            }
+        };
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(s.running, |d| d.child(icon("loader-circle", 12., p.secondary)).child(text("Working…", 11., p.secondary)))
+            .child(div().flex_1())
+            .child(push_button("sheet-cancel", "Cancel", false, true, p).on_click(cx.listener(|this, _, window, cx| {
+                this.close_sheet(window, cx);
+            })))
+            .child(push_button("sheet-confirm", confirm, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.submit_sheet(window, cx)))));
+        let card = div()
+            .id("sheet-card")
+            .w(px(440.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text(title, 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(body)
+            .children(s.error.clone().map(|e| text(e, 11., p.deleted).line_height(px(14.))))
+            .child(buttons);
+        Some(
+            div()
+                .id("sheet-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .pt(px(crate::theme::metrics::TOOLBAR))
+                .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+}
+
+/// NSTextField, rounded border.
+fn field(state: &Entity<InputState>, p: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .bg(if p.dark { theme::white(1., 0.06) } else { theme::white(1., 1.) })
+        .border_1()
+        .border_color(if p.dark { theme::white(1., 0.15) } else { theme::white(0., 0.15) })
+        .text_size(px(13.))
+        .child(div().flex_1().min_w_0().child(Input::new(state)))
+}
+
+/// NSButton (push button): white with a hairline, the default one blue.
+fn push_button(id: &'static str, title: &'static str, default: bool, enabled: bool, p: &Palette) -> Stateful<Div> {
+    let (bg, fg) = match (default, enabled) {
+        (true, true) => (p.accent, theme::white(1., 1.)),
+        (_, false) => (if p.dark { theme::white(1., 0.05) } else { theme::white(0., 0.03) }, p.tertiary),
+        (false, true) => (if p.dark { theme::white(1., 0.12) } else { theme::white(1., 1.) }, p.text),
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(24.))
+        .px(px(12.))
+        .min_w(px(64.))
+        .rounded(px(6.))
+        .bg(bg)
+        .when(!(default && enabled), |d| d.border_1().border_color(p.separator))
+        .when(enabled, |d| d.cursor_pointer())
+        .child(text(title, 13., fg).whitespace_nowrap())
+}
+
+/// NSPopUpButton: value and ⌃⌄.
+fn popup(id: &'static str, value: String, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(24.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .bg(if p.dark { theme::white(1., 0.12) } else { theme::white(1., 1.) })
+        .border_1()
+        .border_color(p.separator)
+        .cursor_pointer()
+        .child(text(value, 13., p.text).whitespace_nowrap())
+        .child(icon("chevrons-up-down", 11., p.secondary))
+}
+
+fn checkbox(id: &'static str, label: &'static str, on: bool, p: &Palette, cx: &mut Context<HistoryView>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .cursor_pointer()
+        .child(
+            div()
+                .size(px(14.))
+                .rounded(px(3.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.border_1().border_color(p.tertiary))
+                .when(on, |d| d.child(icon("check", 11., theme::white(1., 1.)))),
+        )
+        .child(text(label, 13., p.text))
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(s) = this.sheet.as_mut() {
+                s.check = !s.check;
+            }
+            cx.notify();
+        }))
+}
+
+/// Full-width segmented picker (Add Worktree's mode).
+fn segmented_wide(items: &[&'static str], selected: usize, p: &Palette, cx: &mut Context<HistoryView>) -> Div {
+    let mut d = div().flex().p(px(2.)).rounded(px(7.)).bg(p.control);
+    for (i, t) in items.iter().enumerate() {
+        let on = i == selected;
+        d = d.child(
+            div()
+                .id(("seg", i))
+                .flex_1()
+                .flex()
+                .justify_center()
+                .h(px(22.))
+                .items_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(if p.dark { theme::white(1., 0.18) } else { theme::white(1., 1.) }).shadow_sm())
+                .child(text(*t, 13., p.text))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(s) = this.sheet.as_mut() {
+                        s.mode = i;
+                    }
+                    this.update_worktree_path(window, cx);
+                    cx.notify();
+                })),
+        );
+    }
+    d
+}

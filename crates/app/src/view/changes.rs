@@ -880,7 +880,7 @@ impl HistoryView {
     }
 
     /// "Open in New Window" (the Mac opens a tab; tabs aren't ported yet).
-    fn open_worktree_window(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn open_worktree_window(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let force_dark = self.force_dark;
         cx.spawn(async move |_, cx| {
             let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&path, 20_000) }).await;

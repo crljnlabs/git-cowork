@@ -9,6 +9,8 @@ pub mod git;
 pub mod graph;
 pub mod history;
 pub mod log;
+pub mod names;
+pub mod refs;
 pub mod remote;
 pub mod run;
 pub mod stash;

@@ -111,27 +111,11 @@ pub fn remote_names(root: &Path) -> Vec<String> {
     run::text(root, &["remote"]).lines().map(str::to_string).filter(|s| !s.is_empty()).collect()
 }
 
-/// RefName.splitRemote: "origin/feature/x" -> ("origin", "feature/x"), with
-/// the longest matching remote name.
-pub fn split_remote<'a>(name: &'a str, remotes: &[String]) -> Option<(&'a str, &'a str)> {
-    remotes
-        .iter()
-        .filter(|r| name.len() > r.len() + 1 && name.starts_with(r.as_str()) && name.as_bytes()[r.len()] == b'/')
-        .max_by_key(|r| r.len())
-        .map(|r| (&name[..r.len()], &name[r.len() + 1..]))
-}
+pub use crate::names::split_remote;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splits_remote_names() {
-        let remotes = vec!["origin".to_string(), "origin/fork".to_string()];
-        assert_eq!(split_remote("origin/main", &remotes), Some(("origin", "main")));
-        assert_eq!(split_remote("origin/fork/x", &remotes), Some(("origin/fork", "x")));
-        assert_eq!(split_remote("upstream/x", &remotes), None);
-    }
 
     #[test]
     fn pull_fast_forwards_from_a_bare_remote() {

@@ -92,24 +92,13 @@ impl HistoryView {
         let remotes = self.repo.remote_names.clone();
         let label = if force { "Force push" } else { "Push" };
         let Some(upstream) = st.upstream.clone() else {
-            // The Mac opens the push target sheet here (and Add Remote
-            // without any remote); until sheets exist: the default remote.
-            let Some(remote) = remotes.iter().find(|r| *r == "origin").or(remotes.first()).cloned() else {
-                self.inform("No remote yet".into(), format!("Add a remote to push {branch}: git remote add origin <url>."), cx);
-                return;
+            // Ask where to push first (like GitKraken); without a remote, add one.
+            let kind = if remotes.is_empty() {
+                super::sheets::SheetKind::AddRemote { then_push: Some(branch) }
+            } else {
+                super::sheets::SheetKind::PushTarget { branch }
             };
-            self.alert(
-                format!("Push {branch} to {remote}?"),
-                format!("{branch} isn't on {remote} yet. Push it as {remote}/{branch}, which it follows from now on."),
-                None,
-                vec![
-                    AlertButton::cancel("Cancel"),
-                    AlertButton::new(format!("Push as {remote}/{branch}"), Role::Primary, move |this, window, cx| {
-                        this.run_git(label, Refresh::All, move |root| remote::push_to(root, &branch, &remote, &branch), |_, _, _, _| {}, window, cx)
-                    }),
-                ],
-                cx,
-            );
+            self.open_sheet(kind, window, cx);
             return;
         };
         if let Some((remote, upstream_branch)) = remote::split_remote(&upstream, &remotes)
@@ -225,8 +214,14 @@ impl HistoryView {
     /// RepoModel.report / problem(for:): a failed command in plain words
     /// with the obvious next step, git's own output under Details.
     pub(super) fn report(&mut self, label: &str, error: GitError, cx: &mut Context<Self>) {
-        let raw = error.message.clone();
+        let (title, message, info, actions) = self.describe(label, &error);
         let command = Some(format!("git {}", error.args.join(" ")));
+        self.problem(title, message, info, Some((command, error.message)), actions, cx);
+    }
+
+    /// Title, message, info-or-warning and next-step buttons for a failure.
+    pub(super) fn describe(&self, label: &str, error: &GitError) -> (String, String, bool, Vec<AlertButton>) {
+        let raw = error.message.clone();
         let args = error.args.clone();
         let branch = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
         let mut title = format!("{label} failed");
@@ -363,7 +358,7 @@ impl HistoryView {
             }
             GitFailure::NotARepository | GitFailure::Other => {}
         }
-        self.problem(title, message, info, Some((command, raw)), actions, cx);
+        (title, message, info, actions)
     }
 
     /// "Stash, Run, Restore" (withStashedChanges).

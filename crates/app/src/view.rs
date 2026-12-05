@@ -5,6 +5,7 @@ mod changes;
 mod log_panel;
 mod menu;
 mod remote;
+mod sheets;
 mod parts;
 mod stash;
 
@@ -71,6 +72,8 @@ pub struct HistoryView {
     /// The command log panel under the content (Ctrl+J).
     show_log: bool,
     log_this_worktree_only: bool,
+    /// An open sheet (SheetKind on the Mac).
+    sheet: Option<sheets::Sheet>,
 }
 
 /// RepoView.Layout: column widths, close to GitKraken's defaults.
@@ -248,6 +251,7 @@ impl HistoryView {
             menu: None,
             show_log: false,
             log_this_worktree_only: true,
+            sheet: None,
         };
         if let Some(h) = first {
             view.select(h, cx);
@@ -275,6 +279,10 @@ impl HistoryView {
                     c.show_details = true;
                 }
             }
+            Some("sheet-branch") => view.open_sheet(sheets::SheetKind::NewBranch { from: "main".into(), label: "main".into() }, window, cx),
+            Some("sheet-worktree") => view.open_sheet(sheets::SheetKind::AddWorktree { base: Some("main".into()) }, window, cx),
+            Some("sheet-push") => view.open_sheet(sheets::SheetKind::PushTarget { branch: "feature/login".into() }, window, cx),
+            Some("sheet-stash") => view.open_sheet(sheets::SheetKind::Stash, window, cx),
             Some("fetch-log") => {
                 view.show_log = true;
                 view.fetch(window, cx);
@@ -404,9 +412,12 @@ impl HistoryView {
         self.select(ix, cx);
     }
 
-    fn close_diff_action(&mut self, _: &CloseDiff, _: &mut Window, cx: &mut Context<Self>) {
+    fn close_diff_action(&mut self, _: &CloseDiff, window: &mut Window, cx: &mut Context<Self>) {
         // Esc closes an open alert first.
         if self.close_menu(cx) {
+            return;
+        }
+        if self.close_sheet(window, cx) {
             return;
         }
         if self.confirm.is_some() {
@@ -497,6 +508,7 @@ impl Render for HistoryView {
             .when(self.show_log, |d| d.child(div().h(px(1.)).bg(p.separator)).child(self.log_panel(&p, cx)))
             .child(self.statusbar(&p, cx))
             .relative()
+            .children(self.sheet_overlay(&p, cx))
             .children(self.menu_overlay(&p, cx))
             .children(self.confirm_overlay(&p, cx))
     }
@@ -659,9 +671,17 @@ impl HistoryView {
                         this.open_menu(below(ev), items, cx);
                     }))),
             )
-            .child(tool("tb-branch", "Branch", "git-branch", 0, !busy))
-            .child(tool("tb-worktree", "Worktree", "folder-git", 0, !busy))
-            .child(tool("tb-stash", "Stash", "archive", 0, !busy && !self.repo.status.is_clean()))
+            .child(tool("tb-branch", "Branch", "git-branch", 0, !busy).on_click(cx.listener(|this, _, window, cx| {
+                let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+                this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
+            })))
+            .child(tool("tb-worktree", "Worktree", "folder-git", 0, !busy).on_click(cx.listener(|this, _, window, cx| {
+                let base = this.repo.status.branch.clone();
+                this.open_sheet(sheets::SheetKind::AddWorktree { base }, window, cx)
+            })))
+            .child(tool("tb-stash", "Stash", "archive", 0, !busy && !self.repo.status.is_clean()).when(!busy && !self.repo.status.is_clean(), |d| {
+                d.on_click(cx.listener(|this, _, window, cx| this.open_sheet(sheets::SheetKind::Stash, window, cx)))
+            }))
             .child(
                 tool("tb-pop", "Pop", "archive-restore", 0, !busy && !self.repo.stashes.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.pop_latest(window, cx))),
