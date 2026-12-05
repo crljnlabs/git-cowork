@@ -50,6 +50,9 @@ pub struct Menu {
     pub items: Vec<MenuItem>,
     /// The submenu that is open.
     pub open_sub: Option<usize>,
+    /// The highlighted item: (submenu index, item index). Kept here rather
+    /// than in GPUI's hover state, which scrolling leaves stale.
+    pub hot: Option<(Option<usize>, usize)>,
 }
 
 impl HistoryView {
@@ -57,7 +60,7 @@ impl HistoryView {
         if items.is_empty() {
             return;
         }
-        self.menu = Some(Menu { at, items, open_sub: None });
+        self.menu = Some(Menu { at, items, open_sub: None, hot: None });
         cx.notify();
     }
 
@@ -84,9 +87,11 @@ impl HistoryView {
         cx.notify();
     }
 
-    pub(super) fn menu_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn menu_overlay(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let card = self.menu_card(&menu.items, None, menu.open_sub, p, cx);
+        // Taller than the window: the menu scrolls (NSMenu shows scroll arrows).
+        let max_h = window.viewport_size().height - px(16.);
+        let card = self.menu_card(&menu.items, None, menu.open_sub, max_h, p, cx);
         Some(
             div()
                 .id("menu-backdrop")
@@ -109,13 +114,15 @@ impl HistoryView {
 
 impl HistoryView {
     /// One menu card; `parent` is the submenu's index in the top menu.
-    fn menu_card(&self, items: &[MenuItem], parent: Option<usize>, open_sub: Option<usize>, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn menu_card(&self, items: &[MenuItem], parent: Option<usize>, open_sub: Option<usize>, max_h: Pixels, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let checks = items.iter().any(|i| matches!(i, MenuItem::Action { checked: true, .. }));
         let mut card = div()
             .id(("menu-card", parent.map_or(0, |i| i + 1)))
             .flex()
             .flex_col()
             .min_w(px(160.))
+            .max_h(max_h)
+            .overflow_y_scroll()
             .p(px(5.))
             .rounded(px(10.))
             .bg(p.menu)
@@ -123,7 +130,17 @@ impl HistoryView {
             .border_color(p.separator)
             .shadow_lg()
             .font_family(theme::FONT)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Scrolling moves another item under the pointer: no highlight
+            // until the pointer moves again.
+            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                if let Some(m) = this.menu.as_mut()
+                    && m.hot.take().is_some()
+                {
+                    cx.notify();
+                }
+            }));
+        let hot = self.menu.as_ref().and_then(|m| m.hot);
         for (ix, item) in items.iter().enumerate() {
             let accent = p.accent;
             let row = |id: (&'static str, usize)| {
@@ -134,26 +151,43 @@ impl HistoryView {
                 MenuItem::Header(t) => div().px(px(9.)).pt(px(4.)).pb(px(2.)).child(text(t.clone(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD)).into_any_element(),
                 MenuItem::Action { title, enabled, checked, .. } => {
                     let enabled = *enabled;
-                    let fg = if enabled { p.text } else { p.tertiary };
+                    let lit = enabled && hot == Some((parent, ix));
+                    let fg = if lit { theme::white(1., 1.) } else if enabled { p.text } else { p.tertiary };
                     let id = if parent.is_some() { ("menu-sub-item", ix) } else { ("menu-item", ix) };
                     row(id)
                         .text_color(fg)
+                        .when(lit, |d| d.bg(accent))
                         .when(enabled, |d| {
                             d.cursor_pointer()
-                                .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
+                                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    if let Some(m) = this.menu.as_mut()
+                                        && m.hot != Some((parent, ix))
+                                    {
+                                        m.hot = Some((parent, ix));
+                                        cx.notify();
+                                    }
+                                }))
                                 .on_click(cx.listener(move |this, _, window, cx| match parent {
                                     Some(top) => this.pick(top, Some(ix), window, cx),
                                     None => this.pick(ix, None, window, cx),
                                 }))
                         })
-                        .when(parent.is_none(), |d| {
-                            d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                if *hovered && let Some(m) = this.menu.as_mut() && m.open_sub.is_some() {
-                                    m.open_sub = None;
-                                    cx.notify();
-                                }
-                            }))
-                        })
+                        // Entering closes an open submenu; leaving drops the highlight.
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            let Some(m) = this.menu.as_mut() else { return };
+                            let mut changed = false;
+                            if *hovered && parent.is_none() && m.open_sub.is_some() {
+                                m.open_sub = None;
+                                changed = true;
+                            }
+                            if !*hovered && m.hot == Some((parent, ix)) {
+                                m.hot = None;
+                                changed = true;
+                            }
+                            if changed {
+                                cx.notify();
+                            }
+                        }))
                         .when(checks, |d| d.child(div().w(px(12.)).flex_none().when(*checked, |d| d.child(icon("check", 12., fg)))))
                         .child(div().text_size(px(13.)).child(title.clone()))
                         .into_any_element()
@@ -174,7 +208,17 @@ impl HistoryView {
                         .when(checks, |d| d.child(div().w(px(12.)).flex_none()))
                         .child(div().flex_1().text_size(px(13.)).child(title.clone()))
                         .child(icon("chevron-right", 11., fg))
-                        .when(open, |d| d.child(div().absolute().top(px(-5.)).left_full().ml(px(2.)).child(self.menu_card(items, Some(ix), None, p, cx))))
+                        // Drawn above the scrolling card, so it isn't cut off.
+                        .when(open, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-5.))
+                                    .left_full()
+                                    .ml(px(2.))
+                                    .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(self.menu_card(items, Some(ix), None, max_h, p, cx))).with_priority(2)),
+                            )
+                        })
                         .into_any_element()
                 }
             });

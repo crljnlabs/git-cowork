@@ -41,7 +41,7 @@ came from the user as `git-cowork-screenshots.zip`; they are not in this repo.
 
 - Pull from a branch's menu when it is checked out always pulls its upstream. Double-click on a remote branch tip runs checkoutAndPull (checkout, fetch of that branch, fast-forward or the Merge/Rebase question; tested with real input for both).
 - Missing menu items: PR / release items (need accounts). "Remove Worktree and Delete <branch>…" is in the history, branch and worktree menus (tested with real input: folder and branch gone, Ctrl+Z brings the branch back).
-- Menus don't scroll when they are taller than the window.
+- Menus taller than the window scroll with the wheel (NSMenu shows scroll arrows instead); submenus are drawn outside the scrolling card. Tested in a 300 px high window.
 - Sheets: the default button is accent blue, as in an active macOS window; the Mac screenshots were taken of inactive windows, where it is grey.
 - `scripts/drive.py` drives the app with real X11 input in Xvfb. Checked that way: typing in the search field filters, the clear button, right-click selects a row and opens its menu, submenus open on hover, Esc closes menus and sheets, the branch picker, typing in the New Branch sheet with its name-taken note, the sidebar branch menu. Not checked: the file portal (Choose…, Open Repository…), git actions started from menus against a real remote.
 - While a filter hides the selected commit the inspector shows "Select a commit"; the Mac keeps showing it.

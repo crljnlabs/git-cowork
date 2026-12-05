@@ -9,6 +9,7 @@ STEPS is a file with one step per line:
     move X Y                pointer to window pixel X, Y
     click X Y [right|middle] press and release a button there
     dclick X Y              double-click there
+    scroll X Y N            N wheel steps down (negative: up)
     drag X1 Y1 X2 Y2        press at the first point, move in steps, release at the second
     type some text          types the text (ASCII)
     key ctrl+shift+p        a key chord (X keysym names joined by +)
@@ -106,6 +107,19 @@ def main():
                         flush()
                         xt.XTestFakeButtonEvent(dpy, button, False, 0)
                         flush()
+                time.sleep(0.3)
+            elif op == "scroll":
+                # scroll X Y N: N wheel steps down (negative: up) at X, Y
+                px_, py_, n = int(parts[1]), int(parts[2]), int(parts[3])
+                xt.XTestFakeMotionEvent(dpy, -1, px_, py_, 0)
+                flush()
+                for _ in range(abs(n)):
+                    b = 5 if n > 0 else 4
+                    xt.XTestFakeButtonEvent(dpy, b, True, 0)
+                    flush()
+                    xt.XTestFakeButtonEvent(dpy, b, False, 0)
+                    flush()
+                    time.sleep(0.03)
                 time.sleep(0.3)
             elif op == "drag":
                 x1, y1, x2, y2 = map(int, parts[1:5])

@@ -835,7 +835,7 @@ impl Render for HistoryView {
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
             .children(self.inbox_overlay(&p, cx))
-            .children(self.menu_overlay(&p, cx))
+            .children(self.menu_overlay(&p, window, cx))
             .children(self.confirm_overlay(&p, cx))
     }
 }
