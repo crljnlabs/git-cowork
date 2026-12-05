@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use git_cowork_core::git;
 use gpui_kit::*;
 
+actions!(git_cowork, [Quit]);
+
 fn rss_anon_mb() -> usize {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -102,6 +104,9 @@ fn main() {
         init(cx);
         // Credentials.stop: the cache daemons end with the app.
         cx.on_app_quit(|_| async { credentials::stop() }).detach();
+        // Quit (Cmd+Q on the Mac): every window at once, tabs stay saved.
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.text_system()
             .add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice()),

@@ -135,6 +135,9 @@ pub struct HistoryView {
     host_menu: HostMenu,
     /// accounts::generation() when the host status last picked its account.
     accounts_seen: u64,
+    /// What `git config --get-regexp RepoAccounts.configPattern` printed,
+    /// for the status bar's account picker.
+    account_config: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -455,6 +458,7 @@ impl HistoryView {
             _host_sub: None,
             host_menu: HostMenu::default(),
             accounts_seen: crate::accounts::generation(),
+            account_config: String::new(),
         };
         view.start_cowork(window, cx);
         view.update_host_status(false, cx);
@@ -873,11 +877,12 @@ impl HistoryView {
     /// and after a fetch, pull or push (`force`).
     pub(super) fn update_host_status(&mut self, force: bool, cx: &mut Context<Self>) {
         self.sync_host(cx);
+        self.account_config = git_cowork_core::run::text(&self.repo.path, &["config", "--get-regexp", git_cowork_core::host::repo_accounts::CONFIG_PATTERN]);
         let Some(status) = self.host.clone() else { return };
         if status.read(cx).demo {
             return;
         }
-        let config = git_cowork_core::run::text(&self.repo.path, &["config", "--get-regexp", git_cowork_core::host::repo_accounts::CONFIG_PATTERN]);
+        let config = self.account_config.clone();
         let host_name = status.read(cx).links.host.to_lowercase();
         let account = git_cowork_core::host::repo_accounts::choices(&crate::accounts::all(), &config)
             .into_iter()
@@ -892,6 +897,65 @@ impl HistoryView {
         if allowed || !signed_in {
             host::HostStatus::refresh(&status, self.commits_with_ci(), force, cx);
         }
+    }
+
+    /// StatusBar.RepoAccountPicker: which account this repository uses, for
+    /// servers where you have more than one (so it takes no room otherwise).
+    fn account_pickers(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use git_cowork_core::host::repo_accounts;
+        repo_accounts::choices(&crate::accounts::all(), &self.account_config)
+            .into_iter()
+            .filter(|c| c.shows_picker())
+            .map(|choice| {
+                let enabled = !self.busy;
+                let help_text = format!("Account this repository uses on {}", choice.host);
+                div()
+                    .id(SharedString::from(format!("account-{}", choice.host)))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(enabled, |d| d.cursor_pointer())
+                    .when(!enabled, |d| d.opacity(0.5))
+                    .tooltip(help::help(help_text, p.dark))
+                    .child(icon("circle-user", 11., p.tertiary))
+                    .child(text(choice.current.username.clone(), 11., p.secondary))
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            let items = choice
+                                .accounts
+                                .iter()
+                                .map(|a| {
+                                    let a2 = a.clone();
+                                    menu::MenuItem::new(a.username.clone(), move |this, window, cx| this.use_account(a2.clone(), window, cx)).checked(a.id() == choice.current.id())
+                                })
+                                .collect();
+                            this.open_menu(ev.position(), items, cx);
+                        }))
+                    })
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// RepoActions.useAccount: `git config --local cowork.<host>.account`.
+    /// Nothing in the repository moves, so Undo stays as it was.
+    fn use_account(&mut self, account: git_cowork_core::host::HostAccount, window: &mut Window, cx: &mut Context<Self>) {
+        let key = git_cowork_core::host::repo_accounts::config_key(&account.host);
+        let name = account.username.clone();
+        self.run_git(
+            "Switch account",
+            changes::Refresh::Status,
+            move |root| git_cowork_core::log::run(root, &["config", "--local", &key, &name], None).map(|_| ()),
+            |this, done, _, cx| {
+                if done.is_some() {
+                    // A sign-in pause was about the old account.
+                    this.auto_fetch.paused = None;
+                    this.update_host_status(true, cx);
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// RepoHosting.commitsWithCI: what's pushed of each tracked branch, and the base branch.
@@ -2730,6 +2794,7 @@ impl HistoryView {
                     None => div().into_any_element(),
                 }
             })
+            .children(self.account_pickers(p, cx))
             .child(text(format!("{} commits", self.repo.commits.len()), 11., p.tertiary))
             .child(
                 div()
