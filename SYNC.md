@@ -35,4 +35,5 @@ came from the user as `git-cowork-screenshots.zip`; they are not in this repo.
 - Right-click on a single branch badge shows the whole row's menu (the Mac limits it to that badge).
 - Menus don't scroll when they are taller than the window.
 - Sheets: the default button is accent blue, as in an active macOS window; the Mac screenshots were taken of inactive windows, where it is grey.
-- Not tested with real input events yet (the snapshot harness only renders): right-click, submenu hover, typing into sheets and the search field, picker clicks, the file portal (Choose…, Open Repository…).
+- `scripts/drive.py` drives the app with real X11 input in Xvfb. Checked that way: typing in the search field filters, the clear button, right-click selects a row and opens its menu, submenus open on hover, Esc closes menus and sheets, the branch picker, typing in the New Branch sheet with its name-taken note, the sidebar branch menu. Not checked: the file portal (Choose…, Open Repository…), git actions started from menus against a real remote.
+- While a filter hides the selected commit the inspector shows "Select a commit"; the Mac keeps showing it.

@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Drive the app with real X11 input in a hidden Xvfb display.
+
+    scripts/drive.py OUTDIR STEPS -- [app args…]
+
+STEPS is a file with one step per line:
+
+    wait 2                  seconds
+    move X Y                pointer to window pixel X, Y
+    click X Y [right]       press and release a button there
+    type some text          types the text (ASCII)
+    key ctrl+shift+p        a key chord (X keysym names joined by +)
+    shot NAME               screenshot to OUTDIR/NAME.png
+
+Nothing opens on the desktop: the app runs on its own Xvfb server, and
+both processes are stopped by their own PIDs at the end.
+"""
+
+import ctypes
+import os
+import subprocess
+import sys
+import time
+
+from PIL import ImageGrab
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP = os.environ.get("APP", os.path.join(ROOT, "target/release/git-cowork"))
+
+
+def main():
+    out, steps_file = sys.argv[1], sys.argv[2]
+    app_args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    os.makedirs(out, exist_ok=True)
+    display = ":%d" % (90 + os.getpid() % 100)
+    xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", "1500x940x24", "-nolisten", "tcp"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    app = None
+    try:
+        time.sleep(1.5)
+        env = dict(os.environ, DISPLAY=display, GIT_COWORK_NO_RECENT="1")
+        env.pop("WAYLAND_DISPLAY", None)
+        log = open(os.path.join(out, "app.log"), "w")
+        app = subprocess.Popen([APP] + app_args, env=env, stdout=log, stderr=log)
+        x = ctypes.cdll.LoadLibrary("libX11.so.6")
+        xt = ctypes.cdll.LoadLibrary("libXtst.so.6")
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XStringToKeysym.restype = ctypes.c_ulong
+        dpy = ctypes.c_void_p(x.XOpenDisplay(display.encode()))
+        if not dpy:
+            sys.exit("no display")
+
+        def flush():
+            x.XFlush(dpy)
+            time.sleep(0.05)
+
+        def keycode(name):
+            sym = x.XStringToKeysym(name.encode())
+            return x.XKeysymToKeycode(dpy, ctypes.c_ulong(sym))
+
+        def chord(spec):
+            names = [{"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L"}.get(n, n) for n in spec.split("+")]
+            codes = [keycode(n) for n in names]
+            for c in codes:
+                xt.XTestFakeKeyEvent(dpy, c, True, 0)
+            for c in reversed(codes):
+                xt.XTestFakeKeyEvent(dpy, c, False, 0)
+            flush()
+
+        special = {" ": "space", ".": "period", "/": "slash", "-": "minus", ":": "colon", "_": "underscore"}
+        for line in open(steps_file):
+            parts = line.strip().split(" ")
+            if not parts[0] or parts[0].startswith("#"):
+                continue
+            op = parts[0]
+            if op == "wait":
+                time.sleep(float(parts[1]))
+            elif op in ("move", "click"):
+                xt.XTestFakeMotionEvent(dpy, -1, int(parts[1]), int(parts[2]), 0)
+                flush()
+                if op == "click":
+                    button = 3 if len(parts) > 3 and parts[3] == "right" else 1
+                    xt.XTestFakeButtonEvent(dpy, button, True, 0)
+                    flush()
+                    xt.XTestFakeButtonEvent(dpy, button, False, 0)
+                    flush()
+                time.sleep(0.3)
+            elif op == "type":
+                for ch in line.strip()[5:]:
+                    if ch.isupper() or ch in ":_":
+                        chord("shift+" + special.get(ch, ch.lower()))
+                    else:
+                        chord(special.get(ch, ch))
+                time.sleep(0.3)
+            elif op == "key":
+                chord(parts[1])
+                time.sleep(0.3)
+            elif op == "shot":
+                time.sleep(0.4)
+                ImageGrab.grab(xdisplay=display).save(os.path.join(out, parts[1] + ".png"))
+                print(os.path.join(out, parts[1] + ".png"))
+    finally:
+        if app:
+            app.terminate()
+            app.wait(timeout=5)
+        xvfb.terminate()
+        xvfb.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

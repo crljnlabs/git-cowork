@@ -1,0 +1,42 @@
+# Smoke test with real input; window at 50,30 in a 1500x940 Xvfb, app --window 1400x880.
+# scripts/drive.py OUT scripts/drive-smoke.steps -- <demo repo> --light --window 1400x880
+wait 5
+click 1330 55
+type fix
+wait 0.5
+shot 01-typed-fix
+click 1430 55
+wait 0.5
+shot 02-cleared
+click 700 511 right
+shot 03-rightclick
+move 760 525
+wait 0.5
+shot 04-submenu-hover
+key Escape
+shot 05-escaped
+click 370 60
+shot 06-branch-picker
+key Escape
+click 882 55
+wait 0.5
+type test/new-one
+shot 07-branch-sheet-typed
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+key BackSpace
+type main
+shot 08-branch-taken
+key Escape
+shot 09-sheet-closed
+click 155 222 right
+shot 10-sidebar-menu
