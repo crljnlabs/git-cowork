@@ -1,7 +1,9 @@
 //! The history window: toolbar, tab row, sidebar, commit table with graph,
 //! commit inspector and status bar. Layout and sizes follow the Mac app.
 
-use std::collections::HashSet;
+mod changes;
+
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use gpui_kit::prelude::*;
@@ -10,10 +12,16 @@ use gpui_kit::*;
 use git_cowork_core::status::{ChangeCounts, FileStatus};
 use git_cowork_core::git::{self, Badge, Details, Repo, SidebarRow};
 use git_cowork_core::graph::{Anchor, GraphLine, Span};
+use git_cowork_core::history::{HistoryRow, HistoryRows, WipInfo, WipSource};
+use git_cowork_core::status::Area;
 use crate::theme::{self, Palette, alpha, blend, graph as g, metrics as m};
+use changes::{Composer, DiffTarget, OpenDiff};
 
 pub struct HistoryView {
     repo: Repo,
+    /// Commits plus WIP rows; list rows index into this.
+    rows: HistoryRows,
+    /// Selected list row.
     selected: Option<usize>,
     details: Option<Details>,
     details_task: Option<Task<()>>,
@@ -23,24 +31,79 @@ pub struct HistoryView {
     force_dark: Option<bool>,
     graph_width: f32,
     focus: FocusHandle,
+    /// A file's diff, covering the history.
+    open_diff: Option<OpenDiff>,
+    composer: Composer,
+    /// A git action is running.
+    busy: bool,
+    /// git's message from the last failed action.
+    error: Option<String>,
+    collapsed_files: HashSet<&'static str>,
+    hovered_file: Option<SharedString>,
+    action_task: Option<Task<()>>,
+    refresh_task: Option<Task<()>>,
+    diff_task: Option<Task<()>>,
 }
 
-actions!(history, [SelectPrev, SelectNext, ToggleAppearance]);
+/// What to show at start (for snapshots): --select N|wip, --diff PATH[:staged].
+#[derive(Default, Clone)]
+pub struct Start {
+    pub select_commit: Option<usize>,
+    pub select_wip: bool,
+    pub diff: Option<(String, bool)>,
+}
+
+actions!(history, [SelectPrev, SelectNext, ToggleAppearance, CloseDiff]);
+
+/// Rows for `repo`: its commits plus the WIP rows of this and other worktrees.
+fn build_rows(repo: &Repo) -> HistoryRows {
+    let index: HashMap<&str, usize> = repo.commits.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+    let others = repo
+        .worktrees
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.path != repo.path && !w.is_bare && w.changes > 0)
+        .filter_map(|(i, w)| {
+            let head = *index.get(w.head.as_deref()?)?;
+            Some((i, w.branch.clone(), w.changes, head))
+        })
+        .collect();
+    let src = WipSource { changes: repo.status.change_count(), head: index.get(repo.head_id.as_str()).copied(), others };
+    HistoryRows::build(&repo.graph, &src)
+}
+
+fn graph_width(rows: &HistoryRows) -> f32 {
+    (g::INSET + rows.max_lanes.max(1) as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH)
+}
+
+/// A selection that survives a rebuild of the rows.
+#[derive(PartialEq)]
+enum SelKey {
+    Wip,
+    Worktree(std::path::PathBuf),
+    Commit(String),
+}
 
 impl HistoryView {
-    pub fn new(repo: Repo, force_dark: Option<bool>, select: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let lanes = repo.graph.max_lanes.max(1);
-        let graph_width = (g::INSET + lanes as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH);
-        let head = select.filter(|&i| i < repo.commits.len()).or_else(|| repo.commits.iter().position(|c| c.id == repo.head_id));
+    pub fn new(repo: Repo, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let rows = build_rows(&repo);
+        let graph_width = graph_width(&rows);
+        let head_commit = start
+            .select_commit
+            .filter(|&i| i < repo.commits.len())
+            .or_else(|| repo.commits.iter().position(|c| c.id == repo.head_id));
+        let first = if start.select_wip { rows.wip_row() } else { None }.or_else(|| head_commit.and_then(|i| rows.row_of_commit(i)));
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let scroll = UniformListScrollHandle::new();
-        if let Some(h) = head {
+        if let Some(h) = first {
             scroll.scroll_to_item(h, ScrollStrategy::Center);
         }
+        let composer = Composer::new(window, cx);
         let mut view = HistoryView {
             repo,
+            rows,
             selected: None,
             details: None,
             details_task: None,
@@ -50,11 +113,69 @@ impl HistoryView {
             force_dark,
             graph_width,
             focus,
+            open_diff: None,
+            composer,
+            busy: false,
+            error: None,
+            collapsed_files: HashSet::new(),
+            hovered_file: None,
+            action_task: None,
+            refresh_task: None,
+            diff_task: None,
         };
-        if let Some(h) = head {
+        if let Some(h) = first {
             view.select(h, cx);
         }
+        if let Some((path, staged)) = start.diff {
+            let st = &view.repo.status;
+            let found = st.all().into_iter().find(|f| f.path == path && (f.area == Area::Staged) == staged);
+            if let Some(f) = found {
+                view.open_diff(DiffTarget::Working(f), cx);
+            }
+        }
         view
+    }
+
+    fn sel_key(&self) -> Option<SelKey> {
+        Some(match self.rows.rows.get(self.selected?)? {
+            HistoryRow::Wip => SelKey::Wip,
+            HistoryRow::OtherWip(w) => SelKey::Worktree(self.repo.worktrees.get(*w)?.path.clone()),
+            HistoryRow::Commit(i) => SelKey::Commit(self.repo.commits[*i].id.clone()),
+        })
+    }
+
+    fn row_of(&self, key: &SelKey) -> Option<usize> {
+        self.rows.rows.iter().position(|r| match (r, key) {
+            (HistoryRow::Wip, SelKey::Wip) => true,
+            (HistoryRow::OtherWip(w), SelKey::Worktree(p)) => self.repo.worktrees.get(*w).is_some_and(|x| &x.path == p),
+            (HistoryRow::Commit(i), SelKey::Commit(id)) => &self.repo.commits[*i].id == id,
+            _ => false,
+        })
+    }
+
+    /// New rows for the current repo; keeps the selection on the same thing.
+    fn rebuild_rows(&mut self) {
+        let key = self.sel_key();
+        self.rows = build_rows(&self.repo);
+        self.graph_width = graph_width(&self.rows);
+        let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
+        // A WIP that disappeared (all committed): select HEAD instead.
+        self.selected = key.and_then(|k| self.row_of(&k)).or(head);
+        self.hovered = None;
+    }
+
+    fn replace_repo(&mut self, repo: Repo, cx: &mut Context<Self>) {
+        let key = self.sel_key();
+        self.repo = repo;
+        self.rows = build_rows(&self.repo);
+        self.graph_width = graph_width(&self.rows);
+        self.hovered = None;
+        let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
+        let row = key.and_then(|k| self.row_of(&k)).or(head);
+        self.selected = None;
+        if let Some(r) = row {
+            self.select(r, cx);
+        }
     }
 
     fn palette(&self, window: &Window) -> Palette {
@@ -71,11 +192,16 @@ impl HistoryView {
         }
         self.selected = Some(ix);
         self.details = None;
+        self.details_task = None;
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        let HistoryRow::Commit(i) = self.rows.rows[ix] else {
+            cx.notify();
+            return;
+        };
         // git show runs in the background; arrow keys never wait for it.
         let path = self.repo.path.clone();
-        let id = self.repo.commits[ix].id.clone();
-        let parent = self.repo.commits[ix].parents.first().cloned();
+        let id = self.repo.commits[i].id.clone();
+        let parent = self.repo.commits[i].parents.first().cloned();
         self.details_task = Some(cx.spawn(async move |this, cx| {
             let d = cx.background_executor().spawn(async move { git::details(&path, &id, parent.as_deref()) }).await;
             this.update(cx, |this, cx| {
@@ -95,9 +221,13 @@ impl HistoryView {
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        let last = self.repo.commits.len().saturating_sub(1);
+        let last = self.rows.len().saturating_sub(1);
         let ix = self.selected.map_or(0, |i| (i + 1).min(last));
         self.select(ix, cx);
+    }
+
+    fn close_diff_action(&mut self, _: &CloseDiff, _: &mut Window, cx: &mut Context<Self>) {
+        self.close_diff(cx);
     }
 
     fn toggle_appearance(&mut self, _: &ToggleAppearance, window: &mut Window, cx: &mut Context<Self>) {
@@ -112,6 +242,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SelectPrev, Some("History")),
         KeyBinding::new("down", SelectNext, Some("History")),
         KeyBinding::new("ctrl-shift-d", ToggleAppearance, Some("History")),
+        KeyBinding::new("escape", CloseDiff, Some("History")),
     ]);
 }
 
@@ -141,6 +272,7 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::toggle_appearance))
+            .on_action(cx.listener(Self::close_diff_action))
             .size_full()
             .flex()
             .flex_col()
@@ -157,9 +289,9 @@ impl Render for HistoryView {
                     .min_h_0()
                     .child(self.sidebar(&p, cx))
                     .child(hairline_v(&p))
-                    .child(self.table(&p, cx))
+                    .child(if self.open_diff.is_some() { self.diff_pane(&p, cx) } else { self.table(&p, cx).into_any_element() })
                     .child(hairline_v(&p))
-                    .child(self.inspector(&p)),
+                    .child(self.inspector(&p, window, cx)),
             )
             .child(self.statusbar(&p))
     }
@@ -225,7 +357,7 @@ impl HistoryView {
                         .child(icon(ic, 18., c))
                         .when(menu, |d| d.child(icon("chevron-down", 9., p.secondary))),
                 )
-                .child(text(label, 11., if enabled { p.secondary } else { p.tertiary }))
+                .child(text(label, 11., if enabled { p.secondary } else { p.tertiary }).whitespace_nowrap())
         };
 
         div()
@@ -479,7 +611,7 @@ impl HistoryView {
                 div().pr(px(10.)).child(icon("settings", 11., p.tertiary)),
             ));
 
-        let count = self.repo.commits.len();
+        let count = self.rows.len();
         div()
             .flex()
             .flex_col()
@@ -491,17 +623,23 @@ impl HistoryView {
             .child(
                 uniform_list("history", count, cx.processor(|this, range: Range<usize>, window, cx| {
                     let p = this.palette(window);
-                    let spans = this.repo.graph.spans_in(range.clone());
-                    range.map(|ix| this.row(ix, &p, &spans, cx)).collect::<Vec<_>>()
+                    let spans = this.repo.graph.spans_in(this.rows.commit_range(range.clone()));
+                    range
+                        .map(|ix| match this.rows.rows[ix].clone() {
+                            HistoryRow::Commit(i) => this.row(ix, i, &p, &spans, cx),
+                            _ => this.wip_row(ix, &p, cx),
+                        })
+                        .collect::<Vec<_>>()
                 }))
                 .track_scroll(&self.scroll)
                 .flex_1(),
             )
     }
 
-    fn row(&self, ix: usize, p: &Palette, spans: &[Span], cx: &mut Context<Self>) -> AnyElement {
-        let commit = &self.repo.commits[ix];
-        let row = self.repo.graph.rows[ix];
+    /// List row `ix` showing commit `i`.
+    fn row(&self, ix: usize, i: usize, p: &Palette, spans: &[Span], cx: &mut Context<Self>) -> AnyElement {
+        let commit = &self.repo.commits[i];
+        let row = self.repo.graph.rows[i];
         let gw = self.graph_width;
         let selected = self.selected == Some(ix);
         let hovered = self.hovered == Some(ix);
@@ -529,11 +667,13 @@ impl HistoryView {
         // Text on the strong selected band: white or near-black, whichever reads.
         let on_band = selected.then(|| theme::readable_text(blend(bg, lane_c, g::band::SELECTED)));
 
-        let lines: Vec<GraphLine> = self.repo.graph.lines(ix).to_vec();
+        let lines: Vec<GraphLine> = self.repo.graph.lines(i).to_vec();
+        // Dashed lines of WIP rows above that join this node sideways.
+        let joins = self.rows.joins.get(&i).cloned().unwrap_or_default();
         // Lanes passing straight through. Lanes past the right edge share
         // the last slot; one line per slot is enough.
         let mut through: Vec<(f32, u32)> = Vec::new();
-        for s in spans.iter().filter(|s| s.start as usize <= ix && ix <= s.end as usize) {
+        for s in spans.iter().filter(|s| s.start as usize <= i && i <= s.end as usize) {
             let x = g::BADGE_COLUMN + g::node_x(s.lane as usize, gw);
             match through.iter_mut().find(|(tx, _)| *tx == x) {
                 Some(t) => t.1 = s.color,
@@ -612,6 +752,22 @@ impl HistoryView {
                     }
                     if let Ok(path) = b.build() {
                         window.paint_path(path, fade(theme::lane(line.color as usize)));
+                    }
+                }
+
+                for j in &joins {
+                    // GraphDrawing.drawWIPJoin: down its own lane from the
+                    // top, then sideways into the node.
+                    let x = g::BADGE_COLUMN + g::node_x(j.lane, gw);
+                    let dir = if node_x > x { 1.0 } else { -1.0 };
+                    let mut b = PathBuilder::stroke(px(2.)).dash_array(&[px(g::WIP_DASH.0), px(g::WIP_DASH.1)]);
+                    b.move_to(at(x, 0.));
+                    b.line_to(at(x, mid - r));
+                    b.cubic_bezier_to(at(x + dir * r, mid), at(x, mid), at(x, mid));
+                    b.line_to(at(node_x, mid));
+                    if let Ok(path) = b.build() {
+                        let c = theme::lane(j.color as usize);
+                        window.paint_path(path, if j.dimmed { alpha(c, 0.6) } else { c });
                     }
                 }
 
@@ -694,7 +850,10 @@ impl HistoryView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.select(ix, cx);
+            }))
             .child(paint)
             .child(
                 // Badges, then the connector from their right edge to the
@@ -757,11 +916,210 @@ impl HistoryView {
             .into_any_element()
     }
 
+    /// A "// WIP" row (HistoryCell.drawWIPGraph / drawWIPMessage): dashed
+    /// ring and line down to the commit, lanes passing straight through, and
+    /// the summary box with change counts, or "// WIP 2 on branch" for
+    /// another worktree. Band only when hovered or selected.
+    fn wip_row(&self, ix: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(w): Option<WipInfo> = self.rows.wip.get(&ix).cloned() else { return div().h(px(g::ROW)).into_any_element() };
+        let other = match self.rows.rows[ix] {
+            HistoryRow::OtherWip(i) => Some(i),
+            _ => None,
+        };
+        let gw = self.graph_width;
+        let selected = self.selected == Some(ix);
+        let hovered = self.hovered == Some(ix);
+        let dimmed = other.is_some() && !selected;
+        let lane_c = theme::lane(w.color as usize);
+        let node_x = g::BADGE_COLUMN + g::node_x(w.lane, gw);
+        let mid = g::ROW / 2.0;
+        let bg = p.content;
+
+        let (wash, band_alpha) = if selected {
+            (Some(alpha(lane_c, g::band::SELECTED_WASH)), g::band::SELECTED)
+        } else if hovered {
+            (None, g::band::ALPHA * if dimmed { g::band::DIM } else { 1.0 })
+        } else {
+            (None, 0.0)
+        };
+        let band = alpha(lane_c, band_alpha);
+        let on_band = selected.then(|| theme::readable_text(blend(bg, lane_c, g::band::SELECTED)));
+        let stroke = if dimmed { alpha(lane_c, 0.6) } else { lane_c };
+        let has_target = w.target.is_some();
+        let pass = w.pass_through.clone();
+        let dashed = w.dashed_through.clone();
+        let own_lane = w.lane;
+
+        let paint = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let o = bounds.origin;
+                let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
+                let width = f32::from(bounds.size.width);
+                let inset = g::band::INSET;
+                let h = g::ROW - 2. * inset;
+                if let Some(c) = wash {
+                    window.paint_quad(fill(Bounds::new(at(0., 0.), size(px(node_x), px(g::ROW))), c));
+                }
+                if band.a > 0. {
+                    let r = px(h / 2.);
+                    window.paint_quad(
+                        fill(Bounds::new(at(node_x - h / 2., inset), size(px(width - node_x + h / 2.), px(h))), band)
+                            .corner_radii(Corners { top_left: r, bottom_left: r, top_right: px(0.), bottom_right: px(0.) }),
+                    );
+                }
+                let r = g::NODE / 2. - 1.;
+                let dash = [px(g::WIP_DASH.0), px(g::WIP_DASH.1)];
+                // Lanes entering the commit below pass straight through.
+                for (lane, color) in &pass {
+                    let x = g::BADGE_COLUMN + g::node_x(*lane, gw);
+                    let mut b = PathBuilder::stroke(px(g::LINE));
+                    b.move_to(at(x, 0.));
+                    b.line_to(at(x, if *lane == own_lane { mid - r } else { g::ROW }));
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, theme::lane(*color as usize));
+                    }
+                }
+                // WIP rows higher up on the same commit pass by in their own lanes.
+                for (lane, color) in &dashed {
+                    let x = g::BADGE_COLUMN + g::node_x(*lane, gw);
+                    let mut b = PathBuilder::stroke(px(2.)).dash_array(&dash);
+                    b.move_to(at(x, 0.));
+                    b.line_to(at(x, g::ROW));
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, alpha(theme::lane(*color as usize), 0.6));
+                    }
+                }
+                if has_target {
+                    let mut b = PathBuilder::stroke(px(2.)).dash_array(&dash);
+                    b.move_to(at(node_x, mid + r));
+                    b.line_to(at(node_x, g::ROW));
+                    if let Ok(path) = b.build() {
+                        window.paint_path(path, stroke);
+                    }
+                }
+                // Dashed ring: a circle from four cubic arcs.
+                let k = 0.552_284_8 * r;
+                let (cx0, cy0) = (node_x, mid);
+                let mut b = PathBuilder::stroke(px(2.)).dash_array(&dash);
+                b.move_to(at(cx0 + r, cy0));
+                b.cubic_bezier_to(at(cx0, cy0 + r), at(cx0 + r, cy0 + k), at(cx0 + k, cy0 + r));
+                b.cubic_bezier_to(at(cx0 - r, cy0), at(cx0 - k, cy0 + r), at(cx0 - r, cy0 + k));
+                b.cubic_bezier_to(at(cx0, cy0 - r), at(cx0 - r, cy0 - k), at(cx0 - k, cy0 - r));
+                b.cubic_bezier_to(at(cx0 + r, cy0), at(cx0 + k, cy0 - r), at(cx0 + r, cy0 - k));
+                b.close();
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, stroke);
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let primary = on_band.unwrap_or(if dimmed { alpha(p.text, g::DIMMED) } else { p.text });
+        let secondary = on_band.map(|c| alpha(c, 0.78)).unwrap_or(if dimmed { p.tertiary } else { p.secondary });
+        let count_alpha = if dimmed { g::DIMMED + 0.2 } else { 1.0 };
+        let count = |st: git_cowork_core::status::FileStatus, n: usize| {
+            let (ic, col) = p.status(st);
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.))
+                .child(icon(ic, 11., alpha(col, count_alpha)))
+                .child(text(n.to_string(), 12., alpha(col, count_alpha)).font_weight(FontWeight::MEDIUM))
+        };
+
+        let message: AnyElement = match other {
+            None => {
+                let summary = self.composer.summary.read(cx).value();
+                let empty = summary.is_empty();
+                let groups = ChangeCounts::new(&self.repo.status.all()).groups();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(g::WIP_COUNT_SPACING))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink(1.)
+                            .min_w(px(60.))
+                            .w(px(g::WIP_BOX_MIN_WIDTH))
+                            .h(px(g::WIP_BOX_HEIGHT))
+                            .px(px(10.))
+                            .rounded(px(6.))
+                            .bg(alpha(p.content, 0.7))
+                            .border_1()
+                            .border_color(p.tertiary)
+                            .child(
+                                text(if empty { SharedString::from("// WIP") } else { summary }, 13., if empty { p.tertiary } else { p.text })
+                                    .min_w_0()
+                                    .truncate(),
+                            ),
+                    )
+                    .children(groups.into_iter().map(|(st, n)| count(st, n)))
+                    .into_any_element()
+            }
+            Some(_) => div()
+                .flex()
+                .items_center()
+                .gap(px(g::WIP_COUNT_SPACING))
+                .min_w_0()
+                .whitespace_nowrap()
+                .child(text("// WIP", 12., primary).italic())
+                .child(count(git_cowork_core::status::FileStatus::Modified, w.changes))
+                .when_some(w.branch.clone(), |d, b| {
+                    d.child(div().flex().gap(px(4.)).child(text("on", 11., secondary)).child(text(b, 11., primary)))
+                })
+                .into_any_element(),
+        };
+
+        div()
+            .id(("row", ix))
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(g::ROW))
+            .w_full()
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                let next = if *h { Some(ix) } else if this.hovered == Some(ix) { None } else { this.hovered };
+                if next != this.hovered {
+                    this.hovered = next;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.select(ix, cx);
+            }))
+            .child(paint)
+            .child(div().w(px(g::BADGE_COLUMN + gw)).flex_none())
+            .child(div().flex_1().min_w_0().px(px(10.)).child(message))
+            .child(div().w(px(g::DATE_COLUMN)).flex_none())
+            .into_any_element()
+    }
+
     // ------------------------------------------------------------ inspector
 
-    fn inspector(&self, p: &Palette) -> impl IntoElement {
-        let Some(ix) = self.selected else {
-            return div().w(px(m::INSPECTOR)).flex_none().into_any_element();
+    fn inspector(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let row = self.selected.and_then(|r| self.rows.rows.get(r)).cloned();
+        let ix = match row {
+            Some(HistoryRow::Commit(i)) => i,
+            Some(HistoryRow::Wip) => return self.changes_panel(p, window, cx),
+            Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p),
+            None => {
+                return div()
+                    .w(px(m::INSPECTOR))
+                    .flex_none()
+                    .flex()
+                    .child(changes::empty_state("git-commit-horizontal", "Select a commit", None, p))
+                    .into_any_element();
+            }
         };
         let c = &self.repo.commits[ix];
         let details = self.details.as_ref();
@@ -889,10 +1247,17 @@ impl HistoryView {
             .child(summary)
             .child(div().flex().p(px(2.)).rounded(px(7.)).bg(p.control).child(seg("Path", true)).child(seg("Tree", false)));
 
+        let open_file = self.open_diff.as_ref().map(|d| d.target.file().clone());
         let file_list = div().id("files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().py(px(4.)).children(
             files.into_iter().map(|f| {
                 let (ic, col) = p.status(f.status);
+                let open = open_file.as_ref() == Some(&f);
+                let target = DiffTarget::Commit { id: c.id.clone(), parent: c.parents.first().cloned(), file: f.clone() };
                 div()
+                    .id(SharedString::from(format!("commit-file-{}", f.path)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_diff(target.clone(), cx)))
+                    .when(open, |d| d.bg(p.selection))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -900,7 +1265,7 @@ impl HistoryView {
                     .px(pad)
                     .hover(|s| s.bg(p.hover))
                     .child(icon(ic, 12., col))
-                    .child(text(f.path, 13., p.text).min_w_0().truncate())
+                    .child(text(f.path.clone(), 13., p.text).min_w_0().truncate())
             }),
         );
 
@@ -912,6 +1277,7 @@ impl HistoryView {
             .h_full()
             .bg(p.content)
             .child(header)
+            .children(self.working_copy_banner(p, cx))
             .child(div().flex().flex_col().gap(px(14.)).p(pad).child(card).child(author).child(chips))
             .child(files_header)
             .child(file_list)

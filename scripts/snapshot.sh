@@ -22,7 +22,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 args=""
 for a in "$@"; do
-  case "$a" in /*|--*) args+=" $(printf %q "$a")" ;; *) args+=" $(printf %q "$root/$a")" ;; esac
+  if [[ "$a" != /* && "$a" != --* && -e "$root/$a" ]]; then args+=" $(printf %q "$root/$a")"; else args+=" $(printf %q "$a")"; fi
 done
 cat > "$tmp/inner.sh" <<INNER
 #!/bin/bash

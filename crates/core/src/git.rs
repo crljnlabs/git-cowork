@@ -236,6 +236,15 @@ impl Repo {
         }
     }
 
+    /// A fresh working-copy status of this worktree (after stage, unstage).
+    pub fn set_status(&mut self, status: WorkingStatus) {
+        let n = status.change_count();
+        if let Some(wt) = self.worktrees.iter_mut().find(|w| w.path == self.path) {
+            wt.changes = n;
+        }
+        self.status = status;
+    }
+
     pub fn details(&self, id: &str, parent: Option<&str>) -> Details {
         details(&self.path, id, parent)
     }

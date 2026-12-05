@@ -48,6 +48,12 @@ pub mod graph {
         pub const HEAD_WASH: f32 = 0.20;
     }
     pub const DIMMED: f32 = 0.45;
+    /// Dash pattern of WIP lines and rings (GraphStyle.wipDash).
+    pub const WIP_DASH: (f32, f32) = (3.0, 2.5);
+    /// WIP message box (GraphStyle.WIP).
+    pub const WIP_BOX_HEIGHT: f32 = 22.0;
+    pub const WIP_BOX_MIN_WIDTH: f32 = 180.0;
+    pub const WIP_COUNT_SPACING: f32 = 10.0;
 
     pub fn x(lane: usize) -> f32 {
         INSET + lane as f32 * LANE + LANE / 2.0

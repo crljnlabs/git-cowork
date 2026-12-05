@@ -30,9 +30,18 @@ fn main() {
     } else {
         None
     };
-    // --select N: select the Nth commit at start (for snapshots).
-    let select: Option<usize> =
-        args.iter().position(|a| a == "--select").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok());
+    // --select N|wip: select the Nth commit or the working copy at start;
+    // --diff PATH[:staged]: open that file's working-copy diff (snapshots).
+    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let select = arg("--select");
+    let start = view::Start {
+        select_commit: select.as_deref().and_then(|n| n.parse().ok()),
+        select_wip: select.as_deref() == Some("wip"),
+        diff: arg("--diff").map(|d| match d.strip_suffix(":staged") {
+            Some(p) => (p.to_string(), true),
+            None => (d, false),
+        }),
+    };
     // --window WxH: window size in logical pixels (default 1360x820).
     let window_size: (f32, f32) = args
         .iter()
@@ -44,7 +53,7 @@ fn main() {
     let path = args
         .iter()
         .enumerate()
-        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window")))
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window" | "--diff")))
         .map(|(_, a)| PathBuf::from(a))
         .unwrap_or_else(|| PathBuf::from("."));
 
@@ -86,7 +95,7 @@ fn main() {
             app_id: Some("git-cowork".into()),
             ..Default::default()
         };
-        open_window(options, cx, move |window, cx| cx.new(|cx| view::HistoryView::new(repo, force_dark, select, window, cx)))
+        open_window(options, cx, move |window, cx| cx.new(|cx| view::HistoryView::new(repo, force_dark, start.clone(), window, cx)))
             .expect("window");
     });
 }

@@ -1,0 +1,1018 @@
+//! Working copy: the Changes panel with the commit box (ChangesPanel.swift,
+//! CommitComposer.swift), the panel of another worktree, and the diff pane
+//! that covers the history (DiffPane.swift, DiffCanvas.swift,
+//! DiffHunkBar.swift, DiffStyle.swift). Git work runs in the background and
+//! goes through git_cowork_core::status, which is tested on its own.
+
+use std::sync::Arc;
+
+use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::diff::{DiffDocument, Kind};
+use git_cowork_core::run::GitError;
+use git_cowork_core::status::{self, Area, FileChange, HunkAction, WorkingStatus};
+
+use super::{HistoryView, icon, text};
+use crate::theme::{self, Palette, alpha, blend, metrics as m};
+
+/// Summary length before the counter warns (InspectorStyle.summaryLimit).
+const SUMMARY_LIMIT: i64 = 72;
+const DESCRIPTION_HEIGHT: f32 = 72.;
+const BUTTON_HEIGHT: f32 = 22.;
+
+pub(super) mod diff_style {
+    pub const LINE: f32 = 18.;
+    pub const HUNK: f32 = 30.;
+    pub const NUMBER_PADDING: f32 = 8.;
+    pub const SIGN: f32 = 18.;
+    pub const TEXT_INSET: f32 = 4.;
+    pub const HUNK_INSET: f32 = 12.;
+    pub const FONT: f32 = 12.;
+    pub const GUTTER_FONT: f32 = 11.;
+    /// Advance of one digit of the mono font at GUTTER_FONT (JetBrains Mono: 0.6 em).
+    pub const DIGIT: f32 = 6.6;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiffTarget {
+    Working(FileChange),
+    Commit { id: String, parent: Option<String>, file: FileChange },
+}
+
+impl DiffTarget {
+    pub fn file(&self) -> &FileChange {
+        match self {
+            DiffTarget::Working(f) => f,
+            DiffTarget::Commit { file, .. } => file,
+        }
+    }
+}
+
+pub struct OpenDiff {
+    pub target: DiffTarget,
+    pub doc: Option<Arc<DiffDocument>>,
+    pub list: ListState,
+}
+
+/// What to reload after an action.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Refresh {
+    /// Working copy only (stage, unstage, hunks): cheap.
+    Status,
+    /// Everything (commit): new commits in the graph.
+    All,
+}
+
+pub struct Composer {
+    pub summary: Entity<InputState>,
+    pub description: Entity<TextareaState>,
+    pub amend: bool,
+}
+
+impl Composer {
+    pub fn new(window: &mut Window, cx: &mut Context<HistoryView>) -> Composer {
+        let summary = cx.new(|cx| InputState::new(window, cx).placeholder("Summary"));
+        let description = cx.new(|cx| TextareaState::new(window, cx).placeholder("Description").rows(3));
+        // The WIP row shows the summary as it is typed.
+        cx.subscribe(&summary, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        Composer { summary, description, amend: false }
+    }
+}
+
+/// "Summary", or summary and description separated by a blank line.
+fn message(cx: &App, c: &Composer) -> String {
+    status::message(&c.summary.read(cx).value(), &c.description.read(cx).value())
+}
+
+impl HistoryView {
+    // ------------------------------------------------------------ actions
+
+    /// Runs `job` on a background thread, then reloads and reports a failure.
+    pub(super) fn run_git(
+        &mut self,
+        refresh: Refresh,
+        job: impl FnOnce(&std::path::Path) -> Result<(), GitError> + Send + 'static,
+        after: impl FnOnce(&mut HistoryView, bool, &mut Window, &mut Context<HistoryView>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let root = self.repo.path.clone();
+        cx.notify();
+        self.action_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { job(&root) }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                let ok = r.is_ok();
+                if let Err(e) = r {
+                    this.error = Some(e.message);
+                }
+                after(this, ok, window, cx);
+                this.refresh(refresh, cx);
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn stage(&mut self, files: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git(Refresh::Status, move |root| status::stage(root, &files), |_, _, _, _| {}, window, cx);
+    }
+
+    pub(super) fn unstage(&mut self, files: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
+        let has_head = self.repo.status.head_oid.is_some();
+        self.run_git(Refresh::Status, move |root| status::unstage(root, &files, has_head), |_, _, _, _| {}, window, cx);
+    }
+
+    fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git(Refresh::Status, status::stage_all, |_, _, _, _| {}, window, cx);
+    }
+
+    fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_head = self.repo.status.head_oid.is_some();
+        self.run_git(Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
+    }
+
+    fn hunk_action(&mut self, hunk: usize, action: HunkAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.open_diff.as_ref().and_then(|d| d.doc.clone()) else { return };
+        self.run_git(Refresh::Status, move |root| status::apply_hunk(root, &doc, hunk, action), |_, _, _, _| {}, window, cx);
+    }
+
+    /// CommitComposer.commit: stages everything first when nothing is staged.
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_commit(cx) {
+            return;
+        }
+        let msg = message(cx, &self.composer);
+        let amend = self.composer.amend;
+        let all = self.stages_all();
+        self.run_git(
+            Refresh::All,
+            move |root| {
+                if all {
+                    status::stage_all(root)?;
+                }
+                status::commit(root, &msg, amend)
+            },
+            |this, ok, window, cx| {
+                if ok {
+                    this.composer.summary.update(cx, |s, cx| s.clean(window, cx));
+                    this.composer.description.update(cx, |s, cx| s.clean(window, cx));
+                    this.composer.amend = false;
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Reloads the working copy (and with All the history) in the background.
+    pub(super) fn refresh(&mut self, what: Refresh, cx: &mut Context<Self>) {
+        let root = self.repo.path.clone();
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            match what {
+                Refresh::Status => {
+                    let st = cx.background_executor().spawn(async move { WorkingStatus::load(&root) }).await;
+                    this.update(cx, |this, cx| {
+                        this.repo.set_status(st);
+                        this.rebuild_rows();
+                        this.follow_open_diff(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Refresh::All => {
+                    let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&root, 20_000) }).await;
+                    this.update(cx, |this, cx| {
+                        this.replace_repo(repo, cx);
+                        this.follow_open_diff(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        }));
+    }
+
+    // ------------------------------------------------------------ diff
+
+    pub(super) fn open_diff(&mut self, target: DiffTarget, cx: &mut Context<Self>) {
+        let keep_list = self.open_diff.as_ref().filter(|d| d.target == target).map(|d| d.list.clone());
+        self.open_diff = Some(OpenDiff {
+            target: target.clone(),
+            doc: self.open_diff.as_ref().filter(|d| d.target == target).and_then(|d| d.doc.clone()),
+            list: keep_list.unwrap_or_else(|| ListState::new(0, ListAlignment::Top, px(400.))),
+        });
+        let root = self.repo.path.clone();
+        self.diff_task = Some(cx.spawn(async move |this, cx| {
+            let t = target.clone();
+            let doc = cx
+                .background_executor()
+                .spawn(async move {
+                    match &t {
+                        DiffTarget::Working(f) => status::working_diff(&root, f),
+                        DiffTarget::Commit { id, parent, file } => {
+                            status::commit_diff(&root, id, parent.as_deref(), &file.path, file.old_path.as_deref())
+                        }
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(d) = this.open_diff.as_mut().filter(|d| d.target == target) {
+                    let n = doc.lines.len();
+                    if d.list.item_count() != n || d.doc.is_none() {
+                        d.list.reset(n);
+                    } else {
+                        d.list.splice(0..n, n);
+                    }
+                    d.doc = Some(Arc::new(doc));
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn close_diff(&mut self, cx: &mut Context<Self>) {
+        self.open_diff = None;
+        cx.notify();
+    }
+
+    /// After staging or unstaging the open file may have moved to the other
+    /// list (FileLists.followOpenDiff): follow it there, or close the diff.
+    fn follow_open_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(DiffTarget::Working(f)) = self.open_diff.as_ref().map(|d| d.target.clone()) else { return };
+        let st = &self.repo.status;
+        let all = st.all();
+        if let Some(same) = all.iter().find(|c| c.area == f.area && c.path == f.path) {
+            let same = same.clone();
+            self.open_diff.as_mut().unwrap().target = DiffTarget::Working(same.clone());
+            self.open_diff(DiffTarget::Working(same), cx);
+            return;
+        }
+        let preferred: Vec<FileChange> = if f.area == Area::Staged {
+            st.unstaged.iter().chain(&st.untracked).chain(&st.conflicted).cloned().collect()
+        } else {
+            st.staged.iter().chain(&st.conflicted).chain(&st.unstaged).chain(&st.untracked).cloned().collect()
+        };
+        match preferred.into_iter().find(|c| c.path == f.path) {
+            Some(next) => self.open_diff(DiffTarget::Working(next), cx),
+            None => self.close_diff(cx),
+        }
+    }
+
+    /// Files the diff header steps through: the Changes panel's order, or the commit's files.
+    fn diff_siblings(&self) -> Vec<FileChange> {
+        match self.open_diff.as_ref().map(|d| &d.target) {
+            Some(DiffTarget::Working(_)) => {
+                let st = &self.repo.status;
+                st.conflicted.iter().chain(&st.unstaged).chain(&st.untracked).chain(&st.staged).cloned().collect()
+            }
+            Some(DiffTarget::Commit { .. }) => self.details.as_ref().map(|d| d.files.clone()).unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    fn step_diff(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(target) = self.open_diff.as_ref().map(|d| d.target.clone()) else { return };
+        let files = self.diff_siblings();
+        let Some(i) = files.iter().position(|f| f == target.file()) else { return };
+        let j = i as isize + delta;
+        if j < 0 || j as usize >= files.len() {
+            return;
+        }
+        let f = files[j as usize].clone();
+        let next = match target {
+            DiffTarget::Working(_) => DiffTarget::Working(f),
+            DiffTarget::Commit { id, parent, .. } => DiffTarget::Commit { id, parent, file: f },
+        };
+        self.open_diff(next, cx);
+    }
+
+    pub(super) fn diff_pane(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(open) = self.open_diff.as_ref() else { return div().into_any_element() };
+        let file = open.target.file().clone();
+        let doc = open.doc.clone();
+        let working = matches!(open.target, DiffTarget::Working(_));
+
+        let (ic, col) = p.status(file.status);
+        let (added, removed) = doc.as_ref().map_or((0, 0), |d| (d.added, d.removed));
+        let siblings = self.diff_siblings();
+        let pos = siblings.iter().position(|f| *f == file);
+
+        let mut header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(m::PANEL_HEADER + 1.))
+            .px(px(m::PANEL_PADDING))
+            .bg(p.toolbar)
+            .border_b_1()
+            .border_color(p.separator)
+            .child(icon(ic, 12., col))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .when(!file.directory().is_empty(), |d| {
+                                d.child(text(format!("{}/", file.directory()), 13., p.secondary))
+                            })
+                            .child(text(file.file_name().to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD)),
+                    )
+                    .when_some(file.old_path.clone(), |d, old| d.child(text(format!("renamed from {old}"), 11., p.secondary).truncate())),
+            )
+            .when(added + removed > 0, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .font_family(theme::MONO)
+                        .when(added > 0, |d| d.child(text(format!("+{added}"), 11., p.added)))
+                        .when(removed > 0, |d| d.child(text(format!("−{removed}"), 11., p.deleted))),
+                )
+            })
+            .child(div().flex_1());
+
+        if let (Some(i), true) = (pos, siblings.len() > 1) {
+            let n = siblings.len();
+            header = header.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(chrome_button("diff-prev", "chevron-up", i > 0, p).on_click(cx.listener(|this, _, _, cx| this.step_diff(-1, cx))))
+                    .child(
+                        chrome_button("diff-next", "chevron-down", i + 1 < n, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_diff(1, cx))),
+                    )
+                    .child(text(format!("{} of {n}", i + 1), 11., p.secondary)),
+            );
+        }
+        // Hunk | Split. Only the unified view is ported so far.
+        header = header.child(segmented(&[("Hunk", true), ("Split", false)], p));
+        if working {
+            let f = file.clone();
+            header = header.child(match file.area {
+                Area::Unstaged | Area::Untracked => action_button("stage-file", "Stage File", Some("plus"), p.added, p)
+                    .on_click(cx.listener(move |this, _, window, cx| this.stage(vec![f.clone()], window, cx)))
+                    .into_any_element(),
+                Area::Staged => action_button("unstage-file", "Unstage File", Some("minus"), p.deleted, p)
+                    .on_click(cx.listener(move |this, _, window, cx| this.unstage(vec![f.clone()], window, cx)))
+                    .into_any_element(),
+                Area::Conflicted => action_button("resolve-file", "Mark Resolved", None, p.added, p)
+                    .on_click(cx.listener(move |this, _, window, cx| this.stage(vec![f.clone()], window, cx)))
+                    .into_any_element(),
+            });
+        }
+        header = header.child(chrome_button("diff-close", "x", true, p).on_click(cx.listener(|this, _, _, cx| this.close_diff(cx))));
+
+        let body: AnyElement = match doc {
+            None => div().flex_1().into_any_element(),
+            Some(d) if d.is_empty() => empty_state("file-text", "No text changes", Some("The file may be binary, empty, or only its mode changed."), p)
+                .into_any_element(),
+            Some(d) => {
+                let actions: Vec<HunkAction> = match (&open.target, d.supports_hunk_actions()) {
+                    (DiffTarget::Working(f), true) if f.old_path.is_none() && f.status != status::FileStatus::TypeChanged => {
+                        match f.area {
+                            // Discard Hunk needs the Mac's confirmation and undo snapshot; not yet.
+                            Area::Unstaged => vec![HunkAction::Stage],
+                            Area::Staged => vec![HunkAction::Unstage],
+                            _ => vec![],
+                        }
+                    }
+                    _ => vec![],
+                };
+                let pal = *p;
+                let busy = self.busy;
+                let doc = d.clone();
+                list(
+                    open.list.clone(),
+                    cx.processor(move |_, ix: usize, _, cx| diff_row(&doc, ix, &actions, busy, &pal, cx)),
+                )
+                .flex_1()
+                .font_family(theme::MONO)
+                .into_any_element()
+            }
+        };
+
+        div().flex().flex_col().flex_1().min_w_0().h_full().bg(p.content).child(header).child(body).into_any_element()
+    }
+
+    // ------------------------------------------------------------ panels
+
+    pub(super) fn changes_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let st = &self.repo.status;
+        let n = st.change_count();
+        let branch = st.branch.clone();
+        let title = div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(text(
+                match (n, &branch) {
+                    (0, Some(_)) => "No changes on ".to_string(),
+                    (0, None) => "No changes".to_string(),
+                    (1, _) => "1 file change on ".to_string(),
+                    (n, _) => format!("{n} file changes on "),
+                },
+                15.,
+                p.text,
+            ))
+            .child(match (&branch, n) {
+                (Some(b), _) => text(b.clone(), 15., p.accent),
+                (None, 0) => div(),
+                (None, _) => text("detached HEAD", 15., p.secondary),
+            })
+            .font_weight(FontWeight::SEMIBOLD);
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(m::PANEL_HEADER + 1.))
+            .px(px(m::PANEL_PADDING))
+            .bg(p.panel_header)
+            .border_b_1()
+            .border_color(p.separator)
+            .child(title)
+            .child(div().flex_1())
+            .when(n > 0, |d| d.child(segmented(&[("Path", true), ("Tree", false)], p)));
+
+        let body: AnyElement = if st.is_clean() {
+            empty_state(
+                "circle-check",
+                "Working copy is clean",
+                Some("Edit files, or let an agent work in this worktree. Changes show up here live."),
+                p,
+            )
+            .into_any_element()
+        } else {
+            self.file_lists(p, cx).into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(m::INSPECTOR))
+            .h_full()
+            .bg(p.content)
+            .child(header)
+            .child(body)
+            .child(div().h(px(1.)).flex_none().bg(p.separator))
+            .child(self.composer_view(p, window, cx))
+            .into_any_element()
+    }
+
+    fn file_lists(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = &self.repo.status;
+        let unstaged: Vec<FileChange> = st.unstaged_and_untracked();
+        let open = self.open_diff.as_ref().and_then(|d| match &d.target {
+            DiffTarget::Working(f) => Some(f.clone()),
+            _ => None,
+        });
+        let stage_all = (!unstaged.is_empty()).then(|| {
+            action_button("stage-all", "Stage All Changes", Some("plus"), p.added, p)
+                .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx)))
+                .into_any_element()
+        });
+        let unstage_all = (!st.staged.is_empty()).then(|| {
+            action_button("unstage-all", "Unstage All", Some("minus"), p.deleted, p)
+                .on_click(cx.listener(|this, _, window, cx| this.unstage_all(window, cx)))
+                .into_any_element()
+        });
+        let mut list = div().id("file-lists").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
+
+        let mut section = |key: &'static str, title: &'static str, files: Vec<FileChange>, trailing: Vec<AnyElement>, list: Stateful<Div>| {
+            let collapsed = self.collapsed_files.contains(key);
+            let mut list = list.child(
+                div()
+                    .id(SharedString::from(format!("section-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .min_h(px(m::CHIP))
+                    .py(px(4.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("toggle-{key}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.collapsed_files.remove(key) {
+                                    this.collapsed_files.insert(key);
+                                }
+                                cx.notify();
+                            }))
+                            .child(div().w(px(10.)).child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, 10., p.secondary)))
+                            .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                            .child(text(files.len().to_string(), 11., p.secondary)),
+                    )
+                    .child(div().flex_1())
+                    .children(trailing),
+            );
+            if !collapsed {
+                for f in files {
+                    list = list.child(self.file_row(f.clone(), open.as_ref() == Some(&f), p, cx));
+                }
+            }
+            list
+        };
+
+        if !st.conflicted.is_empty() {
+            list = section("conflicts", "Conflicted files", st.conflicted.clone(), vec![], list);
+        }
+        list = section("unstaged", "Unstaged files", unstaged, stage_all.into_iter().collect(), list);
+        list = section("staged", "Staged files", st.staged.clone(), unstage_all.into_iter().collect(), list);
+        list
+    }
+
+    /// FileRow: status icon, grey folder + file name, a hover button.
+    fn file_row(&self, f: FileChange, open: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (ic, col) = p.status(f.status);
+        let id = SharedString::from(format!("file-{:?}-{}", f.area, f.path));
+        let hovered = self.hovered_file.as_ref() == Some(&id);
+        let (title, tint, stage) = match f.area {
+            Area::Staged => ("Unstage", p.deleted, false),
+            Area::Conflicted => ("Mark Resolved", p.added, true),
+            _ => ("Stage", p.added, true),
+        };
+        let target = f.clone();
+        let toggled = f.clone();
+        let hover_id = id.clone();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(m::ROW))
+            .mx(px(-6.))
+            .px(px(6.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when(open, |d| d.bg(p.selection))
+            .when(!open, |d| d.hover(|s| s.bg(p.hover)))
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                let next = if *h { Some(hover_id.clone()) } else if this.hovered_file.as_ref() == Some(&hover_id) { None } else { this.hovered_file.clone() };
+                if next != this.hovered_file {
+                    this.hovered_file = next;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_diff(DiffTarget::Working(target.clone()), cx)))
+            .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 11., col)))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .when(!f.directory().is_empty(), |d| d.child(text(format!("{}/", f.directory()), 13., p.secondary).flex_shrink(1.).min_w_0().text_ellipsis_start()))
+                    .child(text(f.file_name().to_string(), 13., p.text).flex_none())
+                    .when_some(f.old_path.clone(), |d, old| d.child(text(format!(" ← {old}"), 13., p.tertiary).truncate())),
+            )
+            .when(hovered, |d| {
+                d.child(action_button("row-action", title, None, tint, p).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if stage {
+                        this.stage(vec![toggled.clone()], window, cx);
+                    } else {
+                        this.unstage(vec![toggled.clone()], window, cx);
+                    }
+                })))
+            })
+            .into_any_element()
+    }
+
+    fn stages_all(&self) -> bool {
+        let st = &self.repo.status;
+        st.staged.is_empty() && !self.composer.amend && !(st.unstaged.is_empty() && st.untracked.is_empty())
+    }
+
+    fn can_commit(&self, cx: &App) -> bool {
+        if self.busy {
+            return false;
+        }
+        if self.composer.amend {
+            return true;
+        }
+        let has_summary = !self.composer.summary.read(cx).value().trim().is_empty();
+        (!self.repo.status.staged.is_empty() || self.stages_all()) && has_summary
+    }
+
+    fn button_title(&self) -> String {
+        let st = &self.repo.status;
+        let n = st.staged.len();
+        if self.composer.amend {
+            return match n {
+                0 => "Amend Previous Commit".into(),
+                1 => "Amend Previous Commit with 1 file".into(),
+                n => format!("Amend Previous Commit with {n} files"),
+            };
+        }
+        if n == 0 {
+            if !self.stages_all() {
+                return "Stage Changes to Commit".into();
+            }
+            let all = st.unstaged.len() + st.untracked.len();
+            return if all == 1 { "Stage All and Commit 1 file".into() } else { format!("Stage All and Commit {all} files") };
+        }
+        if n == 1 { "Commit Changes to 1 file".into() } else { format!("Commit Changes to {n} files") }
+    }
+
+    fn composer_view(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let summary_len = self.composer.summary.read(cx).value().chars().count() as i64;
+        let remaining = SUMMARY_LIMIT - summary_len;
+        let summary_focused = self.composer.summary.focus_handle(cx).is_focused(window);
+        let details_focused = self.composer.description.focus_handle(cx).is_focused(window);
+        let can_amend = self.repo.status.head_oid.is_some();
+        let can_commit = self.can_commit(cx);
+        let amend = self.composer.amend;
+
+        let editor_box = |focused: bool| {
+            div()
+                .rounded(px(6.))
+                .bg(p.content)
+                .border(px(if focused { 2. } else { 1. }))
+                .border_color(if focused { alpha(p.accent, 0.8) } else { p.separator })
+        };
+
+        let checkbox = div()
+            .id("amend")
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .when(can_amend, |d| d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                this.composer.amend = !this.composer.amend;
+                cx.notify();
+            })))
+            .when(!can_amend, |d| d.opacity(0.45))
+            .child(
+                div()
+                    .size(px(14.))
+                    .rounded(px(3.5))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(amend, |d| d.bg(p.accent).child(icon("check", 10., theme::white(1., 1.))))
+                    .when(!amend, |d| d.bg(p.content).border_1().border_color(alpha(p.text, 0.3))),
+            )
+            .child(text("Amend previous commit", 11., p.text));
+
+        let button_c = p.added;
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(m::PANEL_PADDING))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(text("Commit", 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                    .child(div().flex_1())
+                    .child(checkbox),
+            )
+            .child(
+                editor_box(summary_focused)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .h(px(28.))
+                    .child(div().flex_1().min_w_0().text_size(px(13.)).child(Input::new(&self.composer.summary)))
+                    .child(text(remaining.to_string(), 11., if remaining < 0 { p.modified } else { p.secondary })),
+            )
+            .child(
+                editor_box(details_focused)
+                    .h(px(DESCRIPTION_HEIGHT + 8.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(13.))
+                    .child(Textarea::new(&self.composer.description)),
+            )
+            .when_some(self.error.clone(), |d, e| d.child(text(e, 11., p.deleted)))
+            .child(
+                div()
+                    .id("commit")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(30.))
+                    .rounded(px(6.))
+                    .bg(button_c)
+                    .when(!can_commit, |d| d.opacity(0.45))
+                    .when(can_commit, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(blend(button_c, p.content, 0.12)))
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
+                    })
+                    .child(text(self.button_title(), 13., theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD)),
+            )
+    }
+
+    /// Another worktree's row: its branch, folder and changed-file count.
+    /// The Mac's WorktreePanel (with its file list) comes later.
+    pub(super) fn worktree_panel(&self, wt: usize, p: &Palette) -> AnyElement {
+        let Some(w) = self.repo.worktrees.get(wt) else { return div().into_any_element() };
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(m::PANEL_HEADER + 1.))
+            .px(px(m::PANEL_PADDING))
+            .bg(p.panel_header)
+            .border_b_1()
+            .border_color(p.separator)
+            .child(text("Worktree", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(w.branch.clone().unwrap_or_else(|| "detached".into()), 15., p.accent).font_weight(FontWeight::SEMIBOLD));
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(m::INSPECTOR))
+            .h_full()
+            .bg(p.content)
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(m::PANEL_PADDING))
+                    .child(text(w.path.display().to_string(), 12., p.secondary))
+                    .child(text(
+                        if w.changes == 1 { "1 uncommitted file".to_string() } else { format!("{} uncommitted files", w.changes) },
+                        13.,
+                        p.text,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Accent strip on the commit panel: "4 uncommitted files  View Changes".
+    pub(super) fn working_copy_banner(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let n = self.repo.status.change_count();
+        (n > 0).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(m::PANEL_PADDING))
+                .py(px(8.))
+                .bg(alpha(p.accent, 0.12))
+                .border_b_1()
+                .border_color(p.separator)
+                .child(icon("pencil-line", 13., p.accent))
+                .child(text(if n == 1 { "1 uncommitted file".into() } else { format!("{n} uncommitted files") }, 13., p.text).font_weight(FontWeight::MEDIUM))
+                .child(div().flex_1())
+                .child(action_button("view-changes", "View Changes", None, p.accent, p).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(r) = this.rows.wip_row() {
+                        this.select(r, cx);
+                    }
+                    this.close_diff(cx);
+                })))
+                .into_any_element()
+        })
+    }
+
+}
+
+// ---------------------------------------------------------------- diff rows
+
+fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p: &Palette, cx: &mut Context<HistoryView>) -> AnyElement {
+    use diff_style as ds;
+    let line = &doc.lines[ix];
+    let digits = doc.max_line_number.to_string().len().max(3) as f32;
+    let number_w = digits * ds::DIGIT + ds::NUMBER_PADDING * 2.;
+    let gutter_w = number_w * 2.;
+    let gutter_bg = alpha(p.text, 0.035);
+
+    match line.kind {
+        Kind::Hunk => {
+            let hunk = line.hunk.unwrap_or(0);
+            let mut bar = div()
+                .flex()
+                .w_full()
+                .items_center()
+                .gap(px(6.))
+                .h(px(ds::HUNK))
+                .px(px(ds::HUNK_INSET))
+                .bg(alpha(p.renamed, 0.10))
+                .when(ix > 0, |d| d.border_t_1().border_color(p.separator))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(ds::GUTTER_FONT))
+                        .text_color(p.secondary)
+                        .child(line.text.clone()),
+                );
+            for &a in actions {
+                let (title, tint) = match a {
+                    HunkAction::Stage => ("Stage Hunk", p.added),
+                    HunkAction::Unstage => ("Unstage Hunk", p.deleted),
+                    HunkAction::Discard => ("Discard Hunk", p.deleted),
+                };
+                bar = bar.child(
+                    div()
+                        .id(("hunk", hunk * 4 + a as usize))
+                        .flex()
+                        .items_center()
+                        .h(px(BUTTON_HEIGHT))
+                        .px(px(10.))
+                        .rounded(px(6.))
+                        .bg(blend(p.content, tint, if busy { 0.05 } else { 0.10 }))
+                        .border_1()
+                        .border_color(alpha(tint, if busy { 0.25 } else { 0.55 }))
+                        .font_family(theme::FONT)
+                        .when(!busy, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(blend(p.content, tint, 0.18)))
+                                .on_click(cx.listener(move |this, _, window, cx| this.hunk_action(hunk, a, window, cx)))
+                        })
+                        .child(
+                            text(title, 11., if busy { p.tertiary } else { p.readable_tint(tint) }).font_weight(FontWeight::MEDIUM),
+                        ),
+                );
+            }
+            bar.into_any_element()
+        }
+        Kind::Meta => div()
+            .flex()
+            .w_full()
+            .h(px(ds::LINE))
+            .child(div().w(px(gutter_w - 1.)).h_full().flex_none().bg(gutter_bg))
+            .child(div().w(px(1.)).h_full().flex_none().bg(p.separator))
+            .child(
+                div()
+                    .pl(px(ds::SIGN + ds::TEXT_INSET))
+                    .font_family(theme::FONT)
+                    .text_size(px(11.))
+                    .text_color(p.secondary)
+                    .whitespace_nowrap()
+                    .child(line.text.clone()),
+            )
+            .into_any_element(),
+        Kind::Added | Kind::Removed | Kind::Context => {
+            let (bg, gutter, hl, sign) = match line.kind {
+                Kind::Added => (Some(alpha(p.added, 0.14)), alpha(p.added, 0.22), Some(alpha(p.added, 0.34)), Some(("+", p.added))),
+                Kind::Removed => {
+                    (Some(alpha(p.deleted, 0.14)), alpha(p.deleted, 0.22), Some(alpha(p.deleted, 0.34)), Some(("−", p.deleted)))
+                }
+                _ => (None, gutter_bg, None, None),
+            };
+            let number = |n: Option<usize>| {
+                div()
+                    .w(px(number_w))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .pr(px(ds::NUMBER_PADDING))
+                    .text_size(px(ds::GUTTER_FONT))
+                    .text_color(p.tertiary)
+                    .children(n.map(|n| n.to_string()))
+            };
+            let mut styled = StyledText::new(SharedString::from(line.text.clone()));
+            if let (Some(hl), Some(r)) = (hl, line.change.clone()) {
+                if r.end > r.start {
+                    styled = styled.with_highlights(vec![(r, HighlightStyle { background_color: Some(hl.into()), ..Default::default() })]);
+                }
+            }
+            div()
+                .flex()
+                .w_full()
+                .h(px(ds::LINE))
+                .items_center()
+                .when_some(bg, |d, c| d.bg(c))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h_full()
+                        .w(px(gutter_w))
+                        .bg(if bg.is_some() { blend(p.content, gutter, 1.0) } else { gutter })
+                        .border_r_1()
+                        .border_color(p.separator)
+                        .child(number(line.old))
+                        .child(number(line.new)),
+                )
+                .child(
+                    div()
+                        .w(px(ds::SIGN))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .text_size(px(ds::FONT))
+                        .children(sign.map(|(s, c)| text(s, ds::FONT, c))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pl(px(ds::TEXT_INSET))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(ds::FONT))
+                        .text_color(p.text)
+                        .child(styled),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+// ---------------------------------------------------------------- small views
+
+/// ActionButtonStyle.secondary(tint): tinted text on a soft tinted fill.
+pub(super) fn action_button(id: &'static str, title: &'static str, ic: Option<&'static str>, tint: Rgba, p: &Palette) -> Stateful<Div> {
+    let fg = p.readable_tint(tint);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(BUTTON_HEIGHT))
+        .px(px(10.))
+        .rounded(px(6.))
+        .bg(alpha(tint, 0.15))
+        .cursor_pointer()
+        .hover(|s| s.bg(alpha(tint, 0.22)))
+        .when_some(ic, |d, ic| d.child(icon(ic, 11., fg)))
+        .child(text(title, 11., fg).font_weight(FontWeight::MEDIUM).whitespace_nowrap())
+}
+
+/// Flat icon button of headers (HoverFillStyle.chrome).
+fn chrome_button(id: &'static str, ic: &'static str, enabled: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(22.))
+        .rounded(px(6.))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(alpha(p.text, 0.08))))
+        .child(icon(ic, 13., if enabled { p.secondary } else { p.tertiary }))
+}
+
+pub(super) fn segmented(items: &[(&'static str, bool)], p: &Palette) -> Div {
+    let mut d = div().flex().flex_none().p(px(2.)).rounded(px(7.)).bg(p.control);
+    for &(s, on) in items {
+        d = d.child(
+            div()
+                .px(px(8.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
+                .child(text(s, 12., if on { p.text } else { p.secondary })),
+        );
+    }
+    d
+}
+
+pub(super) fn empty_state(ic: &'static str, title: &'static str, message: Option<&'static str>, p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .p(px(24.))
+        .child(icon(ic, 28., p.tertiary))
+        .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM))
+        .when_some(message, |d, msg| d.child(text(msg, 11., p.secondary).text_center()))
+}
