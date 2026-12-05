@@ -1,0 +1,19 @@
+[package]
+name = "git-cowork-cli"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "`git cowork`: the team's shared tasks and review requests from the terminal"
+
+[lib]
+name = "git_cowork_cli"
+path = "src/lib.rs"
+
+# Named `git-cowork-cli` for now: `git-cowork` is the app's binary. Packaging
+# will install it as `git-cowork-cli` and/or as the `git cowork` subcommand.
+[[bin]]
+name = "git-cowork-cli"
+path = "src/main.rs"
+
+[dependencies]
+git-cowork-core = { path = "../core" }
