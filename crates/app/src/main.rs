@@ -42,6 +42,7 @@ fn main() {
         select_stash: select.as_deref() == Some("stash"),
         ask_discard: args.iter().any(|a| a == "--ask-discard"),
         demo: arg("--demo"),
+        split: args.iter().any(|a| a == "--split"),
         diff: arg("--diff").map(|d| match d.strip_suffix(":staged") {
             Some(p) => (p.to_string(), true),
             None => (d, false),

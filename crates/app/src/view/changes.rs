@@ -11,7 +11,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::diff::{DiffDocument, Kind};
+use git_cowork_core::diff::{DiffDocument, Kind, SplitKind};
 use git_cowork_core::run::GitError;
 use git_cowork_core::status::{self, Area, FileChange, HunkAction, WorkingStatus};
 use git_cowork_core::undo;
@@ -308,8 +308,9 @@ impl HistoryView {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                let split = this.diff_split;
                 if let Some(d) = this.open_diff.as_mut().filter(|d| d.target == target) {
-                    let n = doc.lines.len();
+                    let n = if split { doc.split_rows.len() } else { doc.lines.len() };
                     if d.list.item_count() != n || d.doc.is_none() {
                         d.list.reset(n);
                     } else {
@@ -321,6 +322,20 @@ impl HistoryView {
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    /// DiffMode: Hunk (unified) or Split. Kept for the next file, like the Mac's.
+    fn set_diff_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        if self.diff_split == split {
+            return;
+        }
+        self.diff_split = split;
+        if let Some(d) = self.open_diff.as_mut()
+            && let Some(doc) = d.doc.clone()
+        {
+            d.list.reset(if split { doc.split_rows.len() } else { doc.lines.len() });
+        }
         cx.notify();
     }
 
@@ -461,8 +476,18 @@ impl HistoryView {
                     .child(text(format!("{} of {n}", i + 1), 11., p.secondary)),
             );
         }
-        // Hunk | Split. Only the unified view is ported so far.
-        header = header.child(segmented(&[("Hunk", true), ("Split", false)], p));
+        // Hunk | Split (DiffMode).
+        let split = self.diff_split;
+        header = header.child(
+            div()
+                .flex()
+                .flex_none()
+                .p(px(2.))
+                .rounded(px(7.))
+                .bg(p.control)
+                .child(segment_button("diff-hunk", "Hunk", !split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(false, cx))))
+                .child(segment_button("diff-split", "Split", split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(true, cx)))),
+        );
         if working {
             let f = file.clone();
             header = header.child(match file.area {
@@ -499,7 +524,9 @@ impl HistoryView {
                 let doc = d.clone();
                 list(
                     open.list.clone(),
-                    cx.processor(move |_, ix: usize, _, cx| diff_row(&doc, ix, &actions, busy, &pal, cx)),
+                    cx.processor(move |this, ix: usize, _, cx| {
+                        if this.diff_split { split_row(&doc, ix, &actions, busy, &pal, cx) } else { diff_row(&doc, ix, &actions, busy, &pal, cx) }
+                    }),
                 )
                 .flex_1()
                 .font_family(theme::MONO)
@@ -1197,6 +1224,101 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
     }
 }
 
+/// DiffCanvas.drawSplitRow: removed lines on the left beside the added
+/// ones they pair with; one number column per side, a hairline between
+/// the halves. Hunk bars and file-level meta rows span both sides.
+fn split_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p: &Palette, cx: &mut Context<HistoryView>) -> AnyElement {
+    use diff_style as ds;
+    let row = &doc.split_rows[ix];
+    match row.kind {
+        SplitKind::Hunk | SplitKind::Meta => return row.left.map(|l| diff_row(doc, l, actions, busy, p, cx)).unwrap_or_else(|| div().into_any_element()),
+        SplitKind::Code | SplitKind::Note => {}
+    }
+    let digits = doc.max_line_number.to_string().len().max(3) as f32;
+    let number_w = digits * ds::DIGIT + ds::NUMBER_PADDING * 2.;
+    let gutter_bg = alpha(p.text, 0.035);
+    let note = row.kind == SplitKind::Note;
+    let side = |index: Option<usize>, left: bool| -> Div {
+        let half = div().flex().flex_1().min_w_0().h_full().overflow_hidden();
+        let Some(i) = index else {
+            // DiffStyle.emptySide: nothing on this side.
+            return half.bg(alpha(p.text, 0.06)).child(div().w(px(number_w)).h_full().flex_none().border_r_1().border_color(p.separator));
+        };
+        let line = &doc.lines[i];
+        if note {
+            return half
+                .child(div().w(px(number_w)).h_full().flex_none().bg(gutter_bg).border_r_1().border_color(p.separator))
+                .child(
+                    div()
+                        .pl(px(ds::SIGN + ds::TEXT_INSET))
+                        .font_family(theme::FONT)
+                        .text_size(px(11.))
+                        .text_color(p.secondary)
+                        .whitespace_nowrap()
+                        .child(line.text.clone()),
+                );
+        }
+        let (bg, gutter, hl, sign) = match line.kind {
+            Kind::Added => (Some(alpha(p.added, 0.14)), alpha(p.added, 0.22), Some(alpha(p.added, 0.34)), Some(("+", p.added))),
+            Kind::Removed => (Some(alpha(p.deleted, 0.14)), alpha(p.deleted, 0.22), Some(alpha(p.deleted, 0.34)), Some(("−", p.deleted))),
+            _ => (None, gutter_bg, None, None),
+        };
+        let number = if left { line.old } else { line.new };
+        let mut styled = StyledText::new(SharedString::from(line.text.clone()));
+        if let (Some(hl), Some(r)) = (hl, line.change.clone())
+            && r.end > r.start
+        {
+            styled = styled.with_highlights(vec![(r, HighlightStyle { background_color: Some(hl.into()), ..Default::default() })]);
+        }
+        half.items_center()
+            .when_some(bg, |d, c| d.bg(c))
+            .child(
+                div()
+                    .w(px(number_w))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(px(ds::NUMBER_PADDING))
+                    .bg(if bg.is_some() { blend(p.content, gutter, 1.0) } else { gutter })
+                    .border_r_1()
+                    .border_color(p.separator)
+                    .text_size(px(ds::GUTTER_FONT))
+                    .text_color(p.tertiary)
+                    .children(number.map(|n| n.to_string())),
+            )
+            .child(
+                div()
+                    .w(px(ds::SIGN))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .children(sign.map(|(s, c)| text(s, ds::FONT, c))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(ds::TEXT_INSET))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(ds::FONT))
+                    .text_color(p.text)
+                    .child(styled),
+            )
+    };
+    div()
+        .flex()
+        .w_full()
+        .font_family(theme::MONO)
+        .h(px(ds::LINE))
+        .child(side(row.left, true))
+        .child(div().w(px(1.)).h_full().flex_none().bg(p.separator))
+        .child(side(row.right, false))
+        .into_any_element()
+}
+
 // ---------------------------------------------------------------- small views
 
 /// ActionButtonStyle.secondary(tint): tinted text on a soft tinted fill.
@@ -1266,6 +1388,20 @@ fn chrome_button(id: &'static str, ic: &'static str, enabled: bool, p: &Palette)
         .rounded(px(6.))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(alpha(p.text, 0.08))))
         .child(icon(ic, 13., if enabled { p.secondary } else { p.tertiary }))
+}
+
+/// One segment of a clickable segmented control.
+fn segment_button(id: &'static str, title: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(8.))
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
+        .child(text(title, 12., if on { p.text } else { p.secondary }))
 }
 
 pub(super) fn segmented(items: &[(&'static str, bool)], p: &Palette) -> Div {

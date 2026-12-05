@@ -79,6 +79,8 @@ pub struct HistoryView {
     sheet: Option<sheets::Sheet>,
     /// The "Filter commits" field.
     search: search::Search,
+    /// Diff shown side by side (DiffMode.split).
+    diff_split: bool,
 }
 
 /// RepoView.Layout: column widths, close to GitKraken's defaults.
@@ -126,6 +128,8 @@ pub struct Start {
     /// For snapshots: pull-menu, push-menu, problem-push, fetch-log.
     pub demo: Option<String>,
     pub diff: Option<(String, bool)>,
+    /// Show diffs side by side.
+    pub split: bool,
 }
 
 actions!(
@@ -273,6 +277,7 @@ impl HistoryView {
             log_this_worktree_only: true,
             sheet: None,
             search,
+            diff_split: start.split,
         };
         if let Some(h) = first {
             view.select(h, cx);
