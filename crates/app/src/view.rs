@@ -7,6 +7,7 @@ use std::ops::Range;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use git_cowork_core::status::{ChangeCounts, FileStatus};
 use git_cowork_core::git::{self, Badge, Details, Repo, SidebarRow};
 use git_cowork_core::graph::{Anchor, GraphLine, Span};
 use crate::theme::{self, Palette, alpha, blend, graph as g, metrics as m};
@@ -74,8 +75,9 @@ impl HistoryView {
         // git show runs in the background; arrow keys never wait for it.
         let path = self.repo.path.clone();
         let id = self.repo.commits[ix].id.clone();
+        let parent = self.repo.commits[ix].parents.first().cloned();
         self.details_task = Some(cx.spawn(async move |this, cx| {
-            let d = cx.background_executor().spawn(async move { git::details(&path, &id) }).await;
+            let d = cx.background_executor().spawn(async move { git::details(&path, &id, parent.as_deref()) }).await;
             this.update(cx, |this, cx| {
                 if this.selected == Some(ix) {
                     this.details = Some(d);
@@ -850,22 +852,19 @@ impl HistoryView {
         }));
 
         let files = details.map(|d| d.files.clone()).unwrap_or_default();
-        let modified = files.iter().filter(|f| f.status == 'M').count();
-        let added = files.iter().filter(|f| f.status == 'A').count();
-        let deleted = files.iter().filter(|f| f.status == 'D').count();
-        let renamed = files.iter().filter(|f| f.status == 'R').count();
         let mut summary = div().flex().items_center().gap(px(10.)).flex_1();
-        for (n, label, ic, col) in [
-            (modified, "modified", "pencil", p.modified),
-            (added, "added", "plus", p.added),
-            (deleted, "deleted", "minus", p.deleted),
-            (renamed, "renamed", "arrow-right", p.renamed),
-        ] {
-            if n > 0 {
-                summary = summary.child(
-                    div().flex().items_center().gap(px(4.)).child(icon(ic, 11., col)).child(text(format!("{n} {label}"), 12., p.secondary)),
-                );
-            }
+        for (st, n) in ChangeCounts::new(&files).groups() {
+            let (ic, col) = p.status(st);
+            let label = match st {
+                FileStatus::Conflicted => "conflicted",
+                FileStatus::Added => "added",
+                FileStatus::Deleted => "deleted",
+                FileStatus::Renamed => "renamed",
+                _ => "modified",
+            };
+            summary = summary.child(
+                div().flex().items_center().gap(px(4.)).child(icon(ic, 11., col)).child(text(format!("{n} {label}"), 12., p.secondary)),
+            );
         }
         let seg = |s: &'static str, on: bool| {
             div()
@@ -892,12 +891,7 @@ impl HistoryView {
 
         let file_list = div().id("files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().py(px(4.)).children(
             files.into_iter().map(|f| {
-                let (ic, col) = match f.status {
-                    'A' => ("plus", p.added),
-                    'D' => ("minus", p.deleted),
-                    'R' => ("arrow-right", p.renamed),
-                    _ => ("pencil", p.modified),
-                };
+                let (ic, col) = p.status(f.status);
                 div()
                     .flex()
                     .items_center()
@@ -942,8 +936,28 @@ impl HistoryView {
             .border_t_1()
             .border_color(p.separator)
             .child(item("refresh-cw", "Tasks synced now".into()))
-            .when_some(self.repo.upstream.clone(), |d, up| {
-                d.child(item("arrow-up", format!("{} {up}", self.repo.ahead)))
+            .child({
+                // StatusBar.upstream: "↑2 ↓1 origin/main", a check when in
+                // sync, "No upstream" on a branch without one.
+                let st = &self.repo.status;
+                match &st.upstream {
+                    Some(up) => {
+                        let mut d = div().flex().items_center().gap(px(6.));
+                        if st.ahead == 0 && st.behind == 0 {
+                            d = d.child(icon("check", 11., p.tertiary));
+                        } else {
+                            if st.ahead > 0 {
+                                d = d.child(text(format!("↑{}", st.ahead), 11., p.secondary));
+                            }
+                            if st.behind > 0 {
+                                d = d.child(text(format!("↓{}", st.behind), 11., p.secondary));
+                            }
+                        }
+                        d.child(text(up.clone(), 11., p.secondary)).into_any_element()
+                    }
+                    None if st.branch.is_some() => text("No upstream", 11., p.tertiary).into_any_element(),
+                    None => div().into_any_element(),
+                }
             })
             .child(text(format!("{} commits", self.repo.commits.len()), 11., p.tertiary))
             .child(text(self.repo.path.display().to_string(), 11., p.secondary).max_w(px(420.)).text_ellipsis_start().whitespace_nowrap().overflow_hidden())

@@ -54,7 +54,7 @@ commit anna 170 "chore: bump deps" deps.txt "lib 2.0"
 
 git init -q --bare -b main "$dir/origin.git"
 git -C "$repo" remote add origin "$dir/origin.git"
-git -C "$repo" push -q origin main feature/session-cache
+git -C "$repo" push -q -u origin main feature/session-cache
 
 git -C "$repo" branch codex/rate-limit
 git -C "$repo" switch -q -c claude/fix-login

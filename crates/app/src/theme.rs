@@ -131,6 +131,8 @@ pub struct Palette {
     pub added: Rgba,
     pub deleted: Rgba,
     pub renamed: Rgba,
+    pub conflicted: Rgba,
+    pub untracked: Rgba,
 }
 
 impl Palette {
@@ -158,6 +160,8 @@ impl Palette {
             added: rgb(0.204, 0.78, 0.349),
             deleted: rgb(1.0, 0.231, 0.188),
             renamed: accent,
+            conflicted: rgb(1.0, 0.176, 0.333),
+            untracked: rgb(0.188, 0.69, 0.78),
         }
     }
 
@@ -184,6 +188,22 @@ impl Palette {
             added: rgb(0.188, 0.82, 0.345),
             deleted: rgb(1.0, 0.271, 0.227),
             renamed: accent,
+            conflicted: rgb(1.0, 0.216, 0.373),
+            untracked: rgb(0.251, 0.784, 0.878),
+        }
+    }
+
+    /// Icon and color of a file status (FileStatus.symbol / .color in Theme.swift).
+    pub fn status(&self, s: git_cowork_core::status::FileStatus) -> (&'static str, Rgba) {
+        use git_cowork_core::status::FileStatus as F;
+        match s {
+            F::Modified | F::TypeChanged => ("pencil", self.modified),
+            F::Unknown => ("pencil", self.secondary),
+            F::Added | F::Copied => ("plus", self.added),
+            F::Untracked => ("plus", self.untracked),
+            F::Deleted => ("minus", self.deleted),
+            F::Renamed => ("arrow-right", self.renamed),
+            F::Conflicted => ("triangle-alert", self.conflicted),
         }
     }
 

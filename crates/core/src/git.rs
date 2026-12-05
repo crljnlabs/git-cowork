@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::status::{Area, FileChange, FileStatus, WorkingStatus};
 use crate::graph::{self, Graph};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,9 +66,8 @@ pub struct Repo {
     pub path: PathBuf,
     pub head_branch: String,
     pub head_id: String,
-    pub upstream: Option<String>,
-    pub ahead: usize,
-    pub behind: usize,
+    /// Working copy of this worktree: files, upstream, ahead/behind.
+    pub status: WorkingStatus,
     pub commits: Vec<Commit>,
     pub graph: Graph,
     pub on_head: HashSet<String>,
@@ -78,12 +78,6 @@ pub struct Repo {
     pub stashes: usize,
     /// Path, branch and number of uncommitted files.
     pub worktrees: Vec<(PathBuf, String, usize)>,
-}
-
-#[derive(Clone, Debug)]
-pub struct FileChange {
-    pub status: char,
-    pub path: String,
 }
 
 #[derive(Clone, Debug)]
@@ -106,27 +100,9 @@ impl Repo {
         let head_id = git(&path, &["rev-parse", "HEAD"]).trim().to_string();
         let remote_names: Vec<String> = git(&path, &["remote"]).lines().map(str::to_string).collect();
 
-        // The upstream, or else the same branch on the first remote (like
-        // the Mac's push target).
-        let upstream = {
-            let u = git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
-            let u = u.trim().to_string();
-            if !u.is_empty() {
-                Some(u)
-            } else {
-                remote_names.first().map(|r| format!("{r}/{head_branch}")).filter(|cand| {
-                    !git(&path, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{cand}")]).trim().is_empty()
-                })
-            }
-        };
-        let (ahead, behind) = if let Some(up) = &upstream {
-            let range = format!("HEAD...{up}");
-            let c = git(&path, &["rev-list", "--left-right", "--count", &range]);
-            let mut it = c.split_whitespace().map(|n| n.parse().unwrap_or(0));
-            (it.next().unwrap_or(0), it.next().unwrap_or(0))
-        } else {
-            (0, 0)
-        };
+        // Upstream and ahead/behind come from git status, like the Mac's
+        // status bar ("No upstream" when there is none).
+        let status = WorkingStatus::load(&path);
 
         let limit_arg = format!("--max-count={limit}");
         let log = git(
@@ -209,9 +185,7 @@ impl Repo {
             path,
             head_branch,
             head_id,
-            upstream,
-            ahead,
-            behind,
+            status,
             commits,
             graph,
             on_head,
@@ -224,8 +198,8 @@ impl Repo {
         }
     }
 
-    pub fn details(&self, id: &str) -> Details {
-        details(&self.path, id)
+    pub fn details(&self, id: &str, parent: Option<&str>) -> Details {
+        details(&self.path, id, parent)
     }
 
     /// The sidebar as flat rows. `collapsed` holds section keys.
@@ -244,7 +218,7 @@ impl Repo {
                 depth: name.depth,
                 current: name.full == self.head_branch,
                 remote: false,
-                ahead: if name.full == self.head_branch { self.ahead } else { 0 },
+                ahead: if name.full == self.head_branch { self.status.ahead } else { 0 },
             });
         }
         if section(&mut out, "remote", "Remote", "cloud", self.remotes.len()) {
@@ -272,7 +246,7 @@ impl Repo {
                     folder,
                     current,
                     dirty: *dirty,
-                    ahead: if current { self.ahead } else { 0 },
+                    ahead: if current { self.status.ahead } else { 0 },
                 });
             }
         }
@@ -380,20 +354,46 @@ fn badges(refs: &[RefLabel], head: &str, remotes: &[String]) -> Vec<Badge> {
     out
 }
 
-/// Message body and changed files of one commit. Runs git; call it off the
-/// UI thread.
-pub fn details(path: &Path, id: &str) -> Details {
+/// Message body and changed files of one commit (against its first
+/// parent, like RepoModel.changedFiles). Runs git; call it off the UI thread.
+pub fn details(path: &Path, id: &str, parent: Option<&str>) -> Details {
     let body = git(path, &["show", "-s", "--format=%b", id]).trim().to_string();
-    let files = git(path, &["show", "--format=", "--name-status", "--first-parent", "-M", id])
-        .lines()
-        .filter_map(|l| {
-            let mut parts = l.split('\t');
-            let st = parts.next()?.chars().next()?;
-            let path = parts.last()?.to_string();
-            Some(FileChange { status: st, path })
-        })
-        .collect();
-    Details { body, files }
+    let mut args = vec!["diff-tree", "-r", "-z", "-M", "--name-status", "--no-commit-id"];
+    match parent {
+        Some(p) => args.extend([p, id]),
+        None => args.extend(["--root", id]),
+    }
+    Details { body, files: parse_name_status(&git(path, &args)) }
+}
+
+/// `--name-status -z` output (Parsers.parseNameStatus).
+pub fn parse_name_status(output: &str) -> Vec<FileChange> {
+    let tokens: Vec<&str> = output.split('\0').filter(|t| !t.is_empty()).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some(c) = tokens[i].bytes().next() else { break };
+        i += 1;
+        if c == b'R' || c == b'C' {
+            if i + 1 >= tokens.len() {
+                break;
+            }
+            out.push(FileChange {
+                path: tokens[i + 1].to_string(),
+                old_path: Some(tokens[i].to_string()),
+                status: FileStatus::from_code(c),
+                area: Area::Staged,
+            });
+            i += 2;
+        } else {
+            if i >= tokens.len() {
+                break;
+            }
+            out.push(FileChange { path: tokens[i].to_string(), old_path: None, status: FileStatus::from_code(c), area: Area::Staged });
+            i += 1;
+        }
+    }
+    out
 }
 
 /// "now", "5m ago", "3h ago", "2d ago", then a short date.

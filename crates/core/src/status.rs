@@ -190,6 +190,62 @@ impl WorkingStatus {
     }
 }
 
+/// Files per kind, each path counted once (ChangeCounts in Names.swift).
+/// Working copy: untracked files count as added.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChangeCounts {
+    pub modified: usize,
+    pub added: usize,
+    pub deleted: usize,
+    pub renamed: usize,
+    pub conflicted: usize,
+}
+
+impl ChangeCounts {
+    pub fn new(changes: &[FileChange]) -> Self {
+        let mut seen = HashSet::new();
+        let mut c = ChangeCounts::default();
+        for f in changes {
+            if !seen.insert(f.path.as_str()) {
+                continue;
+            }
+            match f.status {
+                FileStatus::Added | FileStatus::Copied | FileStatus::Untracked => c.added += 1,
+                FileStatus::Deleted => c.deleted += 1,
+                FileStatus::Renamed => c.renamed += 1,
+                FileStatus::Conflicted => c.conflicted += 1,
+                FileStatus::Modified | FileStatus::TypeChanged | FileStatus::Unknown => c.modified += 1,
+            }
+        }
+        c
+    }
+
+    pub fn total(&self) -> usize {
+        self.modified + self.added + self.deleted + self.renamed + self.conflicted
+    }
+
+    /// Non-zero groups in the Mac's order (WIPCount.make).
+    pub fn groups(&self) -> Vec<(FileStatus, usize)> {
+        [
+            (FileStatus::Conflicted, self.conflicted),
+            (FileStatus::Modified, self.modified),
+            (FileStatus::Added, self.added),
+            (FileStatus::Deleted, self.deleted),
+            (FileStatus::Renamed, self.renamed),
+        ]
+        .into_iter()
+        .filter(|g| g.1 > 0)
+        .collect()
+    }
+}
+
+impl WorkingStatus {
+    /// Everything, in the Changes panel's order.
+    pub fn all(&self) -> Vec<FileChange> {
+        self.conflicted.iter().chain(&self.staged).chain(&self.unstaged).chain(&self.untracked).cloned().collect()
+    }
+}
+
 // MARK: diffs (DiffLoader.swift)
 
 /// Flags for every diff: no external diff tool, no colors, fixed prefixes
