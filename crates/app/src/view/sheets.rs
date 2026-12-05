@@ -8,7 +8,8 @@ use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::cowork::edit::TaskDraft;
+use git_cowork_core::branch;
+use git_cowork_core::cowork::edit::{ReviewDraft, TaskDraft};
 use git_cowork_core::cowork::models::TaskStatus;
 use git_cowork_core::names;
 use git_cowork_core::refs;
@@ -32,6 +33,8 @@ pub enum SheetKind {
     AddRemote { then_push: Option<String> },
     /// NewTaskSheet: title, description, status, assignee, labels.
     NewTask { status: TaskStatus },
+    /// RequestReviewSheet: base, title, reviewers, note, task.
+    RequestReview { branch: String },
 }
 
 pub struct Sheet {
@@ -52,6 +55,9 @@ pub struct Sheet {
     area: Option<Entity<TextareaState>>,
     status: TaskStatus,
     assignee: String,
+    /// Request Review: the reviewers ticked and the linked task ("" = none).
+    reviewers: Vec<String>,
+    task: String,
     _subs: Vec<Subscription>,
 }
 
@@ -100,6 +106,13 @@ impl HistoryView {
                 vec![field("Name", free, window, cx), field("git@github.com:org/repo.git or https://…", "", window, cx)]
             }
             SheetKind::NewTask { .. } => vec![field("What needs doing?", "", window, cx), field("Labels, separated by commas", "", window, cx)],
+            SheetKind::RequestReview { branch } => {
+                let base = self.base_branch_name();
+                pick = if base == *branch { String::new() } else { base };
+                let tip = self.repo.branches.get(branch).map(|b| b.target.clone());
+                let subject = tip.and_then(|t| self.repo.commits.iter().find(|c| c.id == t).map(|c| c.subject.clone())).unwrap_or_else(|| branch.clone());
+                vec![field("Title", &subject, window, cx)]
+            }
             SheetKind::AddWorktree { base } => {
                 let free = self.free_branches();
                 let is_remote = base.as_ref().is_some_and(|b| self.repo.remotes.contains(b));
@@ -136,8 +149,15 @@ impl HistoryView {
             SheetKind::NewTask { status } => *status,
             _ => TaskStatus::Todo,
         };
-        let area = matches!(kind, SheetKind::NewTask { .. })
-            .then(|| cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(4)));
+        let area = match &kind {
+            SheetKind::NewTask { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(4))),
+            SheetKind::RequestReview { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("What should reviewers look at? (optional)").rows(3))),
+            _ => None,
+        };
+        let task = match &kind {
+            SheetKind::RequestReview { branch } => self.cowork.snapshot.tasks.iter().find(|t| t.branch.as_deref() == Some(branch.as_str())).map(|t| t.id.clone()).unwrap_or_default(),
+            _ => String::new(),
+        };
         self.sheet = Some(Sheet {
             kind,
             inputs,
@@ -150,6 +170,8 @@ impl HistoryView {
             area,
             status,
             assignee: String::new(),
+            reviewers: Vec::new(),
+            task,
             _subs: subs,
         });
         self.update_worktree_path(window, cx);
@@ -230,6 +252,7 @@ impl HistoryView {
             }
             SheetKind::Stash => (true, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
+            SheetKind::RequestReview { .. } => (!v0.trim().is_empty() && !s.pick.is_empty() && !s.reviewers.is_empty(), None),
             SheetKind::PushTarget { .. } => (names::is_valid(&v0), None),
             SheetKind::AddRemote { .. } => {
                 let taken = self.repo.remote_names.contains(&v0);
@@ -257,6 +280,47 @@ impl HistoryView {
         let v1 = s.value(1, cx);
         let check = s.check;
         match s.kind.clone() {
+            SheetKind::RequestReview { branch } => {
+                // In the order the sheet lists them (RequestReviewSheet.request).
+                let picked = s.reviewers.clone();
+                let reviewers: Vec<String> = self.cowork.others().into_iter().map(|m| m.email).filter(|e| picked.contains(e)).collect();
+                let draft = ReviewDraft {
+                    branch,
+                    base: s.pick.clone(),
+                    title: v0.trim().to_string(),
+                    reviewers,
+                    body: s.area.as_ref().map(|a| a.read(cx).value().trim().to_string()).unwrap_or_default(),
+                    task_id: (!s.task.is_empty()).then(|| s.task.clone()),
+                };
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = true;
+                    s.error = None;
+                }
+                self.request_review(
+                    draft,
+                    |id| -> super::cowork::WriteDone {
+                        Box::new(move |this, r, window, cx| {
+                            if let Some(s) = this.sheet.as_mut() {
+                                s.running = false;
+                            }
+                            match r {
+                                Err(e) => {
+                                    if let Some(s) = this.sheet.as_mut() {
+                                        s.error = Some(format!("Couldn't save the review request. {e}"));
+                                    }
+                                }
+                                Ok(()) => {
+                                    this.close_sheet(window, cx);
+                                    this.show_review(&id, cx);
+                                }
+                            }
+                            cx.notify();
+                        })
+                    },
+                    cx,
+                );
+                cx.notify();
+            }
             SheetKind::NewTask { .. } => {
                 let known = self.cowork.all_labels();
                 let mut labels: Vec<String> = Vec::new();
@@ -424,6 +488,48 @@ impl HistoryView {
         .detach();
     }
 
+    /// Request Review for `branch` (Reviews header, branch menus).
+    pub(super) fn request_review_sheet(&mut self, branch: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sheet(SheetKind::RequestReview { branch }, window, cx);
+    }
+
+    /// RepoModel.baseBranchName (BaseBranch.resolve): the default remote's
+    /// HEAD branch, else main/master, else "main".
+    fn base_branch_name(&self) -> String {
+        let remote = self.default_remote();
+        let head = remote.as_ref().and_then(|r| {
+            let out = git_cowork_core::run::text(&self.repo.path, &["symbolic-ref", "--quiet", &format!("refs/remotes/{r}/HEAD")]);
+            out.trim().strip_prefix(&format!("refs/remotes/{r}/")).map(str::to_string)
+        });
+        if let (Some(r), Some(d)) = (&remote, &head)
+            && self.repo.remotes.contains(&format!("{r}/{d}"))
+        {
+            return d.clone();
+        }
+        let name = head.or_else(|| ["main", "master"].into_iter().find(|n| self.repo.locals.iter().any(|l| l == n)).map(str::to_string));
+        name.filter(|n| self.repo.locals.contains(n)).unwrap_or_else(|| "main".into())
+    }
+
+    /// RepoHosting.baseOptions: local branches plus the base, without `branch`.
+    fn base_options(&self, branch: &str, keeping: &str) -> Vec<String> {
+        let mut names = self.repo.locals.clone();
+        for extra in [self.base_branch_name(), keeping.to_string()] {
+            if !extra.is_empty() && !names.contains(&extra) {
+                names.push(extra);
+            }
+        }
+        names.retain(|n| n != branch);
+        names.sort_by(|a, b| git_cowork_core::git::natural_cmp(a, b));
+        names
+    }
+
+    /// RepoHosting.pushProblem: why others can't fetch the branch yet.
+    fn push_problem(&self, branch: &str) -> Option<String> {
+        let local = self.repo.branches.get(branch);
+        let on_remote = local.is_some_and(|b| b.upstream.is_some()) || self.repo.remote_names.iter().any(|r| self.repo.remotes.contains(&format!("{r}/{branch}")));
+        (!on_remote).then(|| format!("{branch} isn't on the remote yet. Push it so others can fetch it."))
+    }
+
     /// New Task (N on the board, + of a column, Ctrl+Shift+T).
     pub(super) fn new_task_sheet(&mut self, status: TaskStatus, window: &mut Window, cx: &mut Context<Self>) {
         self.open_sheet(SheetKind::NewTask { status }, window, cx);
@@ -580,6 +686,171 @@ impl HistoryView {
                             .child(row("Labels", field(&s.inputs[1], p).into_any_element())),
                     );
                 ("New Task".into(), "Create Task")
+            }
+            SheetKind::RequestReview { branch } => {
+                let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
+                let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
+                let top_row = |l: &'static str, el: AnyElement| {
+                    div().flex().items_start().gap(px(8.)).child(label(l).pt(px(4.))).child(div().flex_1().min_w_0().child(el))
+                };
+                let candidates = self.cowork.others();
+                let mut list = div().flex().flex_col();
+                if candidates.is_empty() {
+                    list = list.child(small("No teammates known yet. Add them under Team, or they appear once they commit.".into()));
+                } else {
+                    let mut rows = div().flex().flex_col().px(px(8.)).py(px(2.));
+                    for m in &candidates {
+                        let on = s.reviewers.contains(&m.email);
+                        let email = m.email.clone();
+                        rows = rows.child(
+                            div()
+                                .id(SharedString::from(format!("rr-{}", m.email)))
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .h(px(26.))
+                                .cursor_pointer()
+                                .child(check_box(on, p))
+                                .child(super::cowork_parts::avatar(Some(m), 16., p))
+                                .child(text(super::cowork::display_name(m), 13., p.text).whitespace_nowrap())
+                                .child(div().min_w_0().overflow_hidden().child(text(m.email.clone(), 13., p.secondary).whitespace_nowrap().text_ellipsis()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = this.sheet.as_mut() {
+                                        if let Some(i) = s.reviewers.iter().position(|e| *e == email) {
+                                            s.reviewers.remove(i);
+                                        } else {
+                                            s.reviewers.push(email.clone());
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    let h = candidates.len().min(5) as f32 * 26. + 6.;
+                    list = list.child(super::task_panel::editor_box(false, p).h(px(h)).child(div().id("rr-scroll").size_full().overflow_y_scroll().child(rows)));
+                }
+                let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
+                let base = if s.pick.is_empty() { "Choose…".to_string() } else { s.pick.clone() };
+                let task_title = if s.task.is_empty() {
+                    "None".to_string()
+                } else {
+                    self.cowork.task(&s.task).map(|t| format!("{}  {}", t.id, t.title)).unwrap_or_else(|| s.task.clone())
+                };
+                let b1 = branch.clone();
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(row(
+                            "Branch",
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(icon("git-branch", 11., p.secondary))
+                                .child(text(branch.clone(), 13., p.text).font_family(theme::MONO).whitespace_nowrap())
+                                .into_any_element(),
+                        ))
+                        .child(row(
+                            "Into",
+                            div()
+                                .flex()
+                                .child(popup("sheet-base", base, p).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                    let cur = this.sheet.as_ref().map(|s| s.pick.clone()).unwrap_or_default();
+                                    let items = this
+                                        .base_options(&b1, &cur)
+                                        .into_iter()
+                                        .map(|b| {
+                                            let on = b == cur;
+                                            MenuItem::new(b.clone(), move |this, _, cx| {
+                                                if let Some(s) = this.sheet.as_mut() {
+                                                    s.pick = b;
+                                                }
+                                                cx.notify();
+                                            })
+                                            .checked(on)
+                                        })
+                                        .collect();
+                                    this.open_menu(ev.position(), items, cx);
+                                })))
+                                .into_any_element(),
+                        ))
+                        .child(row("Title", field(&s.inputs[0], p).into_any_element()))
+                        .child(top_row("Reviewers", list.into_any_element()))
+                        .child(top_row(
+                            "Note",
+                            s.area
+                                .as_ref()
+                                .map(|a| super::task_panel::editor_box(area_focused, p).h(px(60.)).px(px(7.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(a)).into_any_element())
+                                .unwrap_or_else(|| div().into_any_element()),
+                        ))
+                        .child(row(
+                            "Task",
+                            popup("sheet-task", task_title, p)
+                                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                    let cur = this.sheet.as_ref().map(|s| s.task.clone()).unwrap_or_default();
+                                    let mut tasks: Vec<_> =
+                                        this.cowork.snapshot.tasks.iter().filter(|t| t.status != TaskStatus::Done || t.id == cur).cloned().collect();
+                                    tasks.sort_by(|a, b| b.updated.0.total_cmp(&a.updated.0));
+                                    let pick = |id: String, title: String| {
+                                        let on = id == cur;
+                                        MenuItem::new(title, move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                                            if let Some(s) = this.sheet.as_mut() {
+                                                s.task = id;
+                                            }
+                                            cx.notify();
+                                        })
+                                        .checked(on)
+                                    };
+                                    let mut items = vec![pick(String::new(), "None".into())];
+                                    items.extend(tasks.into_iter().map(|t| pick(t.id.clone(), format!("{}  {}", t.id, t.title))));
+                                    this.open_menu(ev.position(), items, cx);
+                                }))
+                                .into_any_element(),
+                        )),
+                );
+                if let Some(problem) = self.push_problem(&branch) {
+                    let orange = p.modified;
+                    let can_push = !self.repo.remote_names.is_empty() && !self.busy;
+                    let b2 = branch.clone();
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .p(px(10.))
+                            .rounded(px(8.))
+                            .bg(alpha(orange, 0.12))
+                            .child(icon("triangle-alert", 14., orange))
+                            .child(div().flex_1().min_w_0().child(text(problem, 11., p.text).line_height(px(14.))))
+                            .when(self.busy, |d| d.child(icon("loader-circle", 12., p.secondary)))
+                            .child(
+                                div()
+                                    .id("sheet-push-branch")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .h(px(22.))
+                                    .px(px(10.))
+                                    .rounded(px(6.))
+                                    .bg(alpha(orange, 0.18))
+                                    .when(!can_push, |d| d.opacity(0.5))
+                                    .when(can_push, |d| d.cursor_pointer())
+                                    .child(text("Push Branch", 11., p.readable_tint(orange)).font_weight(FontWeight::SEMIBOLD))
+                                    .when(can_push, |d| {
+                                        d.on_click(cx.listener(move |this, _, window, cx| {
+                                            let up = this.repo.branches.get(&b2).and_then(|b| b.upstream.clone());
+                                            let fallback = this.default_remote();
+                                            if let Some(args) = branch::push_arguments(&b2, up.as_deref(), &this.repo.remote_names, fallback.as_deref()) {
+                                                this.simple("Push", move |root| branch::push_args(root, &args), window, cx);
+                                            }
+                                        }))
+                                    }),
+                            ),
+                    );
+                }
+                ("Request Review".into(), "Request Review")
             }
             SheetKind::AddWorktree { .. } => {
                 let mode = s.mode;
@@ -738,6 +1009,20 @@ fn popup_with_icon(id: &'static str, value: String, ic: Option<(&'static str, Rg
         .when_some(ic, |d, (ic, c)| d.child(icon(ic, 12., c)))
         .child(text(value, 13., p.text).whitespace_nowrap())
         .child(icon("chevrons-up-down", 11., p.secondary))
+}
+
+/// NSButton checkbox square.
+fn check_box(on: bool, p: &Palette) -> Div {
+    div()
+        .flex_none()
+        .size(px(14.))
+        .rounded(px(3.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| d.bg(p.accent))
+        .when(!on, |d| d.border_1().border_color(p.tertiary))
+        .when(on, |d| d.child(icon("check", 11., theme::white(1., 1.))))
 }
 
 fn checkbox(id: &'static str, label: &'static str, on: bool, p: &Palette, cx: &mut Context<HistoryView>) -> Stateful<Div> {

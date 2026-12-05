@@ -14,7 +14,7 @@ use git_cowork_core::cowork::Date;
 use git_cowork_core::cowork::models::{CoworkComment, CoworkTask, TaskStatus, TeamMember};
 use git_cowork_core::names;
 
-use super::changes::{neutral_button, primary_button};
+use super::changes::{disabled_button, neutral_button, primary_button};
 use super::cowork::{CoworkSelection, display_name};
 use super::cowork_parts::{avatar, label_color, status_style};
 use super::menu::{MenuItem, sections};
@@ -270,7 +270,7 @@ impl HistoryView {
         );
     }
 
-    fn copy_text(&mut self, s: String, cx: &mut Context<Self>) {
+    pub(super) fn copy_text(&mut self, s: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(s));
         if let Some(e) = self.task_editor.as_mut() {
             e.copied = Some(cx.spawn(async move |this, cx| {
@@ -288,7 +288,7 @@ impl HistoryView {
     }
 
     /// Show in History: the branch's commit, selected in the graph.
-    fn show_in_history(&mut self, sha: String, cx: &mut Context<Self>) {
+    pub(super) fn show_in_history(&mut self, sha: String, cx: &mut Context<Self>) {
         self.center = super::CenterMode::History;
         self.open_diff = None;
         if let Some(i) = self.repo.commits.iter().position(|c| c.id == sha)
@@ -424,9 +424,25 @@ impl HistoryView {
                     .child(list),
             );
 
-        let comment_focused = e.comment.focus_handle(cx).is_focused(window);
-        let can_send = !e.comment.read(cx).value().trim().is_empty();
-        let composer = div()
+        let composer = self.comment_composer("comment-send", &e.comment, window, p, cx, |this, window, cx| this.send_comment(window, cx));
+
+        div().flex().flex_col().size_full().bg(p.content).child(header).child(scroll).child(composer).into_any_element()
+    }
+
+    /// CommentComposer: the box pinned under the thread, Ctrl+Enter or the button sends.
+    pub(super) fn comment_composer(
+        &self,
+        id: &'static str,
+        state: &Entity<TextareaState>,
+        window: &mut Window,
+        p: &Palette,
+        cx: &mut Context<Self>,
+        send: fn(&mut Self, &mut Window, &mut Context<Self>),
+    ) -> Div {
+        let pad = px(m::PANEL_PADDING);
+        let comment_focused = state.focus_handle(cx).is_focused(window);
+        let can_send = !state.read(cx).value().trim().is_empty();
+        div()
             .flex()
             .flex_col()
             .flex_none()
@@ -434,7 +450,7 @@ impl HistoryView {
             .p(pad)
             .border_t_1()
             .border_color(p.separator)
-            .child(editor_box(comment_focused, p).h(px(64.)).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(&e.comment)))
+            .child(editor_box(comment_focused, p).h(px(64.)).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(state)))
             .child(
                 div()
                     .flex()
@@ -442,15 +458,11 @@ impl HistoryView {
                     .child(text("Ctrl+Enter to send", 11., p.tertiary))
                     .child(div().flex_1())
                     .child(if can_send {
-                        primary_button("comment-send", "Comment", None, p.accent, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx)))
-                            .into_any_element()
+                        primary_button(id, "Comment", None, p.accent, p).on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))).into_any_element()
                     } else {
-                        primary_button("comment-send", "Comment", None, alpha(p.text, 0.12), p).cursor_default().into_any_element()
+                        disabled_button(id, "Comment", None, p).into_any_element()
                     }),
-            );
-
-        div().flex().flex_col().size_full().bg(p.content).child(header).child(scroll).child(composer).into_any_element()
+            )
     }
 
     fn task_more_menu(&self, id: &str) -> Vec<MenuItem> {
@@ -506,7 +518,7 @@ impl HistoryView {
     }
 
     /// displayName(_:in:): "Sam Rivera", "Me (me)", "Unassigned".
-    fn mention_name(&self, email: Option<&str>) -> String {
+    pub(super) fn mention_name(&self, email: Option<&str>) -> String {
         match email.filter(|e| !e.is_empty()) {
             None => "Unassigned".into(),
             Some(e) if e.to_lowercase() == self.cowork.me.id() => format!("{} (me)", display_name(&self.cowork.me)),
@@ -742,7 +754,7 @@ impl HistoryView {
     }
 
     /// Lowercased handles of people, for @mention highlighting.
-    fn mention_handles(&self) -> HashSet<String> {
+    pub(super) fn mention_handles(&self) -> HashSet<String> {
         self.cowork
             .people()
             .iter()
@@ -750,7 +762,7 @@ impl HistoryView {
             .collect()
     }
 
-    fn comment_row(&self, c: &CoworkComment, handles: &HashSet<String>, p: &Palette) -> AnyElement {
+    pub(super) fn comment_row(&self, c: &CoworkComment, handles: &HashSet<String>, p: &Palette) -> AnyElement {
         let person: Option<TeamMember> = self.cowork.person(Some(&c.author));
         let name = person.as_ref().map(display_name).unwrap_or_else(|| c.author_name.clone());
         div()
@@ -780,7 +792,7 @@ impl HistoryView {
 }
 
 /// PropertyRow: a fixed-width grey label, then the value.
-fn property_row(label: &'static str, value: AnyElement, p: &Palette) -> Div {
+pub(super) fn property_row(label: &'static str, value: AnyElement, p: &Palette) -> Div {
     div()
         .flex()
         .items_start()
@@ -800,7 +812,7 @@ pub fn editor_box(focused: bool, p: &Palette) -> Div {
 }
 
 /// MentionText: @handles of known people in the accent color, semibold.
-fn mention_text(s: &str, handles: &HashSet<String>, p: &Palette) -> StyledText {
+pub(super) fn mention_text(s: &str, handles: &HashSet<String>, p: &Palette) -> StyledText {
     let is_word = |c: char| c.is_alphanumeric() || c == '.' || c == '_';
     let mut highlights = Vec::new();
     let chars: Vec<(usize, char)> = s.char_indices().collect();

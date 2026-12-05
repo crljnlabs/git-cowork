@@ -1377,6 +1377,23 @@ pub(super) fn primary_button(id: impl Into<ElementId>, title: impl Into<SharedSt
         .child(text(title, 11., fg).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap())
 }
 
+/// A primary button that can't be pressed yet: faint fill, grey title.
+pub(super) fn disabled_button(id: impl Into<ElementId>, title: impl Into<SharedString>, ic: Option<&'static str>, p: &Palette) -> Stateful<Div> {
+    let bg = if p.dark { theme::white(1., 0.06) } else { theme::white(0., 0.05) };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(BUTTON_HEIGHT))
+        .px(px(10.))
+        .rounded(px(6.))
+        .bg(bg)
+        .when_some(ic, |d, ic| d.child(icon(ic, 11., p.tertiary)))
+        .child(text(title, 11., p.tertiary).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap())
+}
+
 /// Flat icon button of headers (HoverFillStyle.chrome).
 fn chrome_button(id: &'static str, ic: &'static str, enabled: bool, p: &Palette) -> Stateful<Div> {
     div()

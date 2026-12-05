@@ -4,6 +4,7 @@
 
 pub mod cowork;
 pub mod branch;
+pub mod branch_changes;
 pub mod diff;
 pub mod failure;
 pub mod git;

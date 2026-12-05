@@ -6,6 +6,7 @@ mod changes;
 mod cowork;
 mod cowork_parts;
 mod log_panel;
+mod reviews;
 mod task_panel;
 mod menu;
 mod remote;
@@ -93,6 +94,10 @@ pub struct HistoryView {
     board: board::BoardFilter,
     /// The text fields of the selected task.
     task_editor: Option<task_panel::TaskEditor>,
+    review_editor: Option<reviews::ReviewEditor>,
+    review_filter: reviews::ReviewFilter,
+    /// The list's filter was settled for this window (ReviewsView.settledFilter).
+    review_filter_settled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -304,6 +309,9 @@ impl HistoryView {
             cowork_selection: None,
             board: board::BoardFilter::default(),
             task_editor: None,
+            review_editor: None,
+            review_filter: Default::default(),
+            review_filter_settled: false,
         };
         view.start_cowork(window, cx);
         if let Some(h) = first {
@@ -382,6 +390,17 @@ impl HistoryView {
                 // board:CW-xxxx selects that task.
                 if let Some(id) = d.strip_prefix("board:") {
                     view.cowork_selection = Some(cowork::CoworkSelection::Task(id.to_string()));
+                }
+            }
+            Some(d) if d.starts_with("request-review:") => {
+                view.center = CenterMode::Reviews;
+                view.request_review_sheet(d["request-review:".len()..].to_string(), window, cx);
+            }
+            Some(d) if d.starts_with("reviews") => {
+                view.center = CenterMode::Reviews;
+                // reviews:R-xxxx selects that review.
+                if let Some(id) = d.strip_prefix("reviews:") {
+                    view.cowork_selection = Some(cowork::CoworkSelection::Review(id.to_string()));
                 }
             }
             Some(d) if d.starts_with("new-task") => {
@@ -621,19 +640,15 @@ impl Render for HistoryView {
         let (sidebar_w, inspector_w) = fitted(total, self.sidebar_ideal, self.inspector_ideal, self.sidebar_visible);
         self.inspector_w = inspector_w;
         self.sync_task_editor(window, cx);
+        self.sync_review_editor(window, cx);
         let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };
         let (center, inspector) = match (self.center, self.open_diff.is_some()) {
-            (_, true) => (self.diff_pane(&p, cx), self.inspector(&p, window, cx)),
+            // A review's file stays next to the review panel.
+            (CenterMode::History, true) => (self.diff_pane(&p, cx), self.inspector(&p, window, cx)),
+            (_, true) => (self.diff_pane(&p, cx), self.cowork_inspector(window, &p, cx)),
             (CenterMode::History, false) => (self.table(&p, cx).into_any_element(), self.inspector(&p, window, cx)),
-            (CenterMode::Board, false) => (self.board_view(center_w, &p, cx), self.board_inspector(window, &p, cx)),
-            (CenterMode::Reviews, false) => (
-                div()
-                    .flex()
-                    .flex_1()
-                    .child(changes::empty_state("message-square-text", "Reviews are coming next", None, &p))
-                    .into_any_element(),
-                div().into_any_element(),
-            ),
+            (CenterMode::Board, false) => (self.board_view(center_w, &p, cx), self.cowork_inspector(window, &p, cx)),
+            (CenterMode::Reviews, false) => (self.reviews_view(&p, cx), self.cowork_inspector(window, &p, cx)),
         };
         div()
             .id("history-root")
@@ -654,7 +669,11 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &Fetch, window, cx| this.shortcut(window, cx, |this, window, cx| this.fetch(window, cx))))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| {
-                    let input = if this.center == CenterMode::Board { this.search.task_input.clone() } else { this.search.input.clone() };
+                    let input = match this.center {
+                        CenterMode::Board => this.search.task_input.clone(),
+                        CenterMode::Reviews => this.search.review_input.clone(),
+                        CenterMode::History => this.search.input.clone(),
+                    };
                     input.update(cx, |s, cx| s.focus(window, cx))
                 })
             }))

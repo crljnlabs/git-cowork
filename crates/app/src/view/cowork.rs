@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::cowork::edit::{self, CoworkWrite, TaskChange, TaskDraft};
-use git_cowork_core::cowork::models::{CoworkComment, CoworkSnapshot, CoworkTask, TaskStatus, TeamMember};
+use git_cowork_core::cowork::edit::{self, CoworkWrite, ReviewDraft, TaskChange, TaskDraft};
+use git_cowork_core::cowork::models::{CoworkComment, CoworkSnapshot, CoworkTask, ReviewRequest, ReviewVerdict, TaskStatus, TeamMember};
 use git_cowork_core::cowork::{self, CoworkRepo, Date};
 
 use super::HistoryView;
@@ -99,6 +99,10 @@ impl Cowork {
 
     pub fn task(&self, id: &str) -> Option<&CoworkTask> {
         self.snapshot.task(id)
+    }
+
+    pub fn review(&self, id: &str) -> Option<&ReviewRequest> {
+        self.snapshot.reviews.iter().find(|r| r.id == id)
     }
 
     pub fn comments_on(&self, parent: &str) -> &[CoworkComment] {
@@ -485,6 +489,55 @@ impl HistoryView {
             return;
         }
         self.update_task(id, move |t| t.assignee = email.clone(), cx);
+    }
+
+    // ------------------------------------------------------------ review edits
+
+    /// CoworkStore.updateReview: changes one review as stored at the tip.
+    pub(super) fn update_review(&mut self, id: &str, change: impl Fn(&mut ReviewRequest) + Send + Sync + Clone + 'static, cx: &mut Context<Self>) {
+        let now = Date::now();
+        let w = edit::update_review(id, Default::default(), None, now, change.clone());
+        let id = id.to_string();
+        self.write_cowork(
+            w,
+            Some(Arc::new(move |s: &mut CoworkSnapshot| {
+                if let Some(r) = s.reviews.iter_mut().find(|r| r.id == id) {
+                    let before = r.clone();
+                    change(r);
+                    if *r != before {
+                        r.updated = now;
+                    }
+                }
+            })),
+            None,
+            cx,
+        );
+    }
+
+    /// CoworkStore.setVerdict: my verdict, with the note as a comment.
+    pub(super) fn set_verdict(&mut self, v: ReviewVerdict, review: &ReviewRequest, note: &str, done: WriteDone, cx: &mut Context<Self>) {
+        let now = Date::now();
+        let w = edit::verdict(v, review, note, &self.cowork.me, now);
+        let (id, me) = (review.id.clone(), self.cowork.me.email.clone());
+        self.write_cowork(
+            w,
+            Some(Arc::new(move |s: &mut CoworkSnapshot| {
+                if let Some(r) = s.reviews.iter_mut().find(|r| r.id == id) {
+                    r.set_verdict(v, &me);
+                    r.updated = now;
+                }
+            })),
+            Some(done),
+            cx,
+        );
+    }
+
+    /// CoworkStore.requestReview; `done` gets the new review's id.
+    pub(super) fn request_review(&mut self, draft: ReviewDraft, done: impl FnOnce(String) -> WriteDone, cx: &mut Context<Self>) {
+        let (r, w) = edit::request_review(draft, &self.cowork.me.email, &self.cowork.snapshot, Date::now());
+        let id = r.id.clone();
+        // Shown at once so the list can switch to a filter that has it; gone again if the write fails.
+        self.write_cowork(w, Some(Arc::new(move |s: &mut CoworkSnapshot| s.reviews.push(r.clone()))), Some(done(id)), cx);
     }
 }
 

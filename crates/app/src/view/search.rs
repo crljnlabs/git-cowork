@@ -18,6 +18,8 @@ pub struct Search {
     pub input: Entity<InputState>,
     /// The same field on the board: "Search tasks" (RepoModel.taskQuery).
     pub task_input: Entity<InputState>,
+    /// "Search reviews" (RepoModel.reviewQuery).
+    pub review_input: Entity<InputState>,
     pub query: CommitQuery,
     /// Result of the last history search: its key and the commits found.
     pub found: Option<(String, HashSet<String>)>,
@@ -40,7 +42,13 @@ impl Search {
                 cx.notify();
             }
         });
-        Search { input, task_input, query: CommitQuery::default(), found: None, running: false, task: None, _subs: vec![sub, task_sub] }
+        let review_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search reviews"));
+        let review_sub = cx.subscribe_in(&review_input, window, |_, _, e: &InputEvent, _, cx| {
+            if let InputEvent::Change = e {
+                cx.notify();
+            }
+        });
+        Search { input, task_input, review_input, query: CommitQuery::default(), found: None, running: false, task: None, _subs: vec![sub, task_sub, review_sub] }
     }
 
     pub fn filtering(&self) -> bool {
@@ -100,8 +108,12 @@ impl HistoryView {
     }
 
     pub(super) fn search_field(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let board = self.center == super::CenterMode::Board;
-        let input = if board { self.search.task_input.clone() } else { self.search.input.clone() };
+        let input = match self.center {
+            super::CenterMode::Board => self.search.task_input.clone(),
+            super::CenterMode::Reviews => self.search.review_input.clone(),
+            super::CenterMode::History => self.search.input.clone(),
+        };
+        let board = self.center != super::CenterMode::History;
         let has_text = !input.read(cx).value().is_empty();
         div()
             .flex()

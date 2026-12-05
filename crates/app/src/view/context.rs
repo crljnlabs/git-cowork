@@ -59,7 +59,7 @@ impl HistoryView {
         );
     }
 
-    fn simple(&mut self, label: &'static str, job: impl FnOnce(&Path) -> Result<(), GitError> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn simple(&mut self, label: &'static str, job: impl FnOnce(&Path) -> Result<(), GitError> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         self.run_git(label, Refresh::All, job, |_, _, _, _| {}, window, cx);
     }
 
