@@ -87,6 +87,10 @@ impl HistoryView {
     }
 
     fn auto_fetch_tick(&mut self, cx: &mut Context<Self>) {
+        // RepoAutoFetch: pull requests and CI on every tick while in front.
+        if self.watch.active || std::env::var_os("GIT_COWORK_ASSUME_ACTIVE").is_some() {
+            self.update_host_status(false, cx);
+        }
         let a = &self.auto_fetch;
         let c = Conditions {
             // GIT_COWORK_NO_SYNC (snapshots, tests): no network in the background at all.
@@ -119,7 +123,10 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 this.auto_fetch.running = false;
                 match r {
-                    Ok(_) => this.refresh(Refresh::All, cx),
+                    Ok(_) => {
+                        this.refresh(Refresh::All, cx);
+                        this.update_host_status(true, cx);
+                    }
                     Err(e) => {
                         // Offline and other errors stay in the command log; the next tick retries.
                         if classify_fetch(&e.message) == FetchFailure::SignIn {

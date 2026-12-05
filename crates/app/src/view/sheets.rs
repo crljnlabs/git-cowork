@@ -1278,24 +1278,30 @@ impl HistoryView {
     /// HostStatus.createPull, then the new pull request's head commit.
     fn create_pull(&mut self, d: PullDraft, window: &mut Window, cx: &mut Context<Self>) {
         let Some(status) = self.host.clone() else { return };
-        let created = status.read(cx).create_pull(&d.title, &d.details, &d.branch, &d.base, d.draft);
-        match created {
-            Ok(pull) => {
-                if let Some(s) = self.sheet.as_mut() {
+        let job = super::host::HostStatus::create_pull(&status, d.title, d.details, d.branch, d.base, d.draft, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let created = job.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Some(s) = this.sheet.as_mut() {
                     s.running = false;
                 }
-                self.close_sheet(window, cx);
-                self.center = super::CenterMode::History;
-                self.show_in_history(pull.head_sha, cx);
-            }
-            Err(e) => {
-                if let Some(s) = self.sheet.as_mut() {
-                    s.running = false;
-                    s.error = Some(e);
+                match created {
+                    Ok(pull) => {
+                        this.close_sheet(window, cx);
+                        this.center = super::CenterMode::History;
+                        this.show_in_history(pull.head_sha, cx);
+                    }
+                    Err(e) => {
+                        if let Some(s) = this.sheet.as_mut() {
+                            s.error = Some(e);
+                        }
+                    }
                 }
-            }
-        }
-        cx.notify();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

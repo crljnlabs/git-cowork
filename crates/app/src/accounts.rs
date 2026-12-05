@@ -10,11 +10,18 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use git_cowork_core::host::{self, AuthMethod, HostAccount, TokenSet};
 use git_cowork_core::remote_links::HostKind;
 
 static ACCOUNTS: RwLock<Option<Vec<HostAccount>>> = RwLock::new(None);
+/// Goes up whenever the list changes, so windows ask their host again.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
 
 fn path() -> Option<PathBuf> {
     git_cowork_core::settings::path().map(|p| p.with_file_name("accounts.json"))
@@ -42,6 +49,7 @@ fn save(list: Vec<HostAccount>) -> Result<(), String> {
     if let Ok(mut g) = ACCOUNTS.write() {
         *g = Some(list);
     }
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 

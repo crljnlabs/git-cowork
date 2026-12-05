@@ -133,6 +133,8 @@ pub struct HistoryView {
     /// The host's open pull requests and whether the app can create one,
     /// kept here for the menus, which are built without a context.
     host_menu: HostMenu,
+    /// accounts::generation() when the host status last picked its account.
+    accounts_seen: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -452,9 +454,10 @@ impl HistoryView {
             host: None,
             _host_sub: None,
             host_menu: HostMenu::default(),
+            accounts_seen: crate::accounts::generation(),
         };
         view.start_cowork(window, cx);
-        view.sync_host(cx);
+        view.update_host_status(false, cx);
         view.restart_watcher(cx);
         view.start_auto_fetch(cx);
         if let Some(h) = first {
@@ -638,7 +641,7 @@ impl HistoryView {
         }
         // Worktrees may have come or gone.
         self.restart_watcher(cx);
-        self.sync_host(cx);
+        self.update_host_status(false, cx);
         // Another worktree here (Open Here, ✕): the tree marks it.
         if let Some(state) = self.workspace.clone() {
             let real = git_cowork_core::workspace::real(&self.repo.path.to_string_lossy());
@@ -697,6 +700,10 @@ impl HistoryView {
         let path = self.repo.path.clone();
         let id = self.repo.commits[i].id.clone();
         let parent = self.repo.commits[i].parents.first().cloned();
+        // CommitPanel: the selected commit's CI, if it is due.
+        if let Some(h) = self.host.clone() {
+            host::HostStatus::look_up(&h, id.clone(), cx);
+        }
         self.details_task = Some(cx.spawn(async move |this, cx| {
             let d = cx.background_executor().spawn(async move { git::details(&path, &id, parent.as_deref()) }).await;
             this.update(cx, |this, cx| {
@@ -860,6 +867,45 @@ impl HistoryView {
         }
     }
 
+    /// RepoModel.updateHostStatus: the account this repository uses on the
+    /// host (RepoAccounts, as for git), then the pull requests and CI that
+    /// are due. When the window opens, on the fetch tick while in front,
+    /// and after a fetch, pull or push (`force`).
+    pub(super) fn update_host_status(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.sync_host(cx);
+        let Some(status) = self.host.clone() else { return };
+        // GIT_COWORK_NO_SYNC (snapshots, tests): no network in the background,
+        // unless GIT_COWORK_ALLOW_HOST says a test's stub curl answers.
+        let allowed = cowork::sync_enabled() || std::env::var_os("GIT_COWORK_ALLOW_HOST").is_some();
+        if status.read(cx).demo || !allowed {
+            return;
+        }
+        let config = git_cowork_core::run::text(&self.repo.path, &["config", "--get-regexp", git_cowork_core::host::repo_accounts::CONFIG_PATTERN]);
+        let host_name = status.read(cx).links.host.to_lowercase();
+        let account = git_cowork_core::host::repo_accounts::choices(&crate::accounts::all(), &config)
+            .into_iter()
+            .find(|c| git_cowork_core::host::ssh_key::ssh_host(&c.host) == host_name)
+            .map(|c| c.current);
+        status.update(cx, |s, cx| s.use_account(account, cx));
+        host::HostStatus::refresh(&status, self.commits_with_ci(), force, cx);
+    }
+
+    /// RepoHosting.commitsWithCI: what's pushed of each tracked branch, and the base branch.
+    fn commits_with_ci(&self) -> HashSet<String> {
+        let upstreams: HashSet<&str> = self.repo.branches.values().filter_map(|b| b.upstream.as_deref()).collect();
+        let mut out: HashSet<String> = self
+            .repo
+            .commits
+            .iter()
+            .filter(|c| c.refs.iter().any(|r| r.kind == git_cowork_core::git::RefKind::Remote && upstreams.contains(r.name.as_str())))
+            .map(|c| c.id.clone())
+            .collect();
+        if let Some(b) = self.repo.branches.get(&self.base_branch_name()) {
+            out.insert(b.target.clone());
+        }
+        out
+    }
+
     /// HistoryCoworkMarks.cowork(forCommit:): tasks and the open review linked
     /// to the branches on a commit, its pull request and CI.
     fn row_marks(&self, commit: &git::Commit, p: &Palette, cx: &App) -> RowMarks {
@@ -1009,6 +1055,12 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Signed in or out in Settings: ask the host again with the new account.
+        let accounts_now = crate::accounts::generation();
+        if accounts_now != self.accounts_seen {
+            self.accounts_seen = accounts_now;
+            cx.defer_in(window, |this, _, cx| this.update_host_status(true, cx));
+        }
         let p = self.palette(window);
         let column = self.workspace_shown(cx);
         // RepoWindow.workspaceSplit: in a window too narrow for both, the tree

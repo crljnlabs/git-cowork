@@ -127,6 +127,11 @@ impl HistoryView {
                 this.busy = false;
                 this.busy_label = None;
                 this.note_remote_action(&label, r.is_ok());
+                // RepoModel: a fetch, pull or push that worked brings pull requests and CI up to date.
+                let l = label.to_lowercase();
+                if r.is_ok() && (l.contains("fetch") || l.contains("pull") || l.contains("push")) {
+                    this.update_host_status(true, cx);
+                }
                 let value = match r {
                     Ok(v) => Some(v),
                     Err(e) => {

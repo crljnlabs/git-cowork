@@ -2,19 +2,21 @@
 //! repository on its host. One per repository (host and path): every tab of
 //! it shares the same entity, so they don't each ask the host.
 //!
-//! Asking the host needs a signed-in account (not ported yet); until then a
-//! status says "signed out". GIT_COWORK_DEBUG_HOST=1 fills in the Mac's
-//! sample data (DebugSnapshot.applyHostDemo), "sheet" also opens Create
-//! Pull Request.
+//! It asks with the account the repository uses (RepoAccounts) and its
+//! token from the keyring, through curl (`net.rs`) off the main thread.
+//! GIT_COWORK_DEBUG_HOST=1 fills in the Mac's sample data
+//! (DebugSnapshot.applyHostDemo) and never asks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
 use git_cowork_core::git::{SidebarHost, SidebarHostState};
-use git_cowork_core::host::{CICheck, CIResult, CIState, HostAccount, HostPull};
+use git_cowork_core::host::{self as api, CICheck, CIResult, CIState, CreatePullResult, HostAccount, HostPollRules, HostPull};
 use git_cowork_core::remote_links::{HostKind, RemoteLinks};
 
+use crate::accounts;
 use crate::theme::Palette;
 
 pub struct HostStatus {
@@ -27,6 +29,10 @@ pub struct HostStatus {
     pub account: Option<HostAccount>,
     /// Sample data (GIT_COWORK_DEBUG_HOST): no account needed.
     pub demo: bool,
+    checked_at: HashMap<String, Instant>,
+    pulls_checked_at: Option<Instant>,
+    running: bool,
+    paused_until: Option<Instant>,
 }
 
 /// Every repository's status, by "kind:host/path".
@@ -34,6 +40,9 @@ pub struct HostStatus {
 struct HostStatuses(HashMap<String, Entity<HostStatus>>);
 
 impl Global for HostStatuses {}
+
+/// A failed request: its message, and whether signing in again fixes it.
+struct Problem(String, bool);
 
 impl HostStatus {
     /// HostStatus.of: the shared status for a remote. None for a host of unknown kind.
@@ -44,7 +53,18 @@ impl HostStatus {
             return Some(e.clone());
         }
         let links = links.clone();
-        let e = cx.new(|_| HostStatus { links, state: SidebarHostState::SignedOut, pulls: Vec::new(), ci: HashMap::new(), account: None, demo: false });
+        let e = cx.new(|_| HostStatus {
+            links,
+            state: SidebarHostState::Loading,
+            pulls: Vec::new(),
+            ci: HashMap::new(),
+            account: None,
+            demo: false,
+            checked_at: HashMap::new(),
+            pulls_checked_at: None,
+            running: false,
+            paused_until: None,
+        });
         cx.default_global::<HostStatuses>().0.insert(key, e.clone());
         Some(e)
     }
@@ -56,13 +76,6 @@ impl HostStatus {
 
     pub fn ci_state(&self, sha: &str) -> Option<CIState> {
         self.ci.get(sha).and_then(|r| r.state())
-    }
-
-    /// HostStatus.createPull. Talking to the host comes with signing in;
-    /// until then there is never an account, as in the Mac's demo.
-    pub fn create_pull(&self, _title: &str, _description: &str, _branch: &str, _base: &str, _draft: bool) -> Result<HostPull, String> {
-        let Some(account) = &self.account else { return Err(no_token(&self.links.host)) };
-        Err(no_token(&account.host))
     }
 
     pub fn can_create_pulls(&self) -> bool {
@@ -87,6 +100,296 @@ impl HostStatus {
         self.state = SidebarHostState::Ready;
         cx.notify();
     }
+
+    /// HostStatus.use: another account can see different things, so its
+    /// results start over.
+    pub fn use_account(&mut self, account: Option<HostAccount>, cx: &mut Context<Self>) {
+        if account.as_ref().map(HostAccount::id) == self.account.as_ref().map(HostAccount::id) {
+            return;
+        }
+        self.account = account;
+        self.state = SidebarHostState::Loading;
+        self.pulls.clear();
+        self.ci.clear();
+        self.checked_at.clear();
+        self.pulls_checked_at = None;
+        cx.notify();
+    }
+
+    fn signed_out(&mut self, cx: &mut Context<Self>) {
+        if self.state == SidebarHostState::SignedOut {
+            return;
+        }
+        self.state = SidebarHostState::SignedOut;
+        self.pulls.clear();
+        self.ci.clear();
+        self.checked_at.clear();
+        self.pulls_checked_at = None;
+        cx.notify();
+    }
+
+    /// A problem signing in always shows. Anything else (offline, say)
+    /// leaves what's already on screen alone; the next refresh tries again.
+    fn fail(&mut self, p: Problem, keep_data: bool, cx: &mut Context<Self>) {
+        if keep_data && !p.1 && self.state == SidebarHostState::Ready {
+            return;
+        }
+        self.state = SidebarHostState::Failed(p.0);
+        cx.notify();
+    }
+
+    fn paused(&self) -> bool {
+        self.paused_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    fn pause(&mut self) {
+        self.paused_until = Some(Instant::now() + Duration::from_secs_f64(HostPollRules::RATE_LIMIT_PAUSE));
+    }
+
+    fn is_stale(&self, sha: &str) -> bool {
+        match self.checked_at.get(sha) {
+            None => true,
+            Some(at) => HostPollRules::is_stale(self.ci_state(sha), at.elapsed().as_secs_f64()),
+        }
+    }
+
+    /// HostStatus.refresh: brings the list and these commits' CI up to
+    /// date, asking only for what's due.
+    pub fn refresh(this: &Entity<Self>, wanted: HashSet<String>, force: bool, cx: &mut App) {
+        let start = this.update(cx, |s, cx| {
+            if s.demo || s.running || s.paused() {
+                return None;
+            }
+            let Some(account) = s.account.clone() else {
+                s.signed_out(cx);
+                return None;
+            };
+            s.running = true;
+            if s.state == SidebarHostState::SignedOut {
+                s.state = SidebarHostState::Loading;
+                cx.notify();
+            }
+            let due = force || s.pulls_checked_at.is_none_or(|t| t.elapsed().as_secs_f64() >= HostPollRules::PULLS_INTERVAL);
+            Some((account, s.links.path.clone(), due))
+        });
+        let Some((account, path, due)) = start else { return };
+        let this = this.clone();
+        cx.spawn(async move |cx| {
+            let acc = account.clone();
+            let token = cx.background_executor().spawn(async move { accounts::tokens(&acc) }).await;
+            let token = match token {
+                Ok(Some(t)) => t.access,
+                Ok(None) | Err(_) => {
+                    let host = account.host.clone();
+                    this.update(cx, |s, cx| {
+                        s.running = false;
+                        s.fail(Problem(accounts::no_token(&host), true), false, cx);
+                    });
+                    return;
+                }
+            };
+            if due {
+                let (a, p, t) = (account.clone(), path.clone(), token.clone());
+                let answer = cx.background_executor().spawn(async move { fetch_pulls(&a, &p, &t) }).await;
+                let same = this.update(cx, |s, cx| {
+                    // The repository switched accounts meanwhile: this answer is for the old one.
+                    if s.account.as_ref().map(HostAccount::id) != Some(account.id()) {
+                        return false;
+                    }
+                    match answer {
+                        Ok(Some(found)) => {
+                            s.pulls_checked_at = Some(Instant::now());
+                            if found != s.pulls || s.state != SidebarHostState::Ready {
+                                s.pulls = found;
+                                s.state = SidebarHostState::Ready;
+                                cx.notify();
+                            }
+                        }
+                        Ok(None) => s.pause(),
+                        Err(p) => s.fail(p, true, cx),
+                    }
+                    true
+                });
+                if !same {
+                    this.update(cx, |s, _| s.running = false);
+                    return;
+                }
+            }
+            let commits = this
+                .update(cx, |s, _| {
+                    let mut all: Vec<String> = wanted.iter().cloned().chain(s.pulls.iter().map(|p| p.head_sha.clone())).filter(|c| !c.is_empty()).collect();
+                    all.sort();
+                    all.dedup();
+                    all.retain(|c| s.is_stale(c));
+                    all.sort_by_key(|c| s.checked_at.get(c).copied());
+                    all.truncate(HostPollRules::MAX_COMMITS_PER_REFRESH);
+                    for c in &all {
+                        s.checked_at.insert(c.clone(), Instant::now());
+                    }
+                    all
+                });
+            if !commits.is_empty() {
+                let (a, p, t) = (account.clone(), path.clone(), token);
+                let answers = cx.background_executor().spawn(async move { fetch_ci(&a, &p, &t, &commits) }).await;
+                this.update(cx, |s, cx| s.apply_ci(&account, answers, cx));
+            }
+            this.update(cx, |s, _| s.running = false);
+        })
+        .detach();
+    }
+
+    /// HostStatus.lookUp: the selected commit's CI, if it is due.
+    pub fn look_up(this: &Entity<Self>, sha: String, cx: &mut App) {
+        let start = this.update(cx, |s, _| {
+            if s.demo || s.paused() || !s.is_stale(&sha) {
+                return None;
+            }
+            let account = s.account.clone()?;
+            s.checked_at.insert(sha.clone(), Instant::now());
+            Some((account, s.links.path.clone()))
+        });
+        let Some((account, path)) = start else { return };
+        let this = this.clone();
+        cx.spawn(async move |cx| {
+            let acc = account.clone();
+            let answers = cx
+                .background_executor()
+                .spawn(async move {
+                    match accounts::tokens(&acc) {
+                        Ok(Some(t)) => fetch_ci(&acc, &path, &t.access, &[sha]),
+                        _ => Vec::new(),
+                    }
+                })
+                .await;
+            this.update(cx, |s, cx| s.apply_ci(&account, answers, cx));
+        })
+        .detach();
+    }
+
+    fn apply_ci(&mut self, account: &HostAccount, answers: Vec<CiAnswer>, cx: &mut Context<Self>) {
+        if self.account.as_ref().map(HostAccount::id) != Some(account.id()) {
+            return;
+        }
+        let mut changed = false;
+        for a in answers {
+            if a.rate_limited {
+                self.pause();
+            }
+            if a.rate_limited || a.failed {
+                self.checked_at.remove(&a.sha);
+                continue;
+            }
+            let result = CIResult::new(a.checks);
+            if self.ci.get(&a.sha) != Some(&result) {
+                self.ci.insert(a.sha, result);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// HostStatus.createPull: the new request goes first in the list.
+    pub fn create_pull(this: &Entity<Self>, title: String, description: String, branch: String, base: String, draft: bool, cx: &mut App) -> Task<Result<HostPull, String>> {
+        let (account, path, host) = {
+            let s = this.read(cx);
+            (s.account.clone(), s.links.path.clone(), s.links.host.clone())
+        };
+        let Some(account) = account else { return Task::ready(Err(accounts::no_token(&host))) };
+        let this = this.clone();
+        cx.spawn(async move |cx| {
+            let acc = account.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let token = accounts::tokens(&acc)?.ok_or_else(|| accounts::no_token(&acc.host))?.access;
+                    let request = api::create_pull_request(acc.kind, &acc.host, &path, &token, &title, &description, &branch, &base, draft)
+                        .ok_or_else(|| format!("{path} isn't a repository path {} can use.", acc.host))?;
+                    let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {}: {e}", acc.host))?;
+                    match api::parse_created_pull(r.status, &r.body, acc.kind) {
+                        CreatePullResult::Created(p) => Ok(p),
+                        CreatePullResult::SignedOut => Err(accounts::token_rejected(&acc.host)),
+                        CreatePullResult::Failed(m) => Err(m),
+                    }
+                })
+                .await;
+            if let Ok(pull) = &result {
+                this.update(cx, |s, cx| {
+                    s.pulls.insert(0, pull.clone());
+                    s.pulls_checked_at = None;
+                    cx.notify();
+                });
+            }
+            result
+        })
+    }
+}
+
+/// HostStatus.loadPulls, off the main thread. Ok(None): rate limited.
+fn fetch_pulls(account: &HostAccount, path: &str, token: &str) -> Result<Option<Vec<HostPull>>, Problem> {
+    let (kind, host) = (account.kind, account.host.as_str());
+    let mut request = api::pulls_request(kind, host, path, token);
+    let mut found = Vec::new();
+    let mut pages = 0;
+    while let Some(r) = request.take() {
+        if pages >= api::MAX_PULL_PAGES {
+            break;
+        }
+        let resp = crate::net::send(&r).map_err(|e| Problem(format!("Couldn't reach {host}: {e}"), false))?;
+        if resp.status == 401 {
+            return Err(Problem(accounts::token_rejected(host), true));
+        }
+        if api::is_rate_limited(resp.status, resp.header("x-ratelimit-remaining"), resp.header("retry-after")) {
+            return Ok(None);
+        }
+        let page = (200..300).contains(&resp.status).then(|| api::parse_pulls(&resp.body, kind)).flatten();
+        let Some(page) = page else {
+            let msg = api::error_message(&resp.body).unwrap_or_else(|| format!("{host} didn't return a list (HTTP {}).", resp.status));
+            return Err(Problem(msg, false));
+        };
+        found.extend(page);
+        pages += 1;
+        request = api::next_page_request(resp.header("link"), kind, host, token);
+    }
+    Ok(Some(found))
+}
+
+struct CiAnswer {
+    sha: String,
+    checks: Vec<CICheck>,
+    rate_limited: bool,
+    failed: bool,
+}
+
+/// HostStatus.loadCI/ask: five commits at a time. Anything but a clear
+/// answer counts as "no checks known".
+fn fetch_ci(account: &HostAccount, path: &str, token: &str, commits: &[String]) -> Vec<CiAnswer> {
+    let ask = |sha: &String| {
+        let mut a = CiAnswer { sha: sha.clone(), checks: Vec::new(), rate_limited: false, failed: false };
+        for r in api::ci_requests(account.kind, &account.host, path, sha, token) {
+            let Ok(resp) = crate::net::send(&r) else {
+                a.failed = true;
+                return a;
+            };
+            if api::is_rate_limited(resp.status, resp.header("x-ratelimit-remaining"), resp.header("retry-after")) {
+                a.rate_limited = true;
+                return a;
+            }
+            if (200..300).contains(&resp.status) {
+                a.checks.extend(api::parse_checks(&resp.body, &account.host));
+            }
+        }
+        a
+    };
+    let mut out = Vec::new();
+    for batch in commits.chunks(5) {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = batch.iter().map(|sha| scope.spawn(|| ask(sha))).collect();
+            out.extend(handles.into_iter().filter_map(|h| h.join().ok()));
+        });
+    }
+    out
 }
 
 fn kind_name(k: HostKind) -> &'static str {
@@ -181,7 +484,6 @@ pub fn pull_color(pull: &HostPull, p: &Palette) -> Rgba {
 
 // ------------------------------------------------------------ inspector
 
-use std::collections::HashSet;
 
 use gpui_kit::prelude::*;
 
@@ -320,7 +622,3 @@ impl HistoryView {
     }
 }
 
-/// AccountError.noToken.
-pub fn no_token(host: &str) -> String {
-    format!("No token for {host} in the keyring. Sign in again in Settings › Accounts.")
-}
