@@ -874,10 +874,7 @@ impl HistoryView {
     pub(super) fn update_host_status(&mut self, force: bool, cx: &mut Context<Self>) {
         self.sync_host(cx);
         let Some(status) = self.host.clone() else { return };
-        // GIT_COWORK_NO_SYNC (snapshots, tests): no network in the background,
-        // unless GIT_COWORK_ALLOW_HOST says a test's stub curl answers.
-        let allowed = cowork::sync_enabled() || std::env::var_os("GIT_COWORK_ALLOW_HOST").is_some();
-        if status.read(cx).demo || !allowed {
+        if status.read(cx).demo {
             return;
         }
         let config = git_cowork_core::run::text(&self.repo.path, &["config", "--get-regexp", git_cowork_core::host::repo_accounts::CONFIG_PATTERN]);
@@ -886,8 +883,15 @@ impl HistoryView {
             .into_iter()
             .find(|c| git_cowork_core::host::ssh_key::ssh_host(&c.host) == host_name)
             .map(|c| c.current);
+        let signed_in = account.is_some();
         status.update(cx, |s, cx| s.use_account(account, cx));
-        host::HostStatus::refresh(&status, self.commits_with_ci(), force, cx);
+        // GIT_COWORK_NO_SYNC (snapshots, tests): no network in the background,
+        // unless GIT_COWORK_ALLOW_HOST says a test's stub curl answers. Signed
+        // out still shows as such.
+        let allowed = cowork::sync_enabled() || std::env::var_os("GIT_COWORK_ALLOW_HOST").is_some();
+        if allowed || !signed_in {
+            host::HostStatus::refresh(&status, self.commits_with_ci(), force, cx);
+        }
     }
 
     /// RepoHosting.commitsWithCI: what's pushed of each tracked branch, and the base branch.

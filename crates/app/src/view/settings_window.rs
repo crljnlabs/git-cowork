@@ -151,16 +151,25 @@ impl SettingsView {
         (!t.working && !token.is_empty()).then_some((t.kind, host, token))
     }
 
-    /// TokenSheet.add: asks the host whose token it is, then keeps it.
+    /// TokenSheet.add: asks the host whose token it is, then keeps it, but
+    /// only if the sheet is still open: Cancel drops the task, and nothing
+    /// is stored before the answer comes back here.
     fn add_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((kind, host_name, token)) = self.token_input(cx) else { return };
-        let job = cx.background_executor().spawn(async move {
-            let name = accounts::username(kind, &host_name, &token)?;
-            let (account, tokens) = accounts::new_token(&host_name, kind, &name, &token);
-            accounts::add(account, &tokens)
-        });
         let task = cx.spawn_in(window, async move |this, cx| {
-            let r = job.await;
+            let (h, t) = (host_name.clone(), token.clone());
+            let name = cx.background_executor().spawn(async move { accounts::username(kind, &h, &t) }).await;
+            let still_open = this.update(cx, |this, _| this.token_sheet.is_some()).unwrap_or(false);
+            if !still_open {
+                return;
+            }
+            let r = match name {
+                Ok(name) => {
+                    let (account, tokens) = accounts::new_token(&host_name, kind, &name, &token);
+                    cx.background_executor().spawn(async move { accounts::add(account, &tokens) }).await
+                }
+                Err(e) => Err(e),
+            };
             this.update(cx, |this, cx| {
                 match r {
                     Ok(()) => this.token_sheet = None,

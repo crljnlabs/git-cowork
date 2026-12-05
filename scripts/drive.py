@@ -57,6 +57,12 @@ def main():
             for var, sub in [("XDG_CONFIG_HOME", "xdg-config"), ("XDG_STATE_HOME", "xdg-state")]:
                 env[var] = os.path.join(out, sub)
                 os.makedirs(env[var], exist_ok=True)
+        # A runtime folder of its own: credential-cache sockets of signed-in
+        # test accounts land here, never in the user's session.
+        runtime = os.path.join(out, "xdg-runtime")
+        os.makedirs(runtime, mode=0o700, exist_ok=True)
+        os.chmod(runtime, 0o700)
+        env["XDG_RUNTIME_DIR"] = runtime
         env.pop("WAYLAND_DISPLAY", None)
         log = open(os.path.join(out, "app.log"), "w")
         app = subprocess.Popen([APP] + app_args, env=env, stdout=log, stderr=log)
@@ -160,6 +166,13 @@ def main():
                 except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait()
+        # The app was terminated, so its quit hook didn't stop the caches.
+        socks = os.path.join(out, "xdg-runtime", "git-cowork")
+        if os.path.isdir(socks):
+            for name in os.listdir(socks):
+                if name.startswith("credentials") and name.endswith(".sock"):
+                    subprocess.run(["git", "credential-cache", "--socket", os.path.join(socks, name), "exit"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@
 //! Everything secret goes to curl on stdin as its config (`--config -`),
 //! never on the command line, where other users could read it. `-q` comes
 //! first so the user's ~/.curlrc can't add anything. Redirects aren't
-//! followed, so a token never travels to another host.
+//! followed, so a token never travels to another host, and only HTTPS is
+//! allowed.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -71,7 +72,8 @@ pub fn config(request: &Request) -> Result<String, String> {
     Ok(c)
 }
 
-/// The arguments, none of them secret.
+/// The arguments, none of them secret. Only HTTPS, so a token never goes
+/// over plain HTTP (the unit tests talk to a local HTTP server).
 pub fn arguments() -> Vec<&'static str> {
     vec![
         "-q",
@@ -79,7 +81,7 @@ pub fn arguments() -> Vec<&'static str> {
         "--show-error",
         "--include",
         "--proto",
-        "=https,http",
+        if cfg!(test) { "=https,http" } else { "=https" },
         "--max-redirs",
         "0",
         "--max-filesize",
