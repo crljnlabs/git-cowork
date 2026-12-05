@@ -39,7 +39,9 @@ def main():
     app = None
     try:
         time.sleep(1.5)
-        env = dict(os.environ, DISPLAY=display, GIT_COWORK_NO_RECENT="1")
+        env = dict(os.environ, DISPLAY=display, GIT_COWORK_NO_RECENT="1", GIT_COWORK_NO_SYNC="1")
+        if os.environ.get("DRIVE_SYNC") == "1":  # only for repos whose remote is a throwaway
+            env.pop("GIT_COWORK_NO_SYNC")
         env.pop("WAYLAND_DISPLAY", None)
         log = open(os.path.join(out, "app.log"), "w")
         app = subprocess.Popen([APP] + app_args, env=env, stdout=log, stderr=log)
@@ -68,7 +70,8 @@ def main():
                 xt.XTestFakeKeyEvent(dpy, c, False, 0)
             flush()
 
-        special = {" ": "space", ".": "period", "/": "slash", "-": "minus", ":": "colon", "_": "underscore"}
+        special = {" ": "space", ".": "period", "/": "slash", "-": "minus", ":": "colon", "_": "underscore",
+                   "!": "exclam", "@": "at", "#": "numbersign", "?": "question", ",": "comma", "(": "parenleft", ")": "parenright"}
         for line in open(steps_file):
             parts = line.strip().split(" ")
             if not parts[0] or parts[0].startswith("#"):
@@ -101,7 +104,7 @@ def main():
                 time.sleep(0.5)
             elif op == "type":
                 for ch in line.strip()[5:]:
-                    if ch.isupper() or ch in ":_":
+                    if ch.isupper() or ch in ":_!@#$%^&*()+{}|\"<>?~":
                         chord("shift+" + special.get(ch, ch.lower()))
                     else:
                         chord(special.get(ch, ch))

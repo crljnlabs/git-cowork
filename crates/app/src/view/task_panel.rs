@@ -35,6 +35,10 @@ pub struct TaskEditor {
     saved_body: String,
     body_save: Option<Task<()>>,
     copied: Option<Task<()>>,
+    /// Focus at the last render: leaving a field saves it. (InputState's
+    /// Focus/Blur events didn't arrive in a real-input test, so this checks itself.)
+    title_focused: bool,
+    body_focused: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -74,12 +78,28 @@ impl HistoryView {
             return;
         }
         let e = self.task_editor.as_mut().unwrap();
-        if !e.title.focus_handle(cx).is_focused(window) && task.title != e.saved_title {
+        let (title_now, body_now) = (e.title.focus_handle(cx).is_focused(window), e.body.focus_handle(cx).is_focused(window));
+        let (left_title, left_body) = (e.title_focused && !title_now, e.body_focused && !body_now);
+        e.title_focused = title_now;
+        e.body_focused = body_now;
+        if left_title {
+            self.save_task_title(window, cx);
+        }
+        if left_body {
+            self.save_task_body(cx);
+        }
+        if left_title || left_body {
+            // `task` predates the save; compare again on the next frame.
+            cx.notify();
+            return;
+        }
+        let Some(e) = self.task_editor.as_mut() else { return };
+        if !title_now && task.title != e.saved_title {
             e.saved_title = task.title.clone();
             let t = task.title.clone();
             e.title.update(cx, |s, cx| s.set_value(t, window, cx));
         }
-        if !e.body.focus_handle(cx).is_focused(window) && e.body_save.is_none() && task.body != e.saved_body {
+        if !body_now && e.body_save.is_none() && task.body != e.saved_body {
             e.saved_body = task.body.clone();
             let b = task.body.clone();
             e.body.update(cx, |s, cx| s.set_value(b, window, cx));
@@ -124,6 +144,8 @@ impl HistoryView {
             saved_title: task.title.clone(),
             saved_body: task.body.clone(),
             body_save: None,
+            title_focused: false,
+            body_focused: false,
             copied: None,
             _subs: subs,
         }
@@ -225,9 +247,27 @@ impl HistoryView {
             return;
         }
         let parent = format!("tasks/{}", e.id);
+        let id = e.id.clone();
+        let saved = e.comment.read(cx).value().to_string();
         e.comment.update(cx, |s, cx| s.set_value("", window, cx));
         self.cowork.drafts.remove(&parent);
-        self.add_comment(&parent, &body, cx);
+        self.add_comment(
+            &parent,
+            &body,
+            Box::new(move |this, r, window, cx| {
+                // Not written: put the text back so nothing is lost.
+                if r.is_err() {
+                    match this.task_editor.as_ref().filter(|e| e.id == id) {
+                        Some(e) if e.comment.read(cx).value().is_empty() => e.comment.update(cx, |s, cx| s.set_value(saved, window, cx)),
+                        Some(_) => {}
+                        None => {
+                            this.cowork.drafts.entry(format!("tasks/{id}")).or_insert(saved);
+                        }
+                    }
+                }
+            }),
+            cx,
+        );
     }
 
     fn copy_text(&mut self, s: String, cx: &mut Context<Self>) {

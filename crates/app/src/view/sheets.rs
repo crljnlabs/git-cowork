@@ -273,12 +273,35 @@ impl HistoryView {
                     labels,
                     body,
                 };
-                self.sheet = None;
-                let id = self.create_task(draft, cx);
-                self.open_diff = None;
-                self.center = super::CenterMode::Board;
-                self.cowork_selection = Some(super::cowork::CoworkSelection::Task(id));
-                window.focus(&self.focus, cx);
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = true;
+                    s.error = None;
+                }
+                self.create_task(
+                    draft,
+                    |id| -> super::cowork::WriteDone {
+                        Box::new(move |this, r, window, cx| match r {
+                            Err(e) => {
+                                // The sheet stays open, so nothing typed is lost.
+                                if let Some(s) = this.sheet.as_mut() {
+                                    s.running = false;
+                                    s.error = Some(format!("Couldn't save the task. {e}"));
+                                }
+                            }
+                            Ok(()) => {
+                                if let Some(s) = this.sheet.as_mut() {
+                                    s.running = false;
+                                }
+                                this.close_sheet(window, cx);
+                                this.open_diff = None;
+                                this.center = super::CenterMode::Board;
+                                this.cowork_selection = Some(super::cowork::CoworkSelection::Task(id));
+                                cx.notify();
+                            }
+                        })
+                    },
+                    cx,
+                );
                 cx.notify();
             }
             SheetKind::NewBranch { from, .. } => self.run_sheet("Create branch", move |root| refs::create_branch(root, &v0, &from, check), |_, _, _| {}, window, cx),

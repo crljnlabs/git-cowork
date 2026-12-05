@@ -305,7 +305,7 @@ impl HistoryView {
             board: board::BoardFilter::default(),
             task_editor: None,
         };
-        view.start_cowork(cx);
+        view.start_cowork(window, cx);
         if let Some(h) = first {
             view.select(h, cx);
         }
@@ -1830,9 +1830,6 @@ impl HistoryView {
     // ------------------------------------------------------------ status bar
 
     fn statusbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let item = |ic: &'static str, s: String| {
-            div().flex().items_center().gap(px(5.)).child(icon(ic, 11., p.secondary)).child(text(s, 11., p.secondary))
-        };
         div()
             .flex()
             .flex_none()
@@ -1846,7 +1843,7 @@ impl HistoryView {
             .child(div().flex_1())
             .border_t_1()
             .border_color(p.separator)
-            .child(item("refresh-cw", "Tasks synced now".into()))
+            .child(self.cowork_sync_status(p, cx))
             .child({
                 // StatusBar.upstream: "↑2 ↓1 origin/main", a check when in
                 // sync, "No upstream" on a branch without one.

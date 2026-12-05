@@ -19,6 +19,8 @@ done
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app="${APP:-$root/target/release/git-cowork}"
 export GIT_COWORK_NO_RECENT=1
+# Never sync task refs with a remote from a snapshot.
+export GIT_COWORK_NO_SYNC=1
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 args=""
@@ -35,7 +37,8 @@ sleep 1
 kill \$p
 INNER
 chmod +x "$tmp/inner.sh"
-# --no-lockscreen: a locked login session would otherwise lock this one too.
+# --no-lockscreen: without it the hidden session showed a lock screen while the
+# login session was locked (inferred: it went away with this flag).
 timeout 90 dbus-run-session kwin_wayland --virtual --no-lockscreen --socket "gc-snapshot-$$" \
   --width "${size%x*}" --height "${size#*x}" --scale "$scale" \
   --exit-with-session "$tmp/inner.sh" > "$tmp/kwin.log" 2>&1 || true

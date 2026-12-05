@@ -3,9 +3,11 @@
 //! once (optimistic) and are written as commits in the background, one at a
 //! time; after each write the ref is synced with the remote.
 
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use git_cowork_core::cowork::edit::{self, CoworkWrite, TaskChange, TaskDraft};
@@ -19,6 +21,16 @@ use super::HistoryView;
 pub enum CoworkSelection {
     Task(String),
     Review(String),
+}
+
+/// Told whether a write landed: Err carries the message.
+pub type WriteDone = Box<dyn FnOnce(&mut HistoryView, Result<(), String>, &mut Window, &mut Context<HistoryView>)>;
+
+/// A write waiting for the one before it (CoworkStore.writeChain: in call order).
+struct QueuedWrite {
+    write: CoworkWrite,
+    token: u64,
+    done: Option<WriteDone>,
 }
 
 /// An edit already shown in `snapshot`, kept until its commit lands so a
@@ -48,8 +60,11 @@ pub struct Cowork {
     tip: Option<String>,
     pending: Vec<Pending>,
     next_token: u64,
-    /// Writes and syncs take this in the background, so they run one at a time.
-    lock: Arc<Mutex<()>>,
+    /// Writes run one at a time, in call order.
+    queue: VecDeque<QueuedWrite>,
+    writing: bool,
+    /// For write callbacks that need the window (closing a sheet, focus).
+    window: Option<AnyWindowHandle>,
     reload_task: Option<Task<()>>,
     sync_task: Option<Task<()>>,
     timer: Option<Task<()>>,
@@ -73,7 +88,9 @@ impl Cowork {
             tip: None,
             pending: Vec::new(),
             next_token: 0,
-            lock: Arc::new(Mutex::new(())),
+            queue: VecDeque::new(),
+            writing: false,
+            window: None,
             reload_task: None,
             sync_task: None,
             timer: None,
@@ -153,7 +170,8 @@ pub fn display_name(m: &TeamMember) -> String {
 impl HistoryView {
     /// RepoModel.load's cowork part: identity, remote, first read, then the
     /// sync timer (every 60 s while the window is open).
-    pub(super) fn start_cowork(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_cowork(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cowork.window = Some(window.window_handle());
         let root = self.repo.path.clone();
         let authors = known_authors(&self.repo);
         self.cowork.known_authors = authors;
@@ -181,10 +199,10 @@ impl HistoryView {
                 this.cowork.remote = remote;
                 this.cowork.repo_id = repo_id;
                 this.reload_cowork(false, cx);
-                if std::env::var_os("GIT_COWORK_NO_SYNC").is_none() {
+                if sync_enabled() {
                     this.sync_cowork(cx);
-                    this.start_cowork_timer(cx);
                 }
+                this.start_cowork_timer(cx);
             })
             .ok();
         }));
@@ -198,9 +216,14 @@ impl HistoryView {
                 else {
                     return;
                 };
-                if due {
-                    this.update(cx, |this, cx| this.sync_cowork(cx)).ok();
-                }
+                // Also redraws "Tasks synced 2m ago".
+                this.update(cx, |this, cx| {
+                    if due && sync_enabled() {
+                        this.sync_cowork(cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
             }
         }));
     }
@@ -209,14 +232,12 @@ impl HistoryView {
     /// still being written are applied on top.
     pub(super) fn reload_cowork(&mut self, force: bool, cx: &mut Context<Self>) {
         let repo = self.cowork.repo.clone();
-        let lock = self.cowork.lock.clone();
         let known = self.cowork.tip.clone();
         let loaded = self.cowork.loaded;
         self.cowork.reload_task = Some(cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
                 .spawn(async move {
-                    let _guard = lock.lock();
                     let tip = repo.tip();
                     if tip == known && loaded && !force {
                         return None;
@@ -255,16 +276,9 @@ impl HistoryView {
         }
         self.cowork.syncing = true;
         let repo = self.cowork.repo.clone();
-        let lock = self.cowork.lock.clone();
         cx.notify();
         self.cowork.sync_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let _guard = lock.lock();
-                    repo.sync(&remote)
-                })
-                .await;
+            let result = cx.background_executor().spawn(async move { repo.sync(&remote) }).await;
             this.update(cx, |this, cx| {
                 this.cowork.syncing = false;
                 this.cowork.last_sync = Some(Instant::now());
@@ -283,12 +297,14 @@ impl HistoryView {
         }));
     }
 
-    /// CoworkStore.write: shows `optimistic` at once, writes the commit in the
-    /// background, reloads, then syncs.
+    /// CoworkStore.write: shows `optimistic` at once and queues the commit;
+    /// writes run one at a time in call order, then the ref is synced.
+    /// `done` hears whether it landed (the sheet stays open, a comment comes back).
     pub(super) fn write_cowork(
         &mut self,
         w: CoworkWrite,
         optimistic: Option<Arc<dyn Fn(&mut CoworkSnapshot) + Send + Sync>>,
+        done: Option<WriteDone>,
         cx: &mut Context<Self>,
     ) {
         self.cowork.next_token += 1;
@@ -297,28 +313,50 @@ impl HistoryView {
             change(&mut self.cowork.snapshot);
             self.cowork.pending.push(Pending { token, change });
         }
-        let repo = self.cowork.repo.clone();
-        let lock = self.cowork.lock.clone();
+        self.cowork.queue.push_back(QueuedWrite { write: w, token, done });
+        self.next_cowork_write(cx);
         cx.notify();
+    }
+
+    fn next_cowork_write(&mut self, cx: &mut Context<Self>) {
+        if self.cowork.writing {
+            return;
+        }
+        let Some(QueuedWrite { write, token, done }) = self.cowork.queue.pop_front() else { return };
+        self.cowork.writing = true;
+        let repo = self.cowork.repo.clone();
+        let handle = self.cowork.window;
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let _guard = lock.lock();
-                    repo.apply(&w)
-                })
-                .await;
-            this.update(cx, |this, cx| {
+            let result = cx.background_executor().spawn(async move { repo.apply(&write).map(|_| ()).map_err(|e| e.0) }).await;
+            let finish = |this: &mut HistoryView, cx: &mut Context<HistoryView>| {
+                this.cowork.writing = false;
                 this.cowork.pending.retain(|p| p.token != token);
-                if let Err(e) = &result {
-                    this.cowork.sync_error = Some(e.0.clone());
+                match &result {
+                    Err(e) => this.cowork.sync_error = Some(e.clone()),
+                    Ok(()) if this.cowork.sync_error.as_deref().is_some_and(|e| e.starts_with("Couldn't save")) => this.cowork.sync_error = None,
+                    Ok(()) => {}
                 }
                 this.reload_cowork(true, cx);
-                if result.is_ok() && std::env::var_os("GIT_COWORK_NO_SYNC").is_none() {
+                if result.is_ok() && sync_enabled() {
                     this.schedule_cowork_push(cx);
                 }
-            })
-            .ok();
+                this.next_cowork_write(cx);
+            };
+            match (done, handle) {
+                (Some(done), Some(handle)) => {
+                    let r = result.clone();
+                    cx.update_window(handle, |_, window, app| {
+                        this.update(app, |this, cx| {
+                            finish(this, cx);
+                            done(this, r, window, cx);
+                        })
+                    })
+                    .ok();
+                }
+                _ => {
+                    this.update(cx, |this, cx| finish(this, cx)).ok();
+                }
+            }
         })
         .detach();
     }
@@ -334,13 +372,45 @@ impl HistoryView {
         }));
     }
 
+    /// StatusBar's CoworkSyncStatus: "Tasks synced 2m ago", "Syncing tasks…",
+    /// or "Task sync failed". Click to sync now.
+    pub(super) fn cowork_sync_status(&self, p: &crate::theme::Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::{icon, text};
+        let c = &self.cowork;
+        let (ic, color, label) = if c.syncing {
+            ("loader-circle", p.tertiary, "Syncing tasks…".to_string())
+        } else if c.sync_error.is_some() {
+            ("triangle-alert", p.modified, "Task sync failed".to_string())
+        } else if let Some(t) = c.last_sync {
+            let ago = t.elapsed().as_secs();
+            let when = match ago {
+                0..60 => "now".to_string(),
+                60..3600 => format!("{}m ago", ago / 60),
+                3600..86_400 => format!("{}h ago", ago / 3600),
+                _ => format!("{}d ago", ago / 86_400),
+            };
+            ("refresh-cw", p.tertiary, format!("Tasks synced {when}"))
+        } else {
+            ("refresh-cw", p.tertiary, "Tasks not synced".to_string())
+        };
+        let syncing = c.syncing;
+        div()
+            .id("cowork-sync")
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .when(!syncing, |d| d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.sync_cowork(cx))))
+            .child(icon(ic, 11., color))
+            .child(text(label, 11., p.secondary))
+    }
+
     // ------------------------------------------------------------ edits (CoworkEdits.swift)
 
-    pub(super) fn create_task(&mut self, draft: TaskDraft, cx: &mut Context<Self>) -> String {
+    /// CoworkStore.createTask: written first, shown after (the sheet waits).
+    /// `done` gets the new task's id.
+    pub(super) fn create_task(&mut self, draft: TaskDraft, done: impl FnOnce(String) -> WriteDone, cx: &mut Context<Self>) {
         let (t, w) = edit::new_task(draft, &self.cowork.me.email, &self.cowork.snapshot, Date::now());
-        let id = t.id.clone();
-        self.write_cowork(w, Some(Arc::new(move |s: &mut CoworkSnapshot| s.tasks.push(t.clone()))), cx);
-        id
+        self.write_cowork(w, None, Some(done(t.id)), cx);
     }
 
     /// Changes one task as stored at the tip (fields changed meanwhile stay).
@@ -371,6 +441,7 @@ impl HistoryView {
                     }
                 }
             })),
+            None,
             cx,
         );
     }
@@ -380,17 +451,13 @@ impl HistoryView {
         let comments = self.cowork.comments_on(&t.comment_parent()).to_vec();
         let w = edit::delete_task(&t, &comments, &self.cowork.me.email, Date::now());
         let id = t.id.clone();
-        self.write_cowork(w, Some(Arc::new(move |s: &mut CoworkSnapshot| s.tasks.retain(|t| t.id != id))), cx);
+        self.write_cowork(w, Some(Arc::new(move |s: &mut CoworkSnapshot| s.tasks.retain(|t| t.id != id))), None, cx);
     }
 
-    pub(super) fn add_comment(&mut self, parent: &str, body: &str, cx: &mut Context<Self>) {
-        let (c, w) = edit::comment(parent, body, &self.cowork.me, Date::now());
-        let parent = parent.to_string();
-        self.write_cowork(
-            w,
-            Some(Arc::new(move |s: &mut CoworkSnapshot| s.comments.entry(parent.clone()).or_default().push(c.clone()))),
-            cx,
-        );
+    /// CoworkStore.addComment; `done` hears whether it was written.
+    pub(super) fn add_comment(&mut self, parent: &str, body: &str, done: WriteDone, cx: &mut Context<Self>) {
+        let (_, w) = edit::comment(parent, body, &self.cowork.me, Date::now());
+        self.write_cowork(w, None, Some(done), cx);
     }
 
     /// BoardActions.move: lands on top of the new column.
@@ -431,4 +498,9 @@ fn known_authors(repo: &git_cowork_core::git::Repo) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Off with GIT_COWORK_NO_SYNC=1 (snapshots, tests); the Mac's coworkAutoSync.
+pub fn sync_enabled() -> bool {
+    std::env::var_os("GIT_COWORK_NO_SYNC").is_none()
 }
