@@ -81,7 +81,7 @@ impl HistoryView {
         }
     }
 
-    fn checkout_local(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn checkout_local(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.other_worktree(&name) {
             self.open_worktree_here(path, cx);
             return;
@@ -89,7 +89,7 @@ impl HistoryView {
         self.undoable("Checkout", move |root| branch::checkout_local(root, &name), window, cx);
     }
 
-    fn checkout_remote(&mut self, remote_ref: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn checkout_remote(&mut self, remote_ref: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, local)) = names::split_remote(&remote_ref, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string())) else { return };
         if let Some(path) = self.other_worktree(&local) {
             self.open_worktree_here(path, cx);

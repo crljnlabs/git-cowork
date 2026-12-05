@@ -16,12 +16,14 @@ use crate::theme::Palette;
 
 pub struct Search {
     pub input: Entity<InputState>,
+    /// The same field on the board: "Search tasks" (RepoModel.taskQuery).
+    pub task_input: Entity<InputState>,
     pub query: CommitQuery,
     /// Result of the last history search: its key and the commits found.
     pub found: Option<(String, HashSet<String>)>,
     pub running: bool,
     task: Option<Task<()>>,
-    _sub: Subscription,
+    _subs: Vec<Subscription>,
 }
 
 impl Search {
@@ -32,7 +34,13 @@ impl Search {
                 this.search_changed(cx);
             }
         });
-        Search { input, query: CommitQuery::default(), found: None, running: false, task: None, _sub: sub }
+        let task_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks"));
+        let task_sub = cx.subscribe_in(&task_input, window, |_, _, e: &InputEvent, _, cx| {
+            if let InputEvent::Change = e {
+                cx.notify();
+            }
+        });
+        Search { input, task_input, query: CommitQuery::default(), found: None, running: false, task: None, _subs: vec![sub, task_sub] }
     }
 
     pub fn filtering(&self) -> bool {
@@ -92,7 +100,9 @@ impl HistoryView {
     }
 
     pub(super) fn search_field(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_text = !self.search.input.read(cx).value().is_empty();
+        let board = self.center == super::CenterMode::Board;
+        let input = if board { self.search.task_input.clone() } else { self.search.input.clone() };
+        let has_text = !input.read(cx).value().is_empty();
         div()
             .flex()
             .items_center()
@@ -105,17 +115,21 @@ impl HistoryView {
             .bg(p.control)
             .text_size(px(13.))
             .child(icon("search", 14., p.secondary))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search.input)))
+            .child(div().flex_1().min_w_0().child(Input::new(&input)))
             .when(has_text, |d| {
                 d.child(
                     div()
                         .id("search-clear")
                         .cursor_pointer()
                         .child(icon("circle-x", 14., p.secondary))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.search.input.update(cx, |s, cx| s.set_value("", window, cx));
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            input.update(cx, |s, cx| s.set_value("", window, cx));
                             // set_value doesn't send Change.
-                            this.search_changed(cx);
+                            if board {
+                                cx.notify();
+                            } else {
+                                this.search_changed(cx);
+                            }
                         })),
                 )
             })

@@ -1,8 +1,12 @@
 //! The history window: toolbar, tab row, sidebar, commit table with graph,
 //! commit inspector and status bar. Layout and sizes follow the Mac app.
 
+mod board;
 mod changes;
+mod cowork;
+mod cowork_parts;
 mod log_panel;
+mod task_panel;
 mod menu;
 mod remote;
 mod context;
@@ -81,6 +85,21 @@ pub struct HistoryView {
     search: search::Search,
     /// Diff shown side by side (DiffMode.split).
     diff_split: bool,
+    /// History, Board or Reviews (RepoModel.centerMode).
+    center: CenterMode,
+    /// Tasks and reviews on refs/cowork/main.
+    cowork: cowork::Cowork,
+    cowork_selection: Option<cowork::CoworkSelection>,
+    board: board::BoardFilter,
+    /// The text fields of the selected task.
+    task_editor: Option<task_panel::TaskEditor>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CenterMode {
+    History,
+    Board,
+    Reviews,
 }
 
 /// RepoView.Layout: column widths, close to GitKraken's defaults.
@@ -136,7 +155,8 @@ actions!(
     history,
     [
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
-        PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository
+        PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
+        ShowReviews, NewTask
     ]
 );
 
@@ -216,6 +236,7 @@ enum SelKey {
 impl HistoryView {
     pub fn new(repo: Repo, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rows = build_rows(&repo, None);
+        let repo_path = repo.path.clone();
         let graph_width = graph_width(&rows);
         let head_commit = start
             .select_commit
@@ -278,7 +299,13 @@ impl HistoryView {
             sheet: None,
             search,
             diff_split: start.split,
+            center: CenterMode::History,
+            cowork: cowork::Cowork::new(repo_path),
+            cowork_selection: None,
+            board: board::BoardFilter::default(),
+            task_editor: None,
         };
+        view.start_cowork(cx);
         if let Some(h) = first {
             view.select(h, cx);
         }
@@ -350,6 +377,17 @@ impl HistoryView {
             }
             Some("sheet-rename") => view.open_sheet(sheets::SheetKind::RenameBranch("claude/fix-login".into()), window, cx),
             Some("sheet-remote") => view.open_sheet(sheets::SheetKind::AddRemote { then_push: None }, window, cx),
+            Some(d) if d.starts_with("board") => {
+                view.center = CenterMode::Board;
+                // board:CW-xxxx selects that task.
+                if let Some(id) = d.strip_prefix("board:") {
+                    view.cowork_selection = Some(cowork::CoworkSelection::Task(id.to_string()));
+                }
+            }
+            Some(d) if d.starts_with("new-task") => {
+                view.center = CenterMode::Board;
+                view.new_task_sheet(git_cowork_core::cowork::models::TaskStatus::Todo, window, cx);
+            }
             Some("fetch-log") => {
                 view.show_log = true;
                 view.fetch(window, cx);
@@ -512,6 +550,19 @@ impl HistoryView {
         self.close_diff(cx);
     }
 
+    /// History | Board | Reviews. Leaving the board saves the open task.
+    fn set_center(&mut self, mode: CenterMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.center == mode && self.open_diff.is_none() {
+            return;
+        }
+        self.open_diff = None;
+        self.center = mode;
+        if mode != CenterMode::Board {
+            self.close_task_editor(window, cx);
+        }
+        cx.notify();
+    }
+
     fn toggle_appearance(&mut self, _: &ToggleAppearance, window: &mut Window, cx: &mut Context<Self>) {
         let dark = self.palette(window).dark;
         self.force_dark = Some(!dark);
@@ -540,6 +591,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-t", OpenTerminal, Some("History")),
         KeyBinding::new("ctrl-alt-e", OpenEditor, Some("History")),
         KeyBinding::new("ctrl-o", OpenRepository, Some("History")),
+        KeyBinding::new("ctrl-1", ShowHistory, Some("History")),
+        KeyBinding::new("ctrl-2", ShowBoard, Some("History")),
+        KeyBinding::new("ctrl-3", ShowReviews, Some("History")),
+        KeyBinding::new("ctrl-shift-t", NewTask, Some("History")),
     ]);
 }
 
@@ -565,6 +620,21 @@ impl Render for HistoryView {
         let total = f32::from(window.viewport_size().width);
         let (sidebar_w, inspector_w) = fitted(total, self.sidebar_ideal, self.inspector_ideal, self.sidebar_visible);
         self.inspector_w = inspector_w;
+        self.sync_task_editor(window, cx);
+        let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };
+        let (center, inspector) = match (self.center, self.open_diff.is_some()) {
+            (_, true) => (self.diff_pane(&p, cx), self.inspector(&p, window, cx)),
+            (CenterMode::History, false) => (self.table(&p, cx).into_any_element(), self.inspector(&p, window, cx)),
+            (CenterMode::Board, false) => (self.board_view(center_w, &p, cx), self.board_inspector(window, &p, cx)),
+            (CenterMode::Reviews, false) => (
+                div()
+                    .flex()
+                    .flex_1()
+                    .child(changes::empty_state("message-square-text", "Reviews are coming next", None, &p))
+                    .into_any_element(),
+                div().into_any_element(),
+            ),
+        };
         div()
             .id("history-root")
             .key_context("History")
@@ -583,7 +653,10 @@ impl Render for HistoryView {
             // sheet or alert is up.
             .on_action(cx.listener(|this, _: &Fetch, window, cx| this.shortcut(window, cx, |this, window, cx| this.fetch(window, cx))))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                this.shortcut(window, cx, |this, window, cx| this.search.input.update(cx, |s, cx| s.focus(window, cx)))
+                this.shortcut(window, cx, |this, window, cx| {
+                    let input = if this.center == CenterMode::Board { this.search.task_input.clone() } else { this.search.input.clone() };
+                    input.update(cx, |s, cx| s.focus(window, cx))
+                })
             }))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| this.shortcut(window, cx, |this, _, cx| this.refresh(changes::Refresh::All, cx))))
             .on_action(cx.listener(|this, _: &PullAction, window, cx| {
@@ -607,6 +680,15 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &OpenTerminal, window, cx| this.shortcut(window, cx, |this, _, cx| this.open_terminal(cx))))
             .on_action(cx.listener(|this, _: &OpenEditor, window, cx| this.shortcut(window, cx, |this, _, cx| this.open_editor(cx))))
             .on_action(cx.listener(|this, _: &OpenRepository, window, cx| this.shortcut(window, cx, |this, _, cx| this.choose_repository(cx))))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::History, window, cx))))
+            .on_action(cx.listener(|this, _: &ShowBoard, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Board, window, cx))))
+            .on_action(cx.listener(|this, _: &ShowReviews, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Reviews, window, cx))))
+            .on_action(cx.listener(|this, _: &NewTask, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| {
+                    this.set_center(CenterMode::Board, window, cx);
+                    this.new_task_sheet(git_cowork_core::cowork::models::TaskStatus::Todo, window, cx)
+                })
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -624,14 +706,14 @@ impl Render for HistoryView {
                     .when(self.sidebar_visible, |d| {
                         d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, cx))).child(hairline_v(&p))
                     })
-                    .child(if self.open_diff.is_some() { self.diff_pane(&p, cx) } else { self.table(&p, cx).into_any_element() })
+                    .child(center)
                     .child(hairline_v(&p))
-                    .child(div().w(px(inspector_w)).flex_none().h_full().child(self.inspector(&p, window, cx))),
+                    .child(div().w(px(inspector_w)).flex_none().h_full().child(inspector)),
             )
             .when(self.show_log, |d| d.child(div().h(px(1.)).bg(p.separator)).child(self.log_panel(&p, cx)))
             .child(self.statusbar(&p, cx))
             .relative()
-            .children(self.sheet_overlay(&p, cx))
+            .children(self.sheet_overlay(&p, window, cx))
             .children(self.menu_overlay(&p, cx))
             .children(self.confirm_overlay(&p, cx))
     }
@@ -662,8 +744,11 @@ impl HistoryView {
                         .child(icon("chevron-down", 11., p.secondary)),
                 )
         };
-        let segment = |name: &'static str, ic: &'static str, on: bool| {
+        let center = self.center;
+        let segment = |name: &'static str, ic: &'static str, mode: CenterMode| {
+            let on = center == mode;
             div()
+                .id(name)
                 .flex()
                 .items_center()
                 .gap(px(5.))
@@ -671,7 +756,8 @@ impl HistoryView {
                 .px(px(9.))
                 .rounded(px(6.))
                 .when(on, |d| d.bg(p.selection))
-                .when(!on, |d| d.hover(|s| s.bg(p.hover)))
+                .when(!on, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_center(mode, window, cx)))
                 .child(icon(ic, 13., if on { p.accent } else { p.secondary }))
                 .child(
                     text(name, 13., if on { p.readable_tint(p.accent) } else { p.text })
@@ -784,9 +870,9 @@ impl HistoryView {
                     .p(px(2.))
                     .rounded(px(8.))
                     .bg(p.control)
-                    .child(segment("History", "git-fork", true))
-                    .child(segment("Board", "kanban", false))
-                    .child(segment("Reviews", "message-square-text", false)),
+                    .child(segment("History", "git-fork", CenterMode::History))
+                    .child(segment("Board", "kanban", CenterMode::Board))
+                    .child(segment("Reviews", "message-square-text", CenterMode::Reviews)),
             )
             .child(div().flex_1())
             .child(tool("tb-fetch", "Fetch", "refresh-cw", 0, !busy).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))

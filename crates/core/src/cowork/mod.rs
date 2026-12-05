@@ -33,6 +33,7 @@
 //! }
 //! ```
 
+pub mod board;
 pub mod codec;
 pub mod date;
 pub mod edit;

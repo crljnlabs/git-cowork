@@ -1,0 +1,794 @@
+//! TaskPanel.swift, TaskFields.swift, CommentThread.swift: the inspector for a
+//! selected task. Every change is one commit on the cowork ref, so the title
+//! saves on Enter or when it loses focus, the description also 4 s after
+//! typing stops, never per keystroke.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::cowork::Date;
+use git_cowork_core::cowork::models::{CoworkComment, CoworkTask, TaskStatus, TeamMember};
+use git_cowork_core::names;
+
+use super::changes::{neutral_button, primary_button};
+use super::cowork::{CoworkSelection, display_name};
+use super::cowork_parts::{avatar, label_color, status_style};
+use super::menu::{MenuItem, sections};
+use super::{HistoryView, icon, text};
+use crate::theme::{self, Palette, alpha, metrics as m};
+
+const LABEL_WIDTH: f32 = 72.;
+
+/// The text fields of the open task, kept while it stays selected.
+pub struct TaskEditor {
+    pub id: String,
+    title: Entity<InputState>,
+    body: Entity<TextareaState>,
+    label: Entity<InputState>,
+    comment: Entity<TextareaState>,
+    /// What this panel last wrote, so a save that fires twice writes once.
+    saved_title: String,
+    saved_body: String,
+    body_save: Option<Task<()>>,
+    copied: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+/// "5. Dec 2026 at 04:10" in local time (Formatters.full).
+pub fn full_date(d: Date) -> String {
+    use chrono::{Local, TimeZone};
+    match Local.timestamp_opt(d.unix() as i64, 0).single() {
+        Some(t) => t.format("%-d. %b %Y at %H:%M").to_string(),
+        None => String::new(),
+    }
+}
+
+/// "now", "7m ago", … (Formatters.relative).
+pub fn relative_date(d: Date) -> String {
+    use chrono::{Local, TimeZone};
+    let short = Local.timestamp_opt(d.unix() as i64, 0).single().map(|t| t.format("%-d %b %y").to_string()).unwrap_or_default();
+    git_cowork_core::git::relative(d.unix() as i64, &short)
+}
+
+impl HistoryView {
+    /// Keeps `task_editor` on the selected task: builds it for a new
+    /// selection, and takes a teammate's edit unless the field is being typed in.
+    pub(super) fn sync_task_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match &self.cowork_selection {
+            Some(CoworkSelection::Task(id)) if self.center == super::CenterMode::Board => id.clone(),
+            _ => {
+                self.close_task_editor(window, cx);
+                return;
+            }
+        };
+        let Some(task) = self.cowork.task(&id).cloned() else { return };
+        if self.task_editor.as_ref().is_some_and(|e| e.id != id) {
+            self.close_task_editor(window, cx);
+        }
+        if self.task_editor.is_none() {
+            self.task_editor = Some(self.new_task_editor(&task, window, cx));
+            return;
+        }
+        let e = self.task_editor.as_mut().unwrap();
+        if !e.title.focus_handle(cx).is_focused(window) && task.title != e.saved_title {
+            e.saved_title = task.title.clone();
+            let t = task.title.clone();
+            e.title.update(cx, |s, cx| s.set_value(t, window, cx));
+        }
+        if !e.body.focus_handle(cx).is_focused(window) && e.body_save.is_none() && task.body != e.saved_body {
+            e.saved_body = task.body.clone();
+            let b = task.body.clone();
+            e.body.update(cx, |s, cx| s.set_value(b, window, cx));
+        }
+    }
+
+    fn new_task_editor(&mut self, task: &CoworkTask, window: &mut Window, cx: &mut Context<Self>) -> TaskEditor {
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Task title").default_value(task.title.clone()));
+        let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Add a description").auto_grow(4, 24).default_value(task.body.clone()));
+        let label = cx.new(|cx| InputState::new(window, cx).placeholder("Add label"));
+        let draft = self.cowork.drafts.get(&task.comment_parent()).cloned().unwrap_or_default();
+        let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a comment").rows(3).default_value(draft));
+        let subs = vec![
+            cx.subscribe_in(&title, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_task_title(window, cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&body, window, |this, _, e: &InputEvent, _, cx| match e {
+                InputEvent::Change => this.schedule_body_save(cx),
+                InputEvent::Blur => this.save_task_body(cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&label, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::PressEnter { .. } => {
+                    let v = this.task_editor.as_ref().map(|e| e.label.read(cx).value().to_string()).unwrap_or_default();
+                    this.add_labels(&v, window, cx);
+                }
+                InputEvent::Focus | InputEvent::Blur | InputEvent::Change => cx.notify(),
+            }),
+            cx.subscribe_in(&comment, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::PressEnter { secondary: true, .. } => this.send_comment(window, cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                _ => {}
+            }),
+        ];
+        TaskEditor {
+            id: task.id.clone(),
+            title,
+            body,
+            label,
+            comment,
+            saved_title: task.title.clone(),
+            saved_body: task.body.clone(),
+            body_save: None,
+            copied: None,
+            _subs: subs,
+        }
+    }
+
+    /// Saves what was typed and keeps an unsent comment as a draft.
+    pub(super) fn close_task_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.task_editor.is_none() {
+            return;
+        }
+        self.save_task_title(window, cx);
+        self.save_task_body(cx);
+        if let Some(e) = self.task_editor.take() {
+            let draft = e.comment.read(cx).value().to_string();
+            let parent = format!("tasks/{}", e.id);
+            if draft.trim().is_empty() {
+                self.cowork.drafts.remove(&parent);
+            } else {
+                self.cowork.drafts.insert(parent, draft);
+            }
+        }
+    }
+
+    fn save_task_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.task_editor.as_mut() else { return };
+        let raw = e.title.read(cx).value().to_string();
+        let t = raw.replace('\n', " ").trim().to_string();
+        if t.is_empty() {
+            let back = e.saved_title.clone();
+            e.title.update(cx, |s, cx| s.set_value(back, window, cx));
+            return;
+        }
+        if t == e.saved_title {
+            return;
+        }
+        e.saved_title = t.clone();
+        let id = e.id.clone();
+        self.update_task(&id, move |task| task.title = t.clone(), cx);
+    }
+
+    fn schedule_body_save(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.task_editor.as_mut() else { return };
+        if e.body.read(cx).value() == e.saved_body.as_str() {
+            return;
+        }
+        e.body_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            this.update(cx, |this, cx| this.save_task_body(cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    fn save_task_body(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.task_editor.as_mut() else { return };
+        e.body_save = None;
+        let b = e.body.read(cx).value().to_string();
+        if b == e.saved_body {
+            return;
+        }
+        e.saved_body = b.clone();
+        let id = e.id.clone();
+        self.update_task(&id, move |task| task.body = b.clone(), cx);
+    }
+
+    /// LabelEditor.add: comma-separated, reusing the spelling of known labels.
+    fn add_labels(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.task_editor.as_ref() else { return };
+        let id = e.id.clone();
+        e.label.update(cx, |s, cx| s.set_value("", window, cx));
+        let Some(task) = self.cowork.task(&id) else { return };
+        let known = self.cowork.all_labels();
+        let mut added: Vec<String> = Vec::new();
+        for n in raw.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            let taken = task.labels.iter().chain(added.iter()).any(|l| l.to_lowercase() == n.to_lowercase());
+            if !taken {
+                added.push(known.iter().find(|k| k.to_lowercase() == n.to_lowercase()).cloned().unwrap_or_else(|| n.to_string()));
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        self.update_task(
+            &id,
+            move |t| {
+                for n in &added {
+                    if !t.labels.iter().any(|l| l.to_lowercase() == n.to_lowercase()) {
+                        t.labels.push(n.clone());
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.task_editor.as_ref() else { return };
+        let body = e.comment.read(cx).value().trim().to_string();
+        if body.is_empty() {
+            return;
+        }
+        let parent = format!("tasks/{}", e.id);
+        e.comment.update(cx, |s, cx| s.set_value("", window, cx));
+        self.cowork.drafts.remove(&parent);
+        self.add_comment(&parent, &body, cx);
+    }
+
+    fn copy_text(&mut self, s: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(s));
+        if let Some(e) = self.task_editor.as_mut() {
+            e.copied = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+                this.update(cx, |this, cx| {
+                    if let Some(e) = this.task_editor.as_mut() {
+                        e.copied = None;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Show in History: the branch's commit, selected in the graph.
+    fn show_in_history(&mut self, sha: String, cx: &mut Context<Self>) {
+        self.center = super::CenterMode::History;
+        self.open_diff = None;
+        if let Some(i) = self.repo.commits.iter().position(|c| c.id == sha)
+            && let Some(r) = self.rows.row_of_commit(i)
+        {
+            self.select(r, cx);
+            self.scroll.scroll_to_item(r, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ render
+
+    pub(super) fn task_panel(&self, id: &str, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(task) = self.cowork.task(id).cloned() else { return div().into_any_element() };
+        let Some(e) = self.task_editor.as_ref().filter(|e| e.id == id) else { return div().size_full().bg(p.content).into_any_element() };
+        let pad = px(m::PANEL_PADDING);
+
+        let more_id = task.id.clone();
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(m::PANEL_HEADER + 1.))
+            .px(pad)
+            .bg(p.panel_header)
+            .border_b_1()
+            .border_color(p.separator)
+            .child(text(task.id.clone(), 11., p.secondary).font_family(theme::MONO).font_weight(FontWeight::MEDIUM))
+            .child(div().flex_1())
+            .when(e.copied.is_some(), |d| d.child(text("Copied", 11., p.secondary)))
+            .child(
+                div()
+                    .id("task-more")
+                    .p(px(3.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon("circle-ellipsis", 16., p.secondary))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        let items = this.task_more_menu(&more_id);
+                        this.open_menu(point(ev.position().x - px(150.), ev.position().y + px(12.)), items, cx);
+                    })),
+            );
+
+        let title_focused = e.title.focus_handle(cx).is_focused(window);
+        let title = div()
+            .text_size(px(17.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .rounded(px(5.))
+            .when(title_focused, |d| d.bg(alpha(p.text, 0.04)))
+            .child(Input::new(&e.title));
+
+        let props = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(property_row("Status", self.status_value(&task, p, cx), p))
+            .child(property_row("Assignee", self.assignee_value(&task, p, cx), p))
+            .child(property_row("Labels", self.labels_value(&task, e, window, p, cx), p))
+            .child(property_row("Repos", self.repos_value(&task, p), p))
+            .child(property_row("Branch", self.branch_value(&task, p, cx), p));
+
+        let body_focused = e.body.focus_handle(cx).is_focused(window);
+        let description = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(text("Description", 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                    .child(div().flex_1())
+                    .when(e.body_save.is_some(), |d| d.child(text("Saving…", 11., p.tertiary))),
+            )
+            .child(editor_box(body_focused, p).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(&e.body)));
+
+        let author = self.cowork.person(Some(&task.author));
+        let author_name = self.mention_name(Some(&task.author));
+        let meta = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(avatar(author.as_ref(), 14., p))
+                    .child(text(format!("Created by {author_name} · {}", full_date(task.created)), 11., p.secondary).whitespace_nowrap()),
+            )
+            .child(text(format!("Updated {}", relative_date(task.updated)), 11., p.secondary));
+
+        let comments = self.cowork.comments_on(&task.comment_parent()).to_vec();
+        let handles = self.mention_handles();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(m::PANEL_PADDING))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(text("Comments", 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                    .child(text(comments.len().to_string(), 11., p.secondary)),
+            );
+        if comments.is_empty() {
+            list = list.child(text("No comments yet", 11., p.secondary));
+        }
+        for c in &comments {
+            list = list.child(self.comment_row(c, &handles, p));
+        }
+
+        let scroll = div()
+            .id("task-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(m::SECTION_GAP))
+                    .p(pad)
+                    .child(title)
+                    .child(props)
+                    .child(description)
+                    .child(meta)
+                    .child(div().h(px(1.)).bg(p.separator))
+                    .child(list),
+            );
+
+        let comment_focused = e.comment.focus_handle(cx).is_focused(window);
+        let can_send = !e.comment.read(cx).value().trim().is_empty();
+        let composer = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(8.))
+            .p(pad)
+            .border_t_1()
+            .border_color(p.separator)
+            .child(editor_box(comment_focused, p).h(px(64.)).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(&e.comment)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(text("Ctrl+Enter to send", 11., p.tertiary))
+                    .child(div().flex_1())
+                    .child(if can_send {
+                        primary_button("comment-send", "Comment", None, p.accent, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.send_comment(window, cx)))
+                            .into_any_element()
+                    } else {
+                        primary_button("comment-send", "Comment", None, alpha(p.text, 0.12), p).cursor_default().into_any_element()
+                    }),
+            );
+
+        div().flex().flex_col().size_full().bg(p.content).child(header).child(scroll).child(composer).into_any_element()
+    }
+
+    fn task_more_menu(&self, id: &str) -> Vec<MenuItem> {
+        let Some(t) = self.cowork.task(id).cloned() else { return Vec::new() };
+        let (a, b) = (t.id.clone(), format!("{} {}", t.id, t.title));
+        let mut copy = vec![
+            MenuItem::new("Copy ID", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.copy_text(a, cx)),
+            MenuItem::new("Copy Title", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.copy_text(b, cx)),
+        ];
+        if let Some(branch) = t.branch.clone() {
+            copy.push(MenuItem::new("Copy Branch Name", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                this.copy_text(branch, cx)
+            }));
+        }
+        let del = t.id.clone();
+        sections(vec![
+            copy,
+            vec![MenuItem::new("Delete Task…", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                this.confirm_delete_task(&del, cx)
+            })],
+        ])
+    }
+
+    fn status_value(&self, task: &CoworkTask, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (ic, c) = status_style(task.status);
+        let id = task.id.clone();
+        let cur = task.status;
+        div()
+            .id("task-status")
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .cursor_pointer()
+            .child(super::cowork_parts::chip(task.status.title(), Some(ic), c, p))
+            .child(icon("chevron-down", 10., p.secondary))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                let items = TaskStatus::ALL
+                    .into_iter()
+                    .map(|s| {
+                        let id = id.clone();
+                        if s == cur {
+                            MenuItem::disabled(s.title())
+                        } else {
+                            MenuItem::new(s.title(), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                                this.update_task(&id, move |t| t.status = s, cx)
+                            })
+                        }
+                    })
+                    .collect();
+                this.open_menu(ev.position(), items, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// displayName(_:in:): "Sam Rivera", "Me (me)", "Unassigned".
+    fn mention_name(&self, email: Option<&str>) -> String {
+        match email.filter(|e| !e.is_empty()) {
+            None => "Unassigned".into(),
+            Some(e) if e.to_lowercase() == self.cowork.me.id() => format!("{} (me)", display_name(&self.cowork.me)),
+            Some(e) => self.cowork.person(Some(e)).map(|m| display_name(&m)).unwrap_or_else(|| e.to_string()),
+        }
+    }
+
+    fn assignee_value(&self, task: &CoworkTask, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let person = self.cowork.person(task.assignee.as_deref());
+        let name = self.mention_name(task.assignee.as_deref());
+        let id = task.id.clone();
+        let cur = task.assignee.as_deref().map(str::to_lowercase);
+        div()
+            .id("task-assignee")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .child(avatar(person.as_ref(), 18., p))
+            .child(text(name, 13., if task.assignee.is_none() { p.secondary } else { p.text }).whitespace_nowrap())
+            .child(icon("chevron-down", 10., p.secondary))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                let pick = |email: Option<String>, title: String| {
+                    let id = id.clone();
+                    let same = cur == email.as_deref().map(str::to_lowercase);
+                    if same {
+                        MenuItem::disabled(title)
+                    } else {
+                        MenuItem::new(title, move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.assign_task(&id, email, cx))
+                    }
+                };
+                let mut first = vec![pick(None, "Unassigned".into())];
+                let me = this.cowork.me.clone();
+                if !me.email.is_empty() {
+                    first.push(pick(Some(me.email.clone()), format!("Me ({})", display_name(&me))));
+                }
+                let others = this.cowork.others().into_iter().map(|o| pick(Some(o.email.clone()), display_name(&o))).collect();
+                let items = sections(vec![first, others]);
+                this.open_menu(ev.position(), items, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn labels_value(&self, task: &CoworkTask, e: &TaskEditor, window: &mut Window, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let mut row = div().flex().flex_wrap().items_center().gap(px(4.)).py(px(4.));
+        for l in &task.labels {
+            let color = label_color(l);
+            let fg = p.readable_tint(color);
+            let (id, l2) = (task.id.clone(), l.clone());
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(m::CHIP))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .rounded_full()
+                    .bg(alpha(color, 0.15))
+                    .child(text(l.clone(), 11., fg).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("label-x-{l}")))
+                            .size(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(alpha(color, 0.25)))
+                            .child(icon("x", 9., fg))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let l = l2.clone();
+                                this.update_task(&id, move |t| t.labels.retain(|x| x != &l), cx)
+                            })),
+                    ),
+            );
+        }
+        let focused = e.label.focus_handle(cx).is_focused(window);
+        row = row.child(
+            div()
+                .w(px(100.))
+                .h(px(m::CHIP))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_dashed()
+                .border_color(if focused { alpha(p.accent, 0.7) } else { p.separator })
+                .text_size(px(11.))
+                .child(Input::new(&e.label)),
+        );
+        let mut col = div().flex().flex_col().gap(px(6.)).child(row);
+        if focused {
+            let q = e.label.read(cx).value().trim().to_lowercase();
+            let taken: HashSet<String> = task.labels.iter().map(|l| l.to_lowercase()).collect();
+            let hits: Vec<String> = self
+                .cowork
+                .all_labels()
+                .into_iter()
+                .filter(|l| !taken.contains(&l.to_lowercase()))
+                .filter(|l| q.is_empty() || (l.to_lowercase().starts_with(&q) && l.to_lowercase() != q))
+                .take(8)
+                .collect();
+            if !hits.is_empty() {
+                let mut sug = div().flex().flex_wrap().gap(px(4.));
+                for h in hits {
+                    let h2 = h.clone();
+                    sug = sug.child(
+                        div()
+                            .id(SharedString::from(format!("label-sug-{h}")))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .h(px(m::CHIP))
+                            .px(px(8.))
+                            .rounded_full()
+                            .bg(alpha(p.text, 0.05))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(alpha(p.text, 0.10)))
+                            .child(icon("plus", 8., p.secondary))
+                            .child(text(h, 11., p.secondary))
+                            // Mouse down, not click: the field loses focus (and
+                            // this row) before a click would land.
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.add_labels(&h2, window, cx))),
+                    );
+                }
+                col = col.child(sug);
+            }
+        }
+        col.into_any_element()
+    }
+
+    /// TaskReposRow, read-only for now: sharing a task with another
+    /// repository needs CoworkHub, which isn't ported yet.
+    fn repos_value(&self, task: &CoworkTask, p: &Palette) -> AnyElement {
+        let Some(mine) = self.cowork.repo_id.clone() else {
+            return text("Needs a remote to share with other repositories", 11., p.secondary).py(px(4.)).into_any_element();
+        };
+        let mut repos = vec![mine.clone()];
+        repos.extend(task.repos.iter().filter(|r| r.to_lowercase() != mine.to_lowercase()).cloned());
+        let mut row = div().flex().flex_wrap().gap(px(4.)).py(px(4.));
+        for r in repos {
+            row = row.child(super::cowork_parts::chip(git_cowork_core::cowork::mirror::repo_name(&r), Some("folder"), super::cowork_parts::system_gray(), p));
+        }
+        row.into_any_element()
+    }
+
+    fn branch_value(&self, task: &CoworkTask, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.busy;
+        // The branch name comes from the task file: only a valid name is used.
+        let Some(branch) = names::linked_branch(task).map(str::to_string) else {
+            let locals = self.repo.locals.clone();
+            let id = task.id.clone();
+            return div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .py(px(4.))
+                .child(
+                    neutral_button("link-branch", "Link Branch ▾", p).when(!busy && !locals.is_empty(), |d| {
+                        d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            let items = locals
+                                .iter()
+                                .map(|b| {
+                                    let (id, b) = (id.clone(), b.clone());
+                                    MenuItem::new(b.clone(), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                                        this.update_task(&id, move |t| t.branch = Some(b.clone()), cx)
+                                    })
+                                })
+                                .collect();
+                            this.open_menu(ev.position(), items, cx);
+                        }))
+                    }),
+                )
+                .into_any_element();
+        };
+        let is_head = self.repo.status.branch.as_deref() == Some(branch.as_str());
+        let local = self.repo.branches.get(&branch).map(|b| b.target.clone());
+        let remote = self.repo.remote_names.iter().map(|r| format!("{r}/{branch}")).find(|r| self.repo.remotes.contains(r));
+        let found = local.is_some() || remote.is_some();
+        let worktree = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(branch.as_str()) && w.path != self.repo.path).map(|w| w.path.clone());
+        let id = task.id.clone();
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .min_w_0()
+            .child(icon(if is_head { "check" } else { "git-branch" }, 11., if is_head { p.accent } else { p.secondary }))
+            .child(div().min_w_0().overflow_hidden().child(text(branch.clone(), 12., p.text).font_family(theme::MONO).whitespace_nowrap()))
+            .when(!found, |d| d.child(text("not found", 11., p.modified)))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("unlink-branch")
+                    .p(px(3.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(icon("x", 11., p.secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| this.update_task(&id, |t| t.branch = None, cx))),
+            );
+        let mut buttons = div().flex().flex_wrap().gap(px(6.));
+        if found && !is_head {
+            let b = branch.clone();
+            let r = remote.clone();
+            let has_local = local.is_some();
+            buttons = buttons.child(neutral_button("task-checkout", "Checkout", p).when(!busy, |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| {
+                    if has_local {
+                        this.checkout_local(b.clone(), window, cx);
+                    } else if let Some(r) = r.clone() {
+                        this.checkout_remote(r, window, cx);
+                    }
+                }))
+            }));
+        }
+        let target = local.clone().or_else(|| {
+            remote.as_ref().and_then(|r| self.repo.commits.iter().find(|c| c.badges.iter().any(|b| &b.name == r)).map(|c| c.id.clone()))
+        });
+        if let Some(sha) = target {
+            buttons = buttons.child(
+                neutral_button("task-show", "Show in History", p).on_click(cx.listener(move |this, _, _, cx| this.show_in_history(sha.clone(), cx))),
+            );
+        }
+        if let Some(path) = worktree {
+            buttons = buttons.child(
+                neutral_button("task-open-wt", "Open Worktree", p).on_click(cx.listener(move |this, _, _, cx| this.open_worktree_window(path.clone(), cx))),
+            );
+        }
+        div().flex().flex_col().gap(px(6.)).py(px(4.)).min_w_0().child(line).child(buttons).into_any_element()
+    }
+
+    /// Lowercased handles of people, for @mention highlighting.
+    fn mention_handles(&self) -> HashSet<String> {
+        self.cowork
+            .people()
+            .iter()
+            .map(|m| if m.handle.is_empty() { m.email.split('@').next().unwrap_or("").to_lowercase() } else { m.handle.to_lowercase() })
+            .collect()
+    }
+
+    fn comment_row(&self, c: &CoworkComment, handles: &HashSet<String>, p: &Palette) -> AnyElement {
+        let person: Option<TeamMember> = self.cowork.person(Some(&c.author));
+        let name = person.as_ref().map(display_name).unwrap_or_else(|| c.author_name.clone());
+        div()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(avatar(person.as_ref(), 22., p))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(4.))
+                            .child(text(name, 13., p.text).font_weight(FontWeight::SEMIBOLD))
+                            .child(text(relative_date(c.created), 11., p.secondary)),
+                    )
+                    .child(div().text_size(px(13.)).text_color(p.text).child(mention_text(&c.body, handles, p))),
+            )
+            .into_any_element()
+    }
+}
+
+/// PropertyRow: a fixed-width grey label, then the value.
+fn property_row(label: &'static str, value: AnyElement, p: &Palette) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .min_h(px(m::ROW))
+        .child(div().w(px(LABEL_WIDTH)).flex_none().h(px(m::ROW)).flex().items_center().child(text(label, 11., p.secondary)))
+        .child(div().flex_1().min_w_0().min_h(px(m::ROW)).flex().items_center().child(value))
+}
+
+/// EditorBox: rounded field background, accent ring while focused.
+pub fn editor_box(focused: bool, p: &Palette) -> Div {
+    div()
+        .rounded(px(6.))
+        .bg(p.content)
+        .border(px(if focused { 2. } else { 1. }))
+        .border_color(if focused { alpha(p.accent, 0.8) } else { p.separator })
+}
+
+/// MentionText: @handles of known people in the accent color, semibold.
+fn mention_text(s: &str, handles: &HashSet<String>, p: &Palette) -> StyledText {
+    let is_word = |c: char| c.is_alphanumeric() || c == '.' || c == '_';
+    let mut highlights = Vec::new();
+    let chars: Vec<(usize, char)> = s.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (start, c) = chars[i];
+        let prev_ok = i == 0 || !is_word(chars[i - 1].1);
+        if c == '@' && prev_ok {
+            let mut j = i + 1;
+            while j < chars.len() && (is_word(chars[j].1) || chars[j].1 == '-') {
+                j += 1;
+            }
+            let mut end = j;
+            while end > i + 1 && matches!(chars[end - 1].1, '.' | '-') {
+                end -= 1;
+            }
+            let byte_end = chars.get(end).map(|x| x.0).unwrap_or(s.len());
+            let handle = &s[start + 1..byte_end];
+            if !handle.is_empty() && handles.contains(&handle.to_lowercase()) {
+                highlights.push((
+                    start..byte_end,
+                    HighlightStyle { color: Some(p.accent.into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
+                ));
+            }
+            i = j.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    StyledText::new(SharedString::from(s.to_string())).with_highlights(highlights)
+}

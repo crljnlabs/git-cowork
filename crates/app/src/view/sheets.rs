@@ -4,10 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use git_cowork_core::cowork::edit::TaskDraft;
+use git_cowork_core::cowork::models::TaskStatus;
 use git_cowork_core::names;
 use git_cowork_core::refs;
 use git_cowork_core::remote;
@@ -28,6 +30,8 @@ pub enum SheetKind {
     Stash,
     PushTarget { branch: String },
     AddRemote { then_push: Option<String> },
+    /// NewTaskSheet: title, description, status, assignee, labels.
+    NewTask { status: TaskStatus },
 }
 
 pub struct Sheet {
@@ -44,6 +48,10 @@ pub struct Sheet {
     path_edited: bool,
     error: Option<String>,
     running: bool,
+    /// New Task: the description, its status and assignee ("" = nobody).
+    area: Option<Entity<TextareaState>>,
+    status: TaskStatus,
+    assignee: String,
     _subs: Vec<Subscription>,
 }
 
@@ -91,6 +99,7 @@ impl HistoryView {
                 let free = ["origin", "upstream"].into_iter().find(|n| !self.repo.remote_names.iter().any(|r| r == n)).unwrap_or("");
                 vec![field("Name", free, window, cx), field("git@github.com:org/repo.git or https://…", "", window, cx)]
             }
+            SheetKind::NewTask { .. } => vec![field("What needs doing?", "", window, cx), field("Labels, separated by commas", "", window, cx)],
             SheetKind::AddWorktree { base } => {
                 let free = self.free_branches();
                 let is_remote = base.as_ref().is_some_and(|b| self.repo.remotes.contains(b));
@@ -123,7 +132,26 @@ impl HistoryView {
         if let Some(first) = inputs.first() {
             first.update(cx, |s, cx| s.focus(window, cx));
         }
-        self.sheet = Some(Sheet { kind, inputs, check, mode, pick, path_edited: false, error: None, running: false, _subs: subs });
+        let status = match &kind {
+            SheetKind::NewTask { status } => *status,
+            _ => TaskStatus::Todo,
+        };
+        let area = matches!(kind, SheetKind::NewTask { .. })
+            .then(|| cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(4)));
+        self.sheet = Some(Sheet {
+            kind,
+            inputs,
+            check,
+            mode,
+            pick,
+            path_edited: false,
+            error: None,
+            running: false,
+            area,
+            status,
+            assignee: String::new(),
+            _subs: subs,
+        });
         self.update_worktree_path(window, cx);
         cx.notify();
     }
@@ -201,6 +229,7 @@ impl HistoryView {
                 (names::is_valid(&v0) && v0 != *old && !taken, taken.then(|| format!("A branch named {v0} already exists.")))
             }
             SheetKind::Stash => (true, None),
+            SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::PushTarget { .. } => (names::is_valid(&v0), None),
             SheetKind::AddRemote { .. } => {
                 let taken = self.repo.remote_names.contains(&v0);
@@ -228,6 +257,30 @@ impl HistoryView {
         let v1 = s.value(1, cx);
         let check = s.check;
         match s.kind.clone() {
+            SheetKind::NewTask { .. } => {
+                let known = self.cowork.all_labels();
+                let mut labels: Vec<String> = Vec::new();
+                for n in v1.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    if !labels.iter().any(|l| l.to_lowercase() == n.to_lowercase()) {
+                        labels.push(known.iter().find(|k| k.to_lowercase() == n.to_lowercase()).cloned().unwrap_or_else(|| n.to_string()));
+                    }
+                }
+                let body = s.area.as_ref().map(|a| a.read(cx).value().trim().to_string()).unwrap_or_default();
+                let draft = TaskDraft {
+                    title: v0.trim().to_string(),
+                    status: s.status,
+                    assignee: (!s.assignee.is_empty()).then(|| s.assignee.clone()),
+                    labels,
+                    body,
+                };
+                self.sheet = None;
+                let id = self.create_task(draft, cx);
+                self.open_diff = None;
+                self.center = super::CenterMode::Board;
+                self.cowork_selection = Some(super::cowork::CoworkSelection::Task(id));
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
             SheetKind::NewBranch { from, .. } => self.run_sheet("Create branch", move |root| refs::create_branch(root, &v0, &from, check), |_, _, _| {}, window, cx),
             SheetKind::NewTag { sha } => self.run_sheet("Create tag", move |root| refs::create_tag(root, &v0, &sha, v1.trim()), |_, _, _| {}, window, cx),
             SheetKind::RenameBranch(old) => self.run_sheet("Rename branch", move |root| refs::rename_branch(root, &old, &v0), |_, _, _| {}, window, cx),
@@ -348,7 +401,12 @@ impl HistoryView {
         .detach();
     }
 
-    pub(super) fn sheet_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// New Task (N on the board, + of a column, Ctrl+Shift+T).
+    pub(super) fn new_task_sheet(&mut self, status: TaskStatus, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_sheet(SheetKind::NewTask { status }, window, cx);
+    }
+
+    pub(super) fn sheet_overlay(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.sheet.as_ref()?;
         let (ok, note) = self.sheet_state(cx);
         let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
@@ -428,6 +486,77 @@ impl HistoryView {
                     .children(note.clone().map(error_text))
                     .child(field(&s.inputs[1], p));
                 ("Add Remote".into(), if then_push.is_some() { "Add and Push" } else { "Add" })
+            }
+            SheetKind::NewTask { .. } => {
+                let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
+                let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
+                let (ic, c) = super::cowork_parts::status_style(s.status);
+                let who = if s.assignee.is_empty() {
+                    "Unassigned".to_string()
+                } else {
+                    self.cowork.person(Some(&s.assignee)).map(|m| super::cowork::display_name(&m)).unwrap_or_else(|| s.assignee.clone())
+                };
+                let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
+                body = body
+                    .child(field(&s.inputs[0], p))
+                    .children(s.area.as_ref().map(|a| {
+                        super::task_panel::editor_box(area_focused, p).h(px(90.)).px(px(7.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(a))
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(row(
+                                "Status",
+                                div().flex().child(popup_with_icon("sheet-status", s.status.title().to_string(), Some((ic, c)), p)
+                                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                        let cur = this.sheet.as_ref().map(|s| s.status);
+                                        let items = TaskStatus::ALL
+                                            .into_iter()
+                                            .map(|st| {
+                                                MenuItem::new(st.title(), move |this, _, cx| {
+                                                    if let Some(s) = this.sheet.as_mut() {
+                                                        s.status = st;
+                                                    }
+                                                    cx.notify();
+                                                })
+                                                .checked(cur == Some(st))
+                                            })
+                                            .collect();
+                                        this.open_menu(ev.position(), items, cx);
+                                    }))
+                                    ).into_any_element(),
+                            ))
+                            .child(row(
+                                "Assignee",
+                                div().flex().child(popup("sheet-assignee", who, p)
+                                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                        let cur = this.sheet.as_ref().map(|s| s.assignee.to_lowercase()).unwrap_or_default();
+                                        let pick = |email: String, title: String| {
+                                            let on = cur == email.to_lowercase();
+                                            MenuItem::new(title, move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                                                if let Some(s) = this.sheet.as_mut() {
+                                                    s.assignee = email;
+                                                }
+                                                cx.notify();
+                                            })
+                                            .checked(on)
+                                        };
+                                        let mut first = vec![pick(String::new(), "Unassigned".into())];
+                                        let me = this.cowork.me.clone();
+                                        if !me.email.is_empty() {
+                                            first.push(pick(me.email.clone(), format!("Me ({})", super::cowork::display_name(&me))));
+                                        }
+                                        let others = this.cowork.others().into_iter().map(|o| pick(o.email.clone(), super::cowork::display_name(&o))).collect();
+                                        let items = super::menu::sections(vec![first, others]);
+                                        this.open_menu(ev.position(), items, cx);
+                                    }))
+                                    ).into_any_element(),
+                            ))
+                            .child(row("Labels", field(&s.inputs[1], p).into_any_element())),
+                    );
+                ("New Task".into(), "Create Task")
             }
             SheetKind::AddWorktree { .. } => {
                 let mode = s.mode;
@@ -567,6 +696,10 @@ fn push_button(id: &'static str, title: &'static str, default: bool, enabled: bo
 
 /// NSPopUpButton: value and ⌃⌄.
 fn popup(id: &'static str, value: String, p: &Palette) -> Stateful<Div> {
+    popup_with_icon(id, value, None, p)
+}
+
+fn popup_with_icon(id: &'static str, value: String, ic: Option<(&'static str, Rgba)>, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -579,6 +712,7 @@ fn popup(id: &'static str, value: String, p: &Palette) -> Stateful<Div> {
         .border_1()
         .border_color(p.separator)
         .cursor_pointer()
+        .when_some(ic, |d, (ic, c)| d.child(icon(ic, 12., c)))
         .child(text(value, 13., p.text).whitespace_nowrap())
         .child(icon("chevrons-up-down", 11., p.secondary))
 }

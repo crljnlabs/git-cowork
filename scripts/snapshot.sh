@@ -35,7 +35,8 @@ sleep 1
 kill \$p
 INNER
 chmod +x "$tmp/inner.sh"
-timeout 90 dbus-run-session kwin_wayland --virtual --socket "gc-snapshot-$$" \
+# --no-lockscreen: a locked login session would otherwise lock this one too.
+timeout 90 dbus-run-session kwin_wayland --virtual --no-lockscreen --socket "gc-snapshot-$$" \
   --width "${size%x*}" --height "${size#*x}" --scale "$scale" \
   --exit-with-session "$tmp/inner.sh" > "$tmp/kwin.log" 2>&1 || true
 if [ ! -s "$out" ]; then
