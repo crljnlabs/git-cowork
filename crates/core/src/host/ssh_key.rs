@@ -1,10 +1,13 @@
-//! SSHKey.swift, the parts that aren't tied to macOS: where the optional SSH
-//! key of an account lives and how `ssh-keygen` makes it.
+//! SSHKey.swift for Linux: where the optional SSH key of an account lives,
+//! how `ssh-keygen` makes it, and the ssh config git-cowork's own git
+//! commands use.
 //!
-//! Not ported yet: `appConfig`, `hostEntry`, `sshCommand` and `newPassphrase`.
 //! On the Mac the key's passphrase lives in the login Keychain and Apple's
-//! ssh reads it through `UseKeychain`; these wait for the Linux SSH-key
-//! design (secret service or ssh-agent).
+//! ssh reads it through `UseKeychain`. Here the passphrase is in the Secret
+//! Service, and ssh asks git-cowork for it as its `SSH_ASKPASS` (the app
+//! answers only ssh's passphrase prompt for its own keys, see
+//! `askpass_key_path`). Not ported: `hostEntry` (ssh in the terminal has no
+//! way to get the random passphrase).
 
 /// Host name SSH remotes use: an account's host without its HTTPS port.
 pub fn ssh_host(host: &str) -> &str {
@@ -34,9 +37,10 @@ pub fn new_key_path(ssh_dir: &str, host: &str, exists: impl Fn(&str) -> bool) ->
 /// ssh-keygen asks before overwriting a file and reads the answer from stdin
 /// too, so an existing file is never replaced.
 ///
-/// ssh-keygen (OpenSSH on Arch, tested) reads a piped stdin even with
-/// `DISPLAY` and `SSH_ASKPASS` set; the tests still run it with
-/// `SSH_ASKPASS_REQUIRE=never` to be safe.
+/// Run it with `SSH_ASKPASS_REQUIRE=never`: without a terminal but with
+/// `DISPLAY` set, ssh-keygen (OpenSSH 10.6, tested) asks an askpass program
+/// instead of reading stdin, and one that answers nothing gives a key
+/// without a passphrase. Check the result with `-y -P ""` too.
 pub fn keygen_args(path: &str, comment: &str) -> Vec<String> {
     ["-q", "-t", "ed25519", "-C", comment, "-f", path].map(str::to_string).to_vec()
 }
@@ -44,6 +48,62 @@ pub fn keygen_args(path: &str, comment: &str) -> Vec<String> {
 /// stdin for ssh-keygen (asks twice) or ssh-add (asks once).
 pub fn passphrase_input(passphrase: &str, times: usize) -> Vec<u8> {
     format!("{passphrase}\n").repeat(times).into_bytes()
+}
+
+/// The app's ssh config. First match wins in ssh, so these blocks come
+/// before the person's own config, which is included for everything else.
+/// No `UseKeychain` (Apple's ssh only); `AddKeysToAgent no` keeps the key
+/// out of the person's agent.
+pub fn app_config(keys: &[(&str, &str)], includes: &[&str]) -> String {
+    let mut lines = vec!["# Written by git-cowork for its own git commands. Changes are overwritten.".to_string(), String::new()];
+    for (host, key) in keys {
+        let Some(block) = host_block(host, key) else { continue };
+        lines.extend(block);
+        lines.push(String::new());
+    }
+    lines.push("Host *".into());
+    lines.extend(includes.iter().map(|i| format!("  Include {i}")));
+    lines.join("\n") + "\n"
+}
+
+/// The person's own ssh config, included after git-cowork's blocks.
+pub const DEFAULT_INCLUDES: [&str; 2] = ["~/.ssh/config", "/etc/ssh/ssh_config"];
+
+fn host_block(host: &str, identity_file: &str) -> Option<Vec<String>> {
+    let name = ssh_host(host);
+    if crate::host::HostAccount::normalize_host(name).as_deref() != Some(name) || name.contains(':') || identity_file.contains(['"', '\n', '\r']) {
+        return None;
+    }
+    // ssh expands %-tokens in IdentityFile.
+    let file = identity_file.replace('%', "%%");
+    Some(vec![format!("Host {name}"), format!("  IdentityFile \"{file}\""), "  IdentitiesOnly yes".into(), "  AddKeysToAgent no".into()])
+}
+
+/// Set for ssh's askpass when it is git-cowork: the app answers as askpass.
+pub const ASKPASS_ENV: &str = "GIT_COWORK_ASKPASS";
+/// The askpass the person had before, for prompts that aren't git-cowork's.
+pub const PREVIOUS_ASKPASS_ENV: &str = "GIT_COWORK_PREVIOUS_ASKPASS";
+
+/// `GIT_SSH_COMMAND`; git runs it through the shell. `ssh` from PATH.
+pub fn ssh_command(config_path: &str) -> String {
+    format!("ssh -F {}", super::credentials::shell_quote(config_path))
+}
+
+/// The key file ssh asks the passphrase for, when `prompt` is exactly ssh's
+/// prompt for a key ("Enter passphrase for key '<path>': "). ssh cuts the
+/// path at 100 bytes, so a longer path never matches a key in full.
+pub fn askpass_key_path(prompt: &str) -> Option<&str> {
+    let path = prompt.strip_prefix("Enter passphrase for key '")?.strip_suffix("': ")?;
+    (!path.is_empty() && !path.contains('\n')).then_some(path)
+}
+
+/// Whether `ssh -V` output is OpenSSH 8.4 or later (SSH_ASKPASS_REQUIRE).
+pub fn askpass_require_supported(version: &str) -> bool {
+    let Some(rest) = version.trim().strip_prefix("OpenSSH_") else { return false };
+    let num: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut parts = num.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    (major, minor) >= (8, 4)
 }
 
 /// Name shown in the host's list of SSH keys.
@@ -54,6 +114,31 @@ pub fn title(machine: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_config_puts_own_keys_first() {
+        let c = app_config(&[("github.com", "/home/a/.ssh/git-cowork_github.com"), ("git.corp:8443", "/k/100%")], &DEFAULT_INCLUDES);
+        assert_eq!(
+            c,
+            "# Written by git-cowork for its own git commands. Changes are overwritten.\n\nHost github.com\n  IdentityFile \"/home/a/.ssh/git-cowork_github.com\"\n  IdentitiesOnly yes\n  AddKeysToAgent no\n\nHost git.corp\n  IdentityFile \"/k/100%%\"\n  IdentitiesOnly yes\n  AddKeysToAgent no\n\nHost *\n  Include ~/.ssh/config\n  Include /etc/ssh/ssh_config\n"
+        );
+        // A quote or newline in the path, or a bad host, leaves the block out.
+        assert!(!app_config(&[("github.com", "/a\"b")], &[]).contains("Host github.com"));
+        assert!(!app_config(&[("bad host", "/k")], &[]).contains("Host bad"));
+        assert_eq!(ssh_command("/run/user/1/git-cowork/ssh_config-ab"), "ssh -F '/run/user/1/git-cowork/ssh_config-ab'");
+    }
+
+    #[test]
+    fn askpass_answers_only_the_key_prompt() {
+        assert_eq!(askpass_key_path("Enter passphrase for key '/h/.ssh/git-cowork_github.com': "), Some("/h/.ssh/git-cowork_github.com"));
+        assert_eq!(askpass_key_path("git@github.com's password: "), None);
+        assert_eq!(askpass_key_path("Are you sure you want to continue connecting (yes/no/[fingerprint])? "), None);
+        assert_eq!(askpass_key_path("Enter passphrase for key '': "), None);
+        assert!(askpass_require_supported("OpenSSH_10.6p2, OpenSSL 4.1.1"));
+        assert!(askpass_require_supported("OpenSSH_8.4p1 Debian"));
+        assert!(!askpass_require_supported("OpenSSH_8.2p1 Ubuntu"));
+        assert!(!askpass_require_supported("Dropbear"));
+    }
     use std::collections::HashSet;
     use std::io::Write;
     use std::process::{Command, Stdio};

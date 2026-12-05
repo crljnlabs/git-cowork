@@ -66,7 +66,35 @@ pub fn add(mut account: HostAccount, tokens: &TokenSet) -> Result<(), String> {
     save(host::adding(&list, account))
 }
 
-/// AccountStore.signOut: forgets the account and its token.
+/// AccountStore.setSSHKey: the account uses this key for SSH remotes.
+pub fn set_ssh_key(account: &HostAccount, path: &str) -> Result<(), String> {
+    let list: Vec<HostAccount> = all()
+        .into_iter()
+        .map(|mut a| {
+            if a.id() == account.id() {
+                a.ssh_key = Some(path.to_string());
+            }
+            a
+        })
+        .collect();
+    save(list)
+}
+
+/// The passphrase of an SSH key git-cowork made, from the keyring.
+pub fn ssh_passphrase(path: &str) -> Result<Option<String>, String> {
+    keyring::lookup_ssh(path)
+}
+
+pub fn store_ssh_passphrase(path: &str, passphrase: &str) -> Result<(), String> {
+    keyring::store_ssh(path, passphrase)
+}
+
+pub fn clear_ssh_passphrase(path: &str) -> Result<(), String> {
+    keyring::clear_ssh(path)
+}
+
+/// AccountStore.signOut: forgets the account and its token. Like the Mac,
+/// an SSH key it made stays (its file and passphrase).
 pub fn sign_out(account: &HostAccount) -> Result<(), String> {
     let list: Vec<HostAccount> = all().into_iter().filter(|a| a.id() != account.id()).collect();
     let cleared = keyring::clear(account);
@@ -328,6 +356,30 @@ mod keyring {
         } else {
             Err(problem(&err))
         }
+    }
+
+    /// SSH key passphrases: one item per key file.
+    pub fn store_ssh(path: &str, secret: &str) -> Result<(), String> {
+        let label = format!("git-cowork SSH key: {path}");
+        let (ok, _, err) = run(&["store", "--label", &label, "application", APP, "sshkey", path], Some(secret))?;
+        if ok { Ok(()) } else { Err(format!("Couldn't save the key's passphrase in the keyring. {}", problem(&err))) }
+    }
+
+    pub fn lookup_ssh(path: &str) -> Result<Option<String>, String> {
+        let (ok, out, err) = run(&["lookup", "application", APP, "sshkey", path], None)?;
+        if ok {
+            let t = out.trim_end_matches('\n').to_string();
+            Ok((!t.is_empty()).then_some(t))
+        } else if err.is_empty() {
+            Ok(None)
+        } else {
+            Err(problem(&err))
+        }
+    }
+
+    pub fn clear_ssh(path: &str) -> Result<(), String> {
+        let (ok, _, err) = run(&["clear", "application", APP, "sshkey", path], None)?;
+        if ok || err.is_empty() { Ok(()) } else { Err(problem(&err)) }
     }
 
     pub fn clear(account: &HostAccount) -> Result<(), String> {

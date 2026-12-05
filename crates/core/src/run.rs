@@ -7,10 +7,18 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-/// Extra `-c` options for a command that may talk to a server, from the
-/// app's signed-in accounts (GitRunner: Credentials.prepare/configArgs).
+/// What a command that may talk to a server gets from the app's signed-in
+/// accounts (GitRunner: Credentials.prepare/configArgs/sshCommand).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NetworkSetup {
+    /// `-c` options, before the subcommand.
+    pub args: Vec<String>,
+    /// Environment (GIT_SSH_COMMAND and the askpass for an account's SSH key).
+    pub env: Vec<(String, String)>,
+}
+
 /// Gets the folder and the arguments; may fill a credential cache first.
-pub type NetworkHook = dyn Fn(&Path, &[&str]) -> Vec<String> + Send + Sync;
+pub type NetworkHook = dyn Fn(&Path, &[&str]) -> NetworkSetup + Send + Sync;
 
 static NETWORK_HOOK: OnceLock<Box<NetworkHook>> = OnceLock::new();
 
@@ -70,14 +78,15 @@ impl std::fmt::Display for GitError {
 
 pub fn command(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new("git");
-    let accounts = match NETWORK_HOOK.get() {
+    let setup = match NETWORK_HOOK.get() {
         Some(hook) if crate::host::credentials::needs_credentials(args) => hook(dir, args),
-        _ => Vec::new(),
+        _ => NetworkSetup::default(),
     };
+    c.envs(setup.env);
     c.arg("-C")
         .arg(dir)
         .args(CONFIG_ARGS)
-        .args(accounts)
+        .args(setup.args)
         .args(args)
         // Fail instead of waiting for a password on a missing tty, no
         // optional locks (status must not touch the index, which would
@@ -100,7 +109,14 @@ pub fn execute(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
 /// temporary GIT_INDEX_FILE and the commit identity).
 pub fn execute_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
     let mut c = command(dir, args);
+    let own_askpass = c.get_envs().any(|(k, v)| k == crate::host::ssh_key::ASKPASS_ENV && v.is_some());
     c.envs(env.iter().copied());
+    // A background command says "never ask" (SSH_ASKPASS_REQUIRE=never).
+    // git-cowork's own askpass asks nobody, it reads the keyring, so it
+    // stays; prompts for other keys and servers aren't passed on.
+    if own_askpass && env.iter().any(|(k, v)| *k == "SSH_ASKPASS_REQUIRE" && *v == "never") {
+        c.env("SSH_ASKPASS_REQUIRE", "force").env_remove(crate::host::ssh_key::PREVIOUS_ASKPASS_ENV);
+    }
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

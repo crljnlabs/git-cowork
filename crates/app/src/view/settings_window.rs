@@ -2,7 +2,7 @@
 //! saved in core::settings. Shown are the settings that do something here:
 //! Language, Scan depth and the update check aren't ported (updates come
 //! with the package manager). Accounts (AccountsSettings.swift) has browser
-//! sign-in and Add Token; SSH keys aren't ported.
+//! sign-in, Add Token and Create SSH Key; no SSH Host Entry (see ssh_keys).
 
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::base::input::{Textarea, TextareaState};
@@ -68,6 +68,12 @@ pub struct SettingsView {
     token_sheet: Option<TokenSheet>,
     /// Sign In to GitHub/GitLab, while open.
     browser_sheet: Option<BrowserSheet>,
+    /// Create SSH Key, while open.
+    key_sheet: Option<KeySheet>,
+    /// A key being made, by account id. Kept here, not in the sheet, so
+    /// closing the sheet doesn't cancel it: once the host has the key the
+    /// account must record it, and the row must stop offering another.
+    key_creating: Option<(String, Task<()>)>,
     /// Signing out failed (the keyring kept the token).
     account_error: Option<String>,
     /// Holds the keyboard when no field does (the sign-in code view), so Esc works.
@@ -97,6 +103,14 @@ struct BrowserSheet {
     error: Option<String>,
     _task: Option<Task<()>>,
     _subs: Vec<Subscription>,
+}
+
+/// CreateSSHKeySheet: makes a key for one account and adds it on the host.
+struct KeySheet {
+    account: HostAccount,
+    /// Where the key will go, as shown (~ for the home folder).
+    shown_path: String,
+    error: Option<crate::ssh_keys::KeyError>,
 }
 
 const KINDS: [HostKind; 3] = [HostKind::Github, HostKind::Gitlab, HostKind::Gitea];
@@ -138,11 +152,12 @@ impl SettingsView {
             }),
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
-        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, account_error: None, focus: cx.focus_handle(), _subs: subs }
+        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), _subs: subs }
     }
 
-    fn open_browser_sheet(&mut self, kind: HostKind, window: &mut Window, cx: &mut Context<Self>) {
-        let host = cx.new(|cx| InputState::new(window, cx).placeholder("Server").default_value(kind.default_host()));
+    fn open_browser_sheet(&mut self, kind: HostKind, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let start = host.unwrap_or_else(|| kind.default_host().to_string());
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder("Server").default_value(start));
         let client = cx.new(|cx| InputState::new(window, cx).placeholder("OAuth client ID"));
         let subs = [&host, &client]
             .into_iter()
@@ -345,6 +360,66 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn open_key_sheet(&mut self, account: HostAccount, window: &mut Window, cx: &mut Context<Self>) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let path = crate::ssh_keys::planned_path(&account)
+            .unwrap_or_else(|| format!("{}/.ssh/git-cowork_{}", home, git_cowork_core::host::ssh_key::ssh_host(&account.host)));
+        let shown_path = match path.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
+            _ => path,
+        };
+        self.key_sheet = Some(KeySheet { account, shown_path, error: None });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn creating_key(&self, account: &HostAccount) -> bool {
+        self.key_creating.as_ref().is_some_and(|(id, _)| *id == account.id())
+    }
+
+    /// CreateSSHKeySheet.create. The key is made and uploaded in the
+    /// background; once the host has it, the account keeps it even if the
+    /// sheet was closed meanwhile (the host can't be asked to forget it).
+    fn create_key(&mut self, cx: &mut Context<Self>) {
+        if self.key_creating.is_some() {
+            return;
+        }
+        let Some(k) = self.key_sheet.as_mut() else { return };
+        let account = k.account.clone();
+        let id = account.id();
+        k.error = None;
+        let task = cx.spawn(async move |this, cx| {
+            let a = account.clone();
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = crate::ssh_keys::create(&a)?;
+                    accounts::set_ssh_key(&a, &path).map_err(|e| crate::ssh_keys::KeyError { message: e, needs_sign_in: false })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.key_creating = None;
+                let same = this.key_sheet.as_ref().is_some_and(|k| k.account.id() == account.id());
+                match r {
+                    Ok(()) if same => this.key_sheet = None,
+                    Ok(()) => {}
+                    Err(e) if same => {
+                        if let Some(k) = this.key_sheet.as_mut() {
+                            k.error = Some(e);
+                        }
+                    }
+                    // Closed meanwhile: the error goes under the accounts.
+                    Err(e) => this.account_error = Some(e.message),
+                }
+                cx.refresh_windows();
+                cx.notify();
+            })
+            .ok();
+        });
+        self.key_creating = Some((id, task));
+        cx.notify();
+    }
+
     fn sign_out(&mut self, account: HostAccount, cx: &mut Context<Self>) {
         self.account_error = accounts::sign_out(&account).err();
         cx.refresh_windows();
@@ -359,7 +434,7 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .child(text(a.username.clone(), 13., p.text))
-                .child(text(format!("{} · {}", accounts::kind_title(a.kind), a.host), 11., p.secondary));
+                .child(text(format!("{} · {}{}", accounts::kind_title(a.kind), a.host, if a.ssh_key.is_some() { " · SSH key" } else { "" }), 11., p.secondary));
             c = c
                 .child(
                     div()
@@ -370,6 +445,12 @@ impl SettingsView {
                         .px(px(10.))
                         .child(label)
                         .child(div().flex_1())
+                        .when(a.ssh_key.is_none() && a.can_add_ssh_key(), |d| {
+                            let busy = self.creating_key(&a);
+                            let a = a.clone();
+                            d.when(busy, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Creating key…", 11., p.secondary)))
+                                .child(super::sheets::push_button("create-key", "Create SSH Key…", false, !busy, p).id(("create-key", i)).when(!busy, |b| b.on_click(cx.listener(move |this, _, window, cx| this.open_key_sheet(a.clone(), window, cx)))))
+                        })
                         .child(super::sheets::push_button("sign-out", "Sign Out", false, true, p).id(("sign-out", i)).on_click(cx.listener(move |this, _, _, cx| this.sign_out(a.clone(), cx)))),
                 )
                 .child(separator(f));
@@ -381,15 +462,15 @@ impl SettingsView {
                 .min_h(px(40.))
                 .px(px(10.))
                 .gap(px(8.))
-                .child(super::sheets::push_button("sign-in-github", "Sign In to GitHub…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, window, cx))))
-                .child(super::sheets::push_button("sign-in-gitlab", "Sign In to GitLab…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, window, cx))))
+                .child(super::sheets::push_button("sign-in-github", "Sign In to GitHub…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, None, window, cx))))
+                .child(super::sheets::push_button("sign-in-gitlab", "Sign In to GitLab…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, None, window, cx))))
                 .child(div().flex_1())
                 .child(super::sheets::push_button("add-token", "Add Token…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(window, cx)))),
         )
         .children(self.account_error.clone().map(|e| div().px(px(10.)).pb(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
         .child(separator(f))
         .child(note(
-            "Used for HTTPS remotes on these servers, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens are kept in your desktop keyring (Secret Service).",
+            "Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service).",
             p,
         ))
         .child(separator(f))
@@ -397,6 +478,74 @@ impl SettingsView {
             "With several accounts on one server, a repository uses the account you pick in its status bar, else the one named in its URL, else the one added first.",
             p,
         ))
+    }
+
+    /// CreateSSHKeySheet over the Settings window.
+    fn key_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let k = self.key_sheet.as_ref()?;
+        let a = &k.account;
+        let working = self.creating_key(a);
+        let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
+        let ssh_host = git_cowork_core::host::ssh_key::ssh_host(&a.host).to_string();
+        let needs = k.error.as_ref().is_some_and(|e| e.needs_sign_in);
+        let page = (needs && a.method != git_cowork_core::host::AuthMethod::Oauth).then(|| host::new_token_page(a.kind, &a.host)).flatten();
+        let (kind, h) = (a.kind, a.host.clone());
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(working, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Creating key…", 11., p.secondary)))
+            .when(needs && a.method == git_cowork_core::host::AuthMethod::Oauth, |d| {
+                d.child(super::sheets::push_button("key-sign-in", "Sign In Again…", false, true, p).on_click(cx.listener(move |this, _, window, cx| {
+                    this.key_sheet = None;
+                    this.open_browser_sheet(kind, Some(h.clone()), window, cx);
+                })))
+            })
+            .when_some(page, |d, url| {
+                d.child(super::sheets::push_button("key-token-page", "Create a Token…", false, true, p).on_click(move |_, _, _| {
+                    let _ = crate::external::open(&url);
+                }))
+            })
+            .child(div().flex_1())
+            .child(super::sheets::push_button("key-cancel", "Cancel", false, true, p).on_click(cx.listener(|this, _, _, cx| {
+                this.key_sheet = None;
+                cx.notify();
+            })))
+            .child(super::sheets::push_button("key-create", "Create Key", true, !working, p).when(!working, |d| d.on_click(cx.listener(|this, _, _, cx| this.create_key(cx)))));
+        let card = div()
+            .id("key-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text("Create SSH Key", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(format!("git-cowork makes a new key, adds it to {} on {}, and uses it for SSH remotes on {ssh_host}.", a.username, a.host), 13., p.text).line_height(px(17.)))
+            .child(small(format!("Saved as {}, with its passphrase in your desktop keyring. Your ~/.ssh/config isn't changed.", k.shown_path)))
+            .children(k.error.as_ref().map(|e| text(e.message.clone(), 11., p.deleted).line_height(px(14.))))
+            .child(buttons);
+        Some(
+            div()
+                .id("key-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// BrowserSignInSheet over the Settings window.
@@ -669,7 +818,7 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row("Reopen repositories at launch", switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p));
         let accounts_card = self.accounts_card(&f, &p, cx);
-        let sheet = self.token_sheet_view(&f, &p, cx).or_else(|| self.browser_sheet_view(&p, cx));
+        let sheet = self.token_sheet_view(&f, &p, cx).or_else(|| self.browser_sheet_view(&p, cx)).or_else(|| self.key_sheet_view(&p, cx));
         let apps = card(&f)
             .child(row("Editor", field(&self.editor), &p))
             .child(separator(&f))
@@ -722,7 +871,7 @@ impl Render for SettingsView {
             .track_focus(&self.focus)
             // Esc closes an open sheet (SheetScaffold's Cancel).
             .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
-                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() {
+                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() {
                     cx.notify();
                 }
             }))

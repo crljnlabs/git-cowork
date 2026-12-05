@@ -8,6 +8,7 @@ mod external;
 mod net;
 mod accounts;
 mod credentials;
+mod ssh_keys;
 mod theme;
 mod view;
 
@@ -28,6 +29,10 @@ fn rss_anon_mb() -> usize {
 }
 
 fn main() {
+    // Started by ssh as git-cowork's askpass: answer and end, nothing else.
+    if ssh_keys::is_askpass() {
+        std::process::exit(ssh_keys::askpass_main());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let force_dark = if args.iter().any(|a| a == "--dark") {
         Some(true)

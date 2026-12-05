@@ -63,6 +63,12 @@ def main():
         os.makedirs(runtime, mode=0o700, exist_ok=True)
         os.chmod(runtime, 0o700)
         env["XDG_RUNTIME_DIR"] = runtime
+        # A home of its own too: SSH keys go to ~/.ssh, a clone to ~. Never
+        # the user's agent.
+        home = os.path.join(out, "home")
+        os.makedirs(home, mode=0o700, exist_ok=True)
+        env["HOME"] = home
+        env.pop("SSH_AUTH_SOCK", None)
         env.pop("WAYLAND_DISPLAY", None)
         log = open(os.path.join(out, "app.log"), "w")
         app = subprocess.Popen([APP] + app_args, env=env, stdout=log, stderr=log)

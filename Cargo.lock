@@ -1992,6 +1992,7 @@ dependencies = [
  "git-cowork-core",
  "gpui-kit",
  "notify",
+ "serde_json",
 ]
 
 [[package]]

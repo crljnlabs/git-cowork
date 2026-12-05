@@ -90,15 +90,17 @@ fn selected(dir: &Path, args: &[&str], all: &[HostAccount]) -> Vec<HostAccount> 
 }
 
 /// GitRunner.executeData for a network command: fills the cache, then the
-/// `-c` options that send git to it.
-fn prepare(repo: &Path, args: &[&str]) -> Vec<String> {
+/// `-c` options that send git to it, and the SSH key setup.
+fn prepare(repo: &Path, args: &[&str]) -> git_cowork_core::run::NetworkSetup {
+    let mut setup = git_cowork_core::run::NetworkSetup::default();
     let all = accounts::all();
     if all.is_empty() {
-        return Vec::new();
+        return setup;
     }
-    let Some(d) = dir() else { return Vec::new() };
+    let Some(d) = dir() else { return setup };
+    let picked = selected(repo, args, &all);
     let mut out = Vec::new();
-    for a in selected(repo, args, &all) {
+    for a in picked.iter().cloned() {
         let socket = d.join(credentials::socket_name(&a, &all));
         if let Ok(Some(t)) = accounts::tokens(&a)
             && let Some(input) = credentials::store_input(&a.host, a.git_username(), &t.access)
@@ -107,7 +109,9 @@ fn prepare(repo: &Path, args: &[&str]) -> Vec<String> {
         }
         out.extend(credentials::config_args(&[a.host.as_str()], &socket.to_string_lossy()));
     }
-    out
+    setup.args = out;
+    setup.env = crate::ssh_keys::ssh_env(repo, &picked, &d);
+    setup
 }
 
 pub fn install() {
@@ -169,7 +173,7 @@ mod tests {
         let token = token.to_string_lossy().to_string();
         let a = accounts::all().into_iter().next().expect("an account");
         let repo = std::env::temp_dir();
-        let args = prepare(&repo, &["fetch"]);
+        let args = prepare(&repo, &["fetch"]).args;
         assert!(args.iter().any(|x| x == &format!("credential.https://{}.helper=", a.host)), "{args:?}");
         assert!(!args.iter().any(|x| x.contains(&token)), "token on the command line");
         let mut child = Command::new("git")

@@ -350,11 +350,11 @@ impl HistoryView {
             }
             GitFailure::NoWriteAccess => {
                 title = "Your account can't push here".into();
-                message = "You're signed in, but this account may only read the repository. Ask its owner for write access, or use an account that has it.".into();
+                message = "You're signed in, but this account may only read the repository. Ask its owner for write access, or pick an account that has it (status bar, or Settings > Accounts).".into();
             }
             GitFailure::SignIn => {
                 title = "The server wants you to sign in".into();
-                message = "Set up an SSH key or a credential helper for git (for example git-credential-libsecret), then try again.".into();
+                message = "Add your account under Settings > Accounts (for SSH remotes, also Create SSH Key there), or set up an SSH key or credential helper for git.".into();
             }
             GitFailure::Offline => {
                 title = "Can't reach the server".into();
