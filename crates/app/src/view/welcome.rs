@@ -315,6 +315,7 @@ impl WelcomeView {
         div()
             .id(id)
             .flex_1()
+            .min_w_0()
             .flex()
             .items_start()
             .gap(px(12.))
@@ -331,11 +332,13 @@ impl WelcomeView {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_w_0()
                     .gap(px(2.))
-                    .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM))
-                    .child(text(subtitle, 11., p.secondary)),
+                    .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM).line_height(px(16.)))
+                    .child(text(subtitle, 11., p.secondary).line_height(px(14.))),
             )
-            .child(text(shortcut, 11., p.tertiary).flex_none())
+            // Linux shortcuts are longer than ⇧⌘O: a little smaller.
+            .child(text(shortcut, 10., p.tertiary).flex_none())
     }
 
     fn clone_sheet(&self, c: &Clone, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -484,8 +487,10 @@ impl Render for WelcomeView {
         }
         let has_workspaces = !self.workspaces.is_empty();
         let workspace_count = self.workspaces.len();
+        // WelcomeView.Layout.contentWidth is 640; the longer Linux shortcut
+        // labels need a little more for three tiles.
         let content = div()
-            .w(px(640.))
+            .w(px(700.))
             .flex()
             .flex_col()
             .gap(px(24.))

@@ -746,8 +746,12 @@ impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
         let column = self.workspace_shown(cx);
-        let column_w = workspace::width();
-        let total = f32::from(window.viewport_size().width) - if column { column_w + 1. } else { 0. };
+        // RepoWindow.workspaceSplit: in a window too narrow for both, the tree
+        // gives way (down to its minimum) so the repository's panels keep theirs.
+        let window_w = f32::from(window.viewport_size().width);
+        let repo_min = layout::CENTER_MIN + layout::INSPECTOR_MIN + 1. + if self.sidebar_visible { layout::SIDEBAR_MIN + 1. } else { 0. };
+        let column_w = workspace::width().min((window_w - repo_min - 1.).max(workspace::MIN_WIDTH));
+        let total = window_w - if column { column_w + 1. } else { 0. };
         let (sidebar_w, inspector_w) = fitted(total, self.sidebar_ideal, self.inspector_ideal, self.sidebar_visible);
         self.inspector_w = inspector_w;
         self.watch.active = window.is_window_active();
