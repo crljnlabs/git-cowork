@@ -109,8 +109,15 @@ fn main() {
         view::welcome::bind_welcome_keys(cx);
         view::tabs::bind_tab_keys(cx);
 
+        // Started without a folder: the last session's tabs, if Settings say so.
+        let session = if path.is_none() && git_cowork_core::settings::current().reopen_repos {
+            git_cowork_core::session::load().existing()
+        } else {
+            Default::default()
+        };
         match repo.take() {
             Some(repo) => view::open_repo_window(repo, force_dark, start.clone(), window_size, cx),
+            None if !session.tabs.is_empty() => view::tabs::open_session_window(session, force_dark, window_size, cx),
             None => view::tabs::open_welcome_window(force_dark, window_size, cx),
         }
     });

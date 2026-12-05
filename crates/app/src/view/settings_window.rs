@@ -1,6 +1,6 @@
 //! SettingsView.swift: one window (Ctrl+,), changes apply at once and are
 //! saved in core::settings. Shown are the settings that do something here:
-//! Language, Reopen at launch, Accounts, Scan depth and the update check
+//! Language, Accounts, Scan depth and the update check
 //! aren't ported (updates come with the package manager).
 
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -184,7 +184,10 @@ impl Render for SettingsView {
         }
         let field = |st: &Entity<InputState>| div().w(px(260.)).child(super::sheets::field(st, &p));
 
-        let general = card(&f).child(row("Appearance", seg, &p));
+        let general = card(&f)
+            .child(row("Appearance", seg, &p))
+            .child(separator(&f))
+            .child(row("Reopen repositories at launch", switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p));
         let apps = card(&f)
             .child(row("Editor", field(&self.editor), &p))
             .child(separator(&f))

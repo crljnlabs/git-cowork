@@ -51,12 +51,29 @@ const SPACING: f32 = 2.;
 enum Content {
     Welcome(Entity<WelcomeView>),
     Repo(Entity<HistoryView>),
+    /// A tab from the last session, loaded once it is selected (UnloadedTab).
+    Unloaded(PathBuf),
 }
 
 struct Tab {
     content: Content,
     _subs: Vec<Subscription>,
 }
+
+impl Tab {
+    /// The folder a repository tab shows; None for a welcome tab.
+    fn path(&self, cx: &App) -> Option<PathBuf> {
+        match &self.content {
+            Content::Repo(v) => Some(v.read(cx).repo_path()),
+            Content::Unloaded(p) => Some(p.clone()),
+            Content::Welcome(_) => None,
+        }
+    }
+}
+
+/// Every window's tabs, for saving the session.
+struct OpenWindows(Vec<WeakEntity<TabsView>>);
+impl Global for OpenWindows {}
 
 /// A tab being dragged (its index), with what the pointer shows.
 #[derive(Clone)]
@@ -86,20 +103,72 @@ pub struct TabsView {
 impl TabsView {
     pub fn with_repo(repo: Repo, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = Self::empty(force_dark);
+        Self::register(cx);
         let tab = v.repo_tab(repo, start, window, cx);
         v.tabs.push(tab);
+        v.save_session(cx);
         v
     }
 
     pub fn with_welcome(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = Self::empty(force_dark);
+        Self::register(cx);
         let tab = v.welcome_tab(window, cx);
         v.tabs.push(tab);
         v
     }
 
+    /// The last session's tabs; the selected one loads now, the others when picked.
+    pub fn restore(session: git_cowork_core::session::Session, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(force_dark);
+        Self::register(cx);
+        let active = session.selected.as_ref().and_then(|s| session.tabs.iter().position(|p| p == s)).unwrap_or(0);
+        v.tabs = session.tabs.into_iter().map(|p| Tab { content: Content::Unloaded(p), _subs: vec![] }).collect();
+        v.select(active, window, cx);
+        v
+    }
+
     fn empty(force_dark: Option<bool>) -> Self {
         Self { tabs: vec![], active: 0, force_dark, hovered: None, clone: None, menu: None, title: String::new() }
+    }
+
+    /// Saves every window's repository tabs, this window's first (OpenSession.save).
+    fn save_session(&self, cx: &mut Context<Self>) {
+        if !git_cowork_core::settings::current().reopen_repos {
+            return;
+        }
+        let me = cx.entity_id();
+        let mut session = git_cowork_core::session::Session::default();
+        let mut add = |tabs: &TabsView, cx: &App, front: bool| {
+            for (ix, t) in tabs.tabs.iter().enumerate() {
+                let Some(p) = t.path(cx) else { continue };
+                if session.tabs.contains(&p) {
+                    continue;
+                }
+                if front && ix == tabs.active {
+                    session.selected = Some(p.clone());
+                }
+                session.tabs.push(p);
+            }
+        };
+        add(self, cx, true);
+        let others: Vec<Entity<TabsView>> = cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).filter(|e| e.entity_id() != me).collect()).unwrap_or_default();
+        for other in others {
+            add(other.read(cx), cx, false);
+        }
+        if let Err(e) = git_cowork_core::session::save(&session) {
+            eprintln!("could not save the open tabs: {e}");
+        }
+    }
+
+    fn register(cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        if !cx.has_global::<OpenWindows>() {
+            cx.set_global(OpenWindows(vec![]));
+        }
+        let list = &mut cx.global_mut::<OpenWindows>().0;
+        list.retain(|w| w.upgrade().is_some());
+        list.push(me);
     }
 
     fn repo_tab(&mut self, repo: Repo, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Tab {
@@ -121,6 +190,7 @@ impl TabsView {
         self.tabs.iter().position(|t| match &t.content {
             Content::Welcome(v) => v.entity_id() == id,
             Content::Repo(v) => v.entity_id() == id,
+            Content::Unloaded(_) => false,
         })
     }
 
@@ -168,14 +238,8 @@ impl TabsView {
     }
 
     fn tab_showing(&self, path: &std::path::Path, cx: &App) -> Option<usize> {
-        let want = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.tabs.iter().position(|t| match &t.content {
-            Content::Repo(v) => {
-                let p = &v.read(cx).repo_path();
-                std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == want
-            }
-            Content::Welcome(_) => false,
-        })
+        let want = git_cowork_core::session::real(path);
+        self.tabs.iter().position(|t| t.path(cx).is_some_and(|p| git_cowork_core::session::real(&p) == want))
     }
 
     fn add_repo_tab(&mut self, repo: Repo, window: &mut Window, cx: &mut Context<Self>) {
@@ -214,8 +278,41 @@ impl TabsView {
         }
         self.active = ix;
         self.menu = None;
+        if let Content::Unloaded(path) = &self.tabs[ix].content {
+            self.load(path.clone(), window, cx);
+        }
         self.focus_active(window, cx);
+        self.save_session(cx);
         cx.notify();
+    }
+
+    /// Loads a tab from the last session in the background; a folder that
+    /// is no repository anymore turns into a welcome tab.
+    fn load(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let p = path.clone();
+            let repo = cx
+                .background_executor()
+                .spawn(async move {
+                    let top = git_cowork_core::run::text(&p, &["rev-parse", "--show-toplevel"]);
+                    (!top.trim().is_empty()).then(|| Repo::load(&p, 20_000))
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(ix) = this.tabs.iter().position(|t| matches!(&t.content, Content::Unloaded(p) if *p == path)) else { return };
+                let tab = match repo {
+                    Some(repo) => this.repo_tab(repo, Start::default(), window, cx),
+                    None => this.welcome_tab(window, cx),
+                };
+                this.tabs[ix] = tab;
+                if ix == this.active {
+                    this.focus_active(window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The selected tab takes the keyboard, so its shortcuts work at once.
@@ -229,7 +326,7 @@ impl TabsView {
                 let f = v.read(cx).focus_handle();
                 window.focus(&f, cx);
             }
-            None => {}
+            Some(Content::Unloaded(_)) | None => {}
         }
     }
 
@@ -248,8 +345,8 @@ impl TabsView {
         if self.active > ix || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.focus_active(window, cx);
-        cx.notify();
+        let active = self.active;
+        self.select(active, window, cx);
     }
 
     fn close_others(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -258,10 +355,7 @@ impl TabsView {
         }
         let tab = self.tabs.remove(keep);
         self.tabs = vec![tab];
-        self.active = 0;
-        self.menu = None;
-        self.focus_active(window, cx);
-        cx.notify();
+        self.select(0, window, cx);
     }
 
     /// TabReorder.moved: the tab at `from` now sits at `to`, still selected if it was.
@@ -273,6 +367,7 @@ impl TabsView {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = git_cowork_core::tab_reorder::moved_index(selected, from, to);
+        self.save_session(cx);
         cx.notify();
     }
 
@@ -280,6 +375,7 @@ impl TabsView {
     fn label(&self, tab: &Tab, cx: &App) -> (String, Option<String>, &'static str) {
         match &tab.content {
             Content::Welcome(_) => ("New Tab".into(), None, "square-dashed"),
+            Content::Unloaded(p) => (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), None, "folder"),
             Content::Repo(v) => {
                 let (name, worktree) = v.read(cx).tab_label();
                 let ic = if worktree.is_some() { "git-branch" } else { "folder" };
@@ -477,7 +573,7 @@ impl Render for TabsView {
         let content: AnyElement = match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Repo(v)) => v.clone().into_any_element(),
             Some(Content::Welcome(v)) => v.clone().into_any_element(),
-            None => div().into_any_element(),
+            Some(Content::Unloaded(_)) | None => div().size_full().bg(p.content).into_any_element(),
         };
         let menu = self.menu.map(|(ix, at)| self.tab_menu(ix, at, &p, cx));
         let clone = self.clone.as_ref().map(|(v, _)| v.clone());
@@ -518,6 +614,20 @@ pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, wind
         ..Default::default()
     };
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, force_dark, start, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}
+
+/// A window with the last session's tabs (Settings › Reopen repositories at launch).
+pub fn open_session_window(session: git_cowork_core::session::Session, force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        ..Default::default()
+    };
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::restore(session, force_dark, window, cx))) {
         eprintln!("could not open a window: {e}");
     }
 }

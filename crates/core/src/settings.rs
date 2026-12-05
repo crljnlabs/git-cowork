@@ -32,11 +32,13 @@ pub struct Settings {
     /// shared by every file list, like the Mac's inspector.fileView/fileSort).
     pub file_view: FileViewMode,
     pub file_sort: FileSortMode,
+    /// Open the last session's tabs when started without a folder (Prefs.reopenRepos).
+    pub reopen_repos: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true }
     }
 }
 
@@ -86,6 +88,7 @@ impl Settings {
                 "host_overrides" => s.host_overrides = v,
                 "cowork_auto_sync" => s.cowork_auto_sync = flag(&v).unwrap_or(true),
                 "auto_fetch" => s.auto_fetch = flag(&v).unwrap_or(true),
+                "reopen_repos" => s.reopen_repos = flag(&v).unwrap_or(true),
                 "file_view" => s.file_view = if v == "tree" { FileViewMode::Tree } else { FileViewMode::Path },
                 "file_sort" => {
                     s.file_sort = match v.as_str() {
@@ -116,12 +119,13 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
             self.cowork_auto_sync,
-            self.auto_fetch
+            self.auto_fetch,
+            self.reopen_repos
         )
     }
 }
@@ -175,6 +179,7 @@ mod tests {
             auto_fetch: true,
             file_view: FileViewMode::Tree,
             file_sort: FileSortMode::Status,
+            reopen_repos: false,
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
