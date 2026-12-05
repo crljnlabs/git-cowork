@@ -5,6 +5,19 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+/// Extra `-c` options for a command that may talk to a server, from the
+/// app's signed-in accounts (GitRunner: Credentials.prepare/configArgs).
+/// Gets the folder and the arguments; may fill a credential cache first.
+pub type NetworkHook = dyn Fn(&Path, &[&str]) -> Vec<String> + Send + Sync;
+
+static NETWORK_HOOK: OnceLock<Box<NetworkHook>> = OnceLock::new();
+
+/// Set once, by the app. The CLI and tests leave git's own setup alone.
+pub fn set_network_hook(hook: Box<NetworkHook>) {
+    let _ = NETWORK_HOOK.set(hook);
+}
 
 /// `-c` overrides beat any config in the repository, so a repository someone
 /// shares with you can't use them to run commands on its own.
@@ -57,9 +70,14 @@ impl std::fmt::Display for GitError {
 
 pub fn command(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new("git");
+    let accounts = match NETWORK_HOOK.get() {
+        Some(hook) if crate::host::credentials::needs_credentials(args) => hook(dir, args),
+        _ => Vec::new(),
+    };
     c.arg("-C")
         .arg(dir)
         .args(CONFIG_ARGS)
+        .args(accounts)
         .args(args)
         // Fail instead of waiting for a password on a missing tty, no
         // optional locks (status must not touch the index, which would

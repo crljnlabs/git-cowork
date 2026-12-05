@@ -7,6 +7,7 @@
 mod external;
 mod net;
 mod accounts;
+mod credentials;
 mod theme;
 mod view;
 
@@ -96,8 +97,11 @@ fn main() {
     }
 
     let mut repo = repo;
+    credentials::install();
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
+        // Credentials.stop: the cache daemons end with the app.
+        cx.on_app_quit(|_| async { credentials::stop() }).detach();
         cx.text_system()
             .add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice()),

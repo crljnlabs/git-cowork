@@ -70,6 +70,7 @@ pub fn sign_out(account: &HostAccount) -> Result<(), String> {
     let list: Vec<HostAccount> = all().into_iter().filter(|a| a.id() != account.id()).collect();
     let cleared = keyring::clear(account);
     save(list)?;
+    crate::credentials::forget(&account.host);
     cleared
 }
 
