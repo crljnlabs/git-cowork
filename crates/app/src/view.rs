@@ -145,6 +145,14 @@ mod layout {
     pub const INSPECTOR_MAX: f32 = 680.;
 }
 
+/// The workspace column, shown or hidden in every tab (Prefs.workspaceVisible).
+fn toggle_workspace_column(cx: &mut App) {
+    if let Err(e) = git_cowork_core::settings::update(|s| s.workspace_visible = !s.workspace_visible) {
+        eprintln!("could not save the settings: {e}");
+    }
+    cx.refresh_windows();
+}
+
 /// Which panel a divider sizes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Panel {
@@ -233,7 +241,8 @@ actions!(
     [
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
-        ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter
+        ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
+        ToggleWorkspace
     ]
 );
 
@@ -710,6 +719,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseDiff, Some("History")),
         KeyBinding::new("ctrl-z", Undo, Some("History")),
         KeyBinding::new("ctrl-j", ToggleLog, Some("History")),
+        // ⌃⌘P on the Mac.
+        KeyBinding::new("ctrl-alt-p", ToggleWorkspace, Some("History")),
         KeyBinding::new("ctrl-shift-f", Fetch, Some("History")),
         KeyBinding::new("enter", Confirm, Some("History")),
         // AppCommands.swift, with Ctrl for ⌘.
@@ -888,6 +899,12 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::close_diff_action))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.shortcut(window, cx, |this, window, cx| this.undo(window, cx))))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_yes(window, cx)))
+            // Show/Hide Workspace: only in a workspace tab (AppCommands).
+            .on_action(cx.listener(|this, _: &ToggleWorkspace, _, cx| {
+                if this.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some()) {
+                    toggle_workspace_column(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleLog, _, cx| {
                 this.show_log = !this.show_log;
                 cx.notify();
@@ -1124,11 +1141,8 @@ impl HistoryView {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .hover(|s| s.bg(p.hover))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            let _ = git_cowork_core::settings::update(|s| s.workspace_visible = !s.workspace_visible);
-                            cx.notify();
-                        }))
-                        .tooltip(tip("Show or hide the workspace".into()))
+                        .on_click(cx.listener(|_, _, _, cx| toggle_workspace_column(cx)))
+                        .tooltip(tip("Show or hide the workspace (Ctrl+Alt+P)".into()))
                         .child(icon("layers", 17., p.secondary)),
                 )
             })
