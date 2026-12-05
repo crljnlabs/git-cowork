@@ -517,7 +517,7 @@ impl HistoryView {
         let c1 = c.clone();
         let integrate = vec![MenuItem::new(format!("Cherry-pick into {current}"), move |this, window, cx| this.cherry_pick(&c1, cx, window))];
         let (s1, s2, s3, s4) = (sha.clone(), sha.clone(), sha.clone(), sha.clone());
-        let create = vec![
+        let mut create = vec![
             MenuItem::new("Create Branch Here…", {
                 let short = short.clone();
                 move |this, window, cx| this.open_sheet(SheetKind::NewBranch { from: s1, label: short }, window, cx)
@@ -545,15 +545,28 @@ impl HistoryView {
             },
         ];
         let mut copy = vec![copy_item("Copy SHA", sha.clone()), copy_item("Copy Message", c.subject.clone())];
-        // A release for each tag here, on the host's page.
+        // A release for each tag here (in the app when signed in, else on the
+        // host's page); without a tag, one with a new tag.
         let mut releases = vec![];
+        let can_release = self.host_menu.can_create;
         if let Some(l) = self.links(None) {
             copy.push(super::links::copy_link_item("Copy Link to Commit".into(), l.commit_url(&sha)));
             copy.push(super::links::browse_item(format!("Open Commit on {}", l.host), l.commit_url(&sha)));
             let mut tags: Vec<&str> = c.badges.iter().filter(|b| b.tag).map(|b| b.name.as_str()).collect();
             tags.sort();
-            for t in tags {
-                releases.push(super::links::browse_item(format!("Create Release for {t} on {}", l.host), l.new_release_url(t)));
+            for t in &tags {
+                if can_release {
+                    let (t2, s2) = (t.to_string(), sha.clone());
+                    releases.push(MenuItem::new(format!("Create Release for {t}…"), move |this, window, cx| {
+                        this.open_sheet(SheetKind::CreateRelease { tag: Some(t2.clone()), sha: s2.clone() }, window, cx)
+                    }));
+                } else {
+                    releases.push(super::links::browse_item(format!("Create Release for {t} on {}", l.host), l.new_release_url(t)));
+                }
+            }
+            if tags.is_empty() && can_release {
+                let s2 = sha.clone();
+                create.push(MenuItem::new("Create Release Here…", move |this, window, cx| this.open_sheet(SheetKind::CreateRelease { tag: None, sha: s2.clone() }, window, cx)));
             }
         }
         if branches.len() <= 1 {
@@ -809,7 +822,17 @@ impl HistoryView {
                 this.simple("Push tag", move |root| git_cowork_core::log::run(root, &["push", &remote, &format!("refs/tags/{b}")], None).map(|_| ()), window, cx)
             }));
         }
-        let release = self.links(None).map(|l| vec![super::links::browse_item(format!("Create Release on {}", l.host), l.new_release_url(&name))]).unwrap_or_default();
+        let release = match self.links(None) {
+            Some(_) if self.host_menu.can_create => {
+                let (t, root) = (name.clone(), self.repo.path.clone());
+                vec![MenuItem::new("Create Release…", move |this, window, cx| {
+                    let sha = git_cowork_core::run::text(&root, &["rev-parse", "--verify", "--end-of-options", &format!("refs/tags/{t}^{{commit}}")]).trim().to_string();
+                    this.open_sheet(SheetKind::CreateRelease { tag: Some(t.clone()), sha }, window, cx)
+                })]
+            }
+            Some(l) => vec![super::links::browse_item(format!("Create Release on {}", l.host), l.new_release_url(&name))],
+            None => Vec::new(),
+        };
         sections(vec![
             first,
             release,

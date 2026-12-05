@@ -43,14 +43,19 @@ pub enum SheetKind {
     RenameWorkspace { old: String },
     /// CreatePullSheet: title, description, base, draft; pushes first if needed.
     CreatePull { branch: String },
+    /// CreateReleaseSheet: a release for `tag`, or for a new tag at `sha`.
+    /// The tag is pushed first; the release's page opens afterwards.
+    CreateRelease { tag: Option<String>, sha: String },
 }
 
 pub struct Sheet {
     pub kind: SheetKind,
     /// The text fields, in the order the sheet shows them.
     inputs: Vec<Entity<InputState>>,
-    /// "Check out after creating", "Open in a new window".
+    /// "Check out after creating", "Open in a new window", "Draft".
     check: bool,
+    /// Create Release: "Pre-release".
+    check2: bool,
     /// Add Worktree: 0 new branch, 1 existing branch.
     mode: usize,
     /// The picked existing branch (Add Worktree) or remote (Push target).
@@ -138,6 +143,17 @@ impl HistoryView {
                 let subject = tip.and_then(|t| self.repo.commits.iter().find(|c| c.id == t).map(|c| c.subject.clone())).unwrap_or_else(|| branch.clone());
                 vec![field("Title", &subject, window, cx)]
             }
+            SheetKind::CreateRelease { tag, .. } => {
+                check = false;
+                // The title follows the tag until it's changed by hand; `pick`
+                // remembers the tag it last followed.
+                let name = tag.clone().or_else(|| git_cowork_core::host::ReleaseDraft::next_tag(&self.repo.tags)).unwrap_or_default();
+                pick = name.clone();
+                match tag {
+                    Some(_) => vec![field("Title", &name, window, cx)],
+                    None => vec![field("Tag name, e.g. v1.2.0", &name, window, cx), field("Title", &name, window, cx)],
+                }
+            }
             SheetKind::RequestReview { branch } => {
                 // "Also open a Pull Request page" starts off.
                 check = false;
@@ -187,8 +203,12 @@ impl HistoryView {
             SheetKind::NewTask { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(4))),
             SheetKind::RequestReview { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("What should reviewers look at? (optional)").rows(3))),
             SheetKind::CreatePull { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(5))),
+            SheetKind::CreateRelease { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Release notes (optional)").rows(7))),
             _ => None,
         };
+        if let SheetKind::CreateRelease { tag, sha } = &kind {
+            self.fill_release_notes(tag.as_ref().map(|t| format!("refs/tags/{t}")).unwrap_or_else(|| sha.clone()), window, cx);
+        }
         let task = match &kind {
             SheetKind::RequestReview { branch } => self.cowork.snapshot.tasks.iter().find(|t| t.branch.as_deref() == Some(branch.as_str())).map(|t| t.id.clone()).unwrap_or_default(),
             _ => String::new(),
@@ -198,6 +218,7 @@ impl HistoryView {
             inputs,
             check,
             mode,
+            check2: false,
             pick,
             path_edited: false,
             error: None,
@@ -228,6 +249,17 @@ impl HistoryView {
 
     fn sheet_changed(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheet.as_mut() else { return };
+        if let SheetKind::CreateRelease { tag: None, .. } = sheet.kind {
+            if field == 0 {
+                let new = sheet.value(0, cx);
+                let old = std::mem::replace(&mut sheet.pick, new.clone());
+                let title = sheet.inputs[1].clone();
+                if title.read(cx).value() == old.as_str() {
+                    title.update(cx, |st, cx| st.set_value(new, window, cx));
+                }
+            }
+            return;
+        }
         if !matches!(sheet.kind, SheetKind::AddWorktree { .. }) {
             return;
         }
@@ -290,6 +322,11 @@ impl HistoryView {
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::RequestReview { .. } => (!v0.trim().is_empty() && !s.pick.is_empty() && !s.reviewers.is_empty(), None),
             SheetKind::CreatePull { .. } => (!s.running && !v0.trim().is_empty() && !s.pick.is_empty() && !self.busy, None),
+            SheetKind::CreateRelease { tag, .. } => {
+                let (name, title) = release_fields(s, tag, cx);
+                let taken = tag.is_none() && self.repo.tags.contains(&name);
+                (!busy && names::is_valid(&name) && !taken && !title.is_empty(), taken.then(|| format!("A tag named {name} already exists.")))
+            }
             SheetKind::Team => {
                 let problem = team_problem(&team_rows(s, cx));
                 (problem.is_none(), problem)
@@ -407,6 +444,24 @@ impl HistoryView {
                     ),
                     None => self.create_pull(draft, window, cx),
                 }
+                cx.notify();
+            }
+            SheetKind::CreateRelease { tag, sha } => {
+                let (name, title) = release_fields(&s, &tag, cx);
+                let gitlab = self.host.as_ref().and_then(|h| h.read(cx).account_kind()).is_some_and(|k| !git_cowork_core::host::release_has_draft_and_prerelease(k));
+                let draft = ReleaseInput {
+                    tag: name,
+                    sha,
+                    title,
+                    notes: s.area.as_ref().map(|a| a.read(cx).value().to_string()).unwrap_or_default(),
+                    draft: !gitlab && check,
+                    prerelease: !gitlab && s.check2,
+                };
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = true;
+                    s.error = None;
+                }
+                self.create_release(draft, window, cx);
                 cx.notify();
             }
             SheetKind::RequestReview { branch } => {
@@ -994,6 +1049,45 @@ impl HistoryView {
                 let term = self.links(None).map(|l| l.pull_request_term()).unwrap_or("Pull Request");
                 (format!("Create {term}"), if problem.is_none() { "Create" } else { "Push and Create" })
             }
+            SheetKind::CreateRelease { tag, sha } => {
+                let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
+                let short: String = sha.chars().take(7).collect();
+                let label = |t: &'static str| div().w(px(36.)).flex().justify_end().child(text(t, 13., p.secondary));
+                let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
+                let tag_el = match tag {
+                    Some(t) => text(format!("{t} · {short}"), 13., p.text).font_family(theme::MONO).into_any_element(),
+                    None => field(&s.inputs[0], p).into_any_element(),
+                };
+                let title_ix = if tag.is_some() { 0 } else { 1 };
+                let mut form = div().flex().flex_col().gap(px(8.)).child(row("Tag", tag_el));
+                if let Some(n) = note.clone() {
+                    form = form.child(div().pl(px(44.)).child(error_text(n)));
+                }
+                form = form.child(row("Title", field(&s.inputs[title_ix], p).into_any_element()));
+                let (name, _) = release_fields(s, tag, cx);
+                let remote = self.default_remote().unwrap_or_else(|| "origin".into());
+                let options = self.host.as_ref().and_then(|h| h.read(cx).account_kind()).is_none_or(git_cowork_core::host::release_has_draft_and_prerelease);
+                body = body
+                    .child(form)
+                    .children(s.area.as_ref().map(|a| super::task_panel::editor_box(area_focused, p).h(px(140.)).px(px(7.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(a))))
+                    .when(options, |b| {
+                        b.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(16.))
+                                .child(checkbox("sheet-draft", "Draft", s.check, p, cx))
+                                .child(checkbox_with("sheet-prerelease", "Pre-release", s.check2, p, cx, |s| s.check2 = !s.check2)),
+                        )
+                    })
+                    .child(text(
+                        if tag.is_none() { format!("Creates the tag {name} at {short} and pushes it to {remote} first.") } else { format!("Pushes {name} to {remote} first, if it isn't there yet.") },
+                        11.,
+                        p.secondary,
+                    ));
+                let host = self.links(None).map(|l| l.host.clone()).unwrap_or_default();
+                (format!("Create Release on {host}"), if tag.is_none() { "Create Tag and Release" } else { "Create Release" })
+            }
             SheetKind::RequestReview { branch } => {
                 let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
                 let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
@@ -1219,7 +1313,7 @@ impl HistoryView {
             .items_center()
             .gap(px(10.))
             .when(s.running, |d| {
-                let busy = if matches!(s.kind, SheetKind::CreatePull { .. }) { "Creating…" } else { "Working…" };
+                let busy = if matches!(s.kind, SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. }) { "Creating…" } else { "Working…" };
                 d.child(icon("loader-circle", 12., p.secondary)).child(text(busy, 11., p.secondary))
             })
             .child(div().flex_1())
@@ -1231,7 +1325,7 @@ impl HistoryView {
             .child(push_button("sheet-confirm", confirm, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.submit_sheet(window, cx)))));
         let card = div()
             .id("sheet-card")
-            .w(px(if matches!(s.kind, SheetKind::CreatePull { .. }) { 520. } else { 440. }))
+            .w(px(if matches!(s.kind, SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. }) { 520. } else { 440. }))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -1262,6 +1356,117 @@ impl HistoryView {
                 .child(card)
                 .into_any_element(),
         )
+    }
+}
+
+/// What the Create Release sheet sends.
+pub(super) struct ReleaseInput {
+    tag: String,
+    sha: String,
+    title: String,
+    notes: String,
+    draft: bool,
+    prerelease: bool,
+}
+
+impl HistoryView {
+    /// RepoModel.releaseNotes: the commits since the tag before `target`,
+    /// into the notes box unless something was typed there already. Empty
+    /// when there's no earlier tag (that would be the whole history).
+    fn fill_release_notes(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.repo.path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let notes = cx
+                .background_executor()
+                .spawn(async move {
+                    let previous = git_cowork_core::run::text(&root, &["describe", "--tags", "--abbrev=0", "--end-of-options", &format!("{target}^")]);
+                    let previous = previous.trim();
+                    if previous.is_empty() {
+                        return String::new();
+                    }
+                    let log = git_cowork_core::run::text(&root, &["log", "--no-merges", "--reverse", "--format=%s", "--end-of-options", &format!("refs/tags/{previous}..{target}")]);
+                    git_cowork_core::host::ReleaseDraft::notes(&log.lines().collect::<Vec<_>>())
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(area) = this.sheet.as_ref().filter(|s| matches!(s.kind, SheetKind::CreateRelease { .. })).and_then(|s| s.area.clone()) else { return };
+                if area.read(cx).value().is_empty() && !notes.is_empty() {
+                    area.update(cx, |a, cx| a.set_value(notes, window, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// RepoModel.createRelease: makes the tag if it's new, pushes it to the
+    /// default remote, then creates the release and opens its page. A tag
+    /// made here stays when a later step fails.
+    fn create_release(&mut self, d: ReleaseInput, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repo.tags.contains(&d.tag) {
+            return self.push_release_tag(d, window, cx);
+        }
+        let (tag, sha) = (d.tag.clone(), d.sha.clone());
+        self.run_git(
+            "Create tag",
+            Refresh::All,
+            move |root| refs::create_tag(root, &tag, &sha, ""),
+            move |this, done, window, cx| match done {
+                Some(()) => this.push_release_tag(d, window, cx),
+                None => this.release_failed(format!("Couldn't create the tag {}.", d.tag), cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn push_release_tag(&mut self, d: ReleaseInput, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.default_remote() else {
+            return self.release_failed("No remote. Add a remote to push the tag to.".into(), cx);
+        };
+        let tag = d.tag.clone();
+        self.run_git(
+            "Push tag",
+            Refresh::All,
+            move |root| git_cowork_core::log::run(root, &["push", &remote, &format!("refs/tags/{tag}")], None).map(|_| ()),
+            move |this, done, window, cx| match done {
+                Some(()) => this.post_release(d, window, cx),
+                None => this.release_failed(format!("Couldn't push {}.", d.tag), cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn post_release(&mut self, d: ReleaseInput, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = self.host.clone() else { return self.release_failed("Not signed in to this repository's host.".into(), cx) };
+        let job = super::host::HostStatus::create_release(&status, d.tag, d.title, d.notes, d.draft, d.prerelease, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let created = job.await;
+            this.update_in(cx, |this, window, cx| match created {
+                Ok(page) => {
+                    if let Some(s) = this.sheet.as_mut() {
+                        s.running = false;
+                    }
+                    this.close_sheet(window, cx);
+                    if let Some(url) = page {
+                        let _ = crate::external::open(&url);
+                    }
+                    cx.notify();
+                }
+                Err(e) => this.release_failed(e, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn release_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(s) = self.sheet.as_mut() {
+            s.running = false;
+            s.error = Some(message);
+        }
+        cx.notify();
     }
 }
 
@@ -1462,6 +1667,11 @@ fn check_box(on: bool, p: &Palette) -> Div {
 }
 
 fn checkbox(id: &'static str, label: impl Into<SharedString>, on: bool, p: &Palette, cx: &mut Context<HistoryView>) -> Stateful<Div> {
+    checkbox_with(id, label, on, p, cx, |s| s.check = !s.check)
+}
+
+/// A checkbox that flips what `toggle` says in the open sheet.
+fn checkbox_with(id: &'static str, label: impl Into<SharedString>, on: bool, p: &Palette, cx: &mut Context<HistoryView>, toggle: fn(&mut Sheet)) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -1480,12 +1690,20 @@ fn checkbox(id: &'static str, label: impl Into<SharedString>, on: bool, p: &Pale
                 .when(on, |d| d.child(icon("check", 11., theme::white(1., 1.)))),
         )
         .child(text(label, 13., p.text))
-        .on_click(cx.listener(|this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(s) = this.sheet.as_mut() {
-                s.check = !s.check;
+                toggle(s);
             }
             cx.notify();
         }))
+}
+
+/// Create Release: the tag (the given one, or what's typed) and the title.
+fn release_fields(s: &Sheet, tag: &Option<String>, cx: &App) -> (String, String) {
+    match tag {
+        Some(t) => (t.clone(), s.value(0, cx).trim().to_string()),
+        None => (s.value(0, cx).trim().to_string(), s.value(1, cx).trim().to_string()),
+    }
 }
 
 /// Full-width segmented picker (Add Worktree's mode).

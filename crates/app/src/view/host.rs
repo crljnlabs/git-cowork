@@ -291,6 +291,34 @@ impl HostStatus {
     }
 
     /// HostStatus.createPull: the new request goes first in the list.
+    /// The kind of host a release goes to, once signed in.
+    pub fn account_kind(&self) -> Option<HostKind> {
+        self.account.as_ref().map(|a| a.kind)
+    }
+
+    /// HostStatus.createRelease: the release for a tag that's on the server
+    /// already. Ok: its page, if the answer has one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_release(this: &Entity<Self>, tag: String, title: String, notes: String, draft: bool, prerelease: bool, cx: &mut App) -> Task<Result<Option<String>, String>> {
+        let (account, path, host) = {
+            let s = this.read(cx);
+            (s.account.clone(), s.links.path.clone(), s.links.host.clone())
+        };
+        let Some(acc) = account else { return Task::ready(Err(accounts::no_token(&host))) };
+        cx.background_executor().spawn(async move {
+            let token = accounts::tokens(&acc)?.ok_or_else(|| accounts::no_token(&acc.host))?.access;
+            let request = api::create_release_request(acc.kind, &acc.host, &path, &token, &tag, &title, &notes, draft, prerelease)
+                .ok_or_else(|| format!("{path} isn't a repository path {} can use.", acc.host))?;
+            let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {}: {e}", acc.host))?;
+            match api::parse_created_release(r.status, &r.body, acc.kind) {
+                api::CreateReleaseResult::Created(page) => Ok(page),
+                api::CreateReleaseResult::AlreadyExists => Err(format!("{tag} already has a release on {host}.")),
+                api::CreateReleaseResult::SignedOut => Err(accounts::token_rejected(&acc.host)),
+                api::CreateReleaseResult::Failed(m) => Err(m),
+            }
+        })
+    }
+
     pub fn create_pull(this: &Entity<Self>, title: String, description: String, branch: String, base: String, draft: bool, cx: &mut App) -> Task<Result<HostPull, String>> {
         let (account, path, host) = {
             let s = this.read(cx);
