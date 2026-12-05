@@ -182,8 +182,8 @@ struct RowMarks {
     review: Option<(String, &'static str, &'static str, Rgba)>,
     /// Number, title, color.
     pull: Option<(i64, String, Rgba)>,
-    /// Icon, color, title.
-    ci: Option<(&'static str, Rgba, &'static str)>,
+    /// State, title.
+    ci: Option<(git_cowork_core::host::CIState, &'static str)>,
 }
 
 impl RowMarks {
@@ -200,7 +200,7 @@ impl RowMarks {
         if let Some((n, title, _)) = &self.pull {
             lines.push(format!("#{n}  {title}"));
         }
-        if let Some((_, _, title)) = self.ci {
+        if let Some((_, title)) = self.ci {
             lines.push(format!("CI: {title}"));
         }
         lines.join("\n")
@@ -888,7 +888,7 @@ impl HistoryView {
         if let Some(h) = &self.host {
             let h = h.read(cx);
             marks.pull = branches.iter().find_map(|b| h.pull_for_branch(b)).map(|pl| (pl.number, pl.title.clone(), host::pull_color(pl, p)));
-            marks.ci = h.ci_state(&commit.id).map(|st| host::ci_style(st, p));
+            marks.ci = h.ci_state(&commit.id).map(|st| (st, host::ci_style(st, p).2));
         }
         marks
     }
@@ -913,7 +913,6 @@ impl HistoryView {
                 .text_color(alpha(c, a))
                 .child(label)
         };
-        let _ = p;
         div()
             .flex()
             .flex_none()
@@ -922,7 +921,7 @@ impl HistoryView {
             .mr(px(6.))
             .self_center()
             .when_some(marks.review.as_ref(), |d, (_, ic, _, c)| d.child(icon(ic, 11., alpha(*c, a))))
-            .when_some(marks.ci, |d, (ic, c, _)| d.child(icon(ic, 11., alpha(on_band.unwrap_or(c), a))))
+            .when_some(marks.ci, |d, (st, _)| d.child(host::ci_badge(st, 11., a, p)))
             .when_some(marks.pull.as_ref(), |d, (n, _, c)| d.child(chip(format!("#{n}"), *c)))
             .children(marks.tasks.iter().take(2).map(|(id, _, _, c)| chip(id.clone(), *c)))
     }
@@ -1502,8 +1501,8 @@ impl HistoryView {
         };
         let ci_icon = |state: Option<git_cowork_core::host::CIState>| {
             state.map(|st| {
-                let (ic, c, title) = host::ci_style(st, &p);
-                div().id(SharedString::from(format!("ci-{title}"))).flex_none().child(icon(ic, 12., c)).tooltip(help::help(format!("CI: {title}"), p.dark))
+                let (_, _, title) = host::ci_style(st, &p);
+                div().id(SharedString::from(format!("ci-{title}"))).flex_none().child(host::ci_badge(st, 12., 1., &p)).tooltip(help::help(format!("CI: {title}"), p.dark))
             })
         };
         let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
@@ -1747,12 +1746,9 @@ impl HistoryView {
                 // SidebarPullRow: [CI or pull icon] #12 Title ……… Draft. A click
                 // shows the head commit, a double click opens it on the host.
                 SidebarRow::Pull { pull, ci } => {
-                    let (ic, c) = match ci {
-                        Some(st) => {
-                            let (ic, c, _) = host::ci_style(st, &p);
-                            (ic, c)
-                        }
-                        None => ("git-pull-request", p.secondary),
+                    let lead = match ci {
+                        Some(st) => host::ci_badge(st, 13., 1., &p),
+                        None => div().flex_none().child(icon("git-pull-request", 13., p.secondary)),
                     };
                     let sha = pull.head_sha.clone();
                     let url = pull.web_url.clone();
@@ -1786,7 +1782,7 @@ impl HistoryView {
                             }
                         }))
                         .tooltip(help::help(help, p.dark))
-                        .child(icon(ic, 13., c))
+                        .child(lead)
                         .child(text(format!("#{}", pull.number), 11., p.secondary).font_family(theme::MONO).flex_none())
                         .child(text(pull.title.clone(), 13., p.text).flex_1().min_w_0().truncate())
                         .when(pull.is_draft, |d| d.child(text("Draft", 11., p.tertiary).flex_none()))

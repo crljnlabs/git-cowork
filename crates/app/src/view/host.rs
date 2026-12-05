@@ -141,6 +141,27 @@ pub fn ci_style(s: CIState, p: &Palette) -> (&'static str, Rgba, &'static str) {
     }
 }
 
+/// CIIcon: a filled circle in the state's color with a white glyph
+/// (xmark.circle.fill, checkmark.circle.fill, clock.fill).
+pub fn ci_badge(state: CIState, size: f32, opacity: f32, p: &Palette) -> gpui_kit::Div {
+    use gpui_kit::prelude::*;
+    let (_, c, _) = ci_style(state, p);
+    let glyph = match state {
+        CIState::Success => "check",
+        CIState::Failure => "x",
+        CIState::Pending => "clock",
+    };
+    gpui_kit::div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(gpui_kit::px(size))
+        .rounded_full()
+        .bg(crate::theme::alpha(c, opacity))
+        .child(super::icon(glyph, size * 0.72, crate::theme::white(1., opacity)))
+}
+
 /// CIResult.summary: "1 failed, 4 passed".
 pub fn ci_summary(r: &CIResult) -> String {
     let mut parts = Vec::new();
