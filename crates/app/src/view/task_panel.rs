@@ -366,7 +366,8 @@ impl HistoryView {
                     .child(div().flex_1())
                     .when(e.body_save.is_some(), |d| d.child(text("Saving…", 11., p.tertiary))),
             )
-            .child(editor_box(body_focused, p).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(&e.body)));
+            .child(editor_box(body_focused, p).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(&e.body)))
+            .when_some(body_focused.then(|| self.mention_suggestions(&e.body, p, cx)).flatten(), |d, s| d.child(s));
 
         let author = self.cowork.person(Some(&task.author));
         let author_name = self.mention_name(Some(&task.author));
@@ -430,6 +431,50 @@ impl HistoryView {
     }
 
     /// CommentComposer: the box pinned under the thread, Ctrl+Enter or the button sends.
+    /// MentionSuggestions: people to complete the "@par" at the end of the
+    /// text with; picking one completes it. None when no mention is typed.
+    pub(super) fn mention_suggestions(&self, state: &Entity<TextareaState>, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        use git_cowork_core::cowork::mention;
+        let value = state.read(cx).value().to_string();
+        let q = mention::pending_query(&value)?;
+        let matches = mention::candidates(q, &self.cowork.people(), 5);
+        if matches.is_empty() {
+            return None;
+        }
+        let mut list = div().flex().flex_col().py(px(2.)).rounded(px(6.)).bg(p.control).border_1().border_color(p.separator);
+        for (i, person) in matches.into_iter().enumerate() {
+            let (st, v, who) = (state.clone(), value.clone(), person.clone());
+            list = list.child(
+                div()
+                    .id(("mention", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(avatar(Some(&person), 16., p))
+                    .child(text(display_name(&person), 11., p.text).flex_none())
+                    .child(text(format!("@{}", mention::handle(&person)), 11., p.secondary).min_w_0().truncate())
+                    // Mouse down: the field keeps its focus (a click would blur it first).
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, window, cx| {
+                        cx.stop_propagation();
+                        let done = mention::complete(&v, &who);
+                        // The cursor goes after the completed handle, at the end.
+                        let line = done.matches('\n').count() as u32;
+                        let col = done.rsplit('\n').next().unwrap_or("").encode_utf16().count() as u32;
+                        st.update(cx, |s, cx| {
+                            s.set_value(done, window, cx);
+                            s.set_cursor_position(gpui_kit::base::input::Position::new(line, col), window, cx);
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(list)
+    }
+
     pub(super) fn comment_composer(
         &self,
         id: &'static str,
@@ -450,6 +495,7 @@ impl HistoryView {
             .p(pad)
             .border_t_1()
             .border_color(p.separator)
+            .when_some(comment_focused.then(|| self.mention_suggestions(state, p, cx)).flatten(), |d, s| d.child(s))
             .child(editor_box(comment_focused, p).h(px(64.)).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(state)))
             .child(
                 div()

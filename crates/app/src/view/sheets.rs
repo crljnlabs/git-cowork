@@ -686,6 +686,7 @@ impl HistoryView {
                     .children(s.area.as_ref().map(|a| {
                         super::task_panel::editor_box(area_focused, p).h(px(90.)).px(px(7.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(a))
                     }))
+                    .children(s.area.as_ref().filter(|_| area_focused).and_then(|a| self.mention_suggestions(a, p, cx)))
                     .child(
                         div()
                             .flex()

@@ -39,6 +39,7 @@ pub mod date;
 pub mod edit;
 pub mod front_matter;
 pub mod inbox;
+pub mod mention;
 pub mod merge;
 pub mod mirror;
 pub mod models;
