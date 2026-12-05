@@ -27,6 +27,7 @@ mod search;
 mod sheets;
 mod parts;
 mod stash;
+pub mod workspace;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -119,6 +120,9 @@ pub struct HistoryView {
     review_filter: reviews::ReviewFilter,
     /// The list's filter was settled for this window (ReviewsView.settledFilter).
     review_filter_settled: bool,
+    /// A workspace tab: the tree on the left (owned by the tab, kept across repositories).
+    workspace: Option<Entity<workspace::WorkspaceState>>,
+    _workspace_sub: Option<Subscription>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -333,6 +337,8 @@ impl HistoryView {
             auto_fetch: Default::default(),
             review_filter: Default::default(),
             review_filter_settled: false,
+            workspace: None,
+            _workspace_sub: None,
         };
         view.start_cowork(window, cx);
         view.restart_watcher(cx);
@@ -518,6 +524,16 @@ impl HistoryView {
         }
         // Worktrees may have come or gone.
         self.restart_watcher(cx);
+        // Another worktree here (Open Here, ✕): the tree marks it.
+        if let Some(state) = self.workspace.clone() {
+            let real = git_cowork_core::workspace::real(&self.repo.path.to_string_lossy());
+            state.update(cx, |s, cx| {
+                if s.current.as_deref() != Some(real.as_str()) {
+                    s.current = Some(real);
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// A menu, sheet or alert is up: shortcuts that start git or open
@@ -696,6 +712,13 @@ fn text(s: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
 // ---------------------------------------------------------------- render
 
 impl HistoryView {
+    /// Shown in a workspace tab: the tree on the left.
+    pub fn set_workspace(&mut self, state: Option<Entity<workspace::WorkspaceState>>, cx: &mut Context<Self>) {
+        self._workspace_sub = state.as_ref().map(|s| cx.observe(s, |_, _, cx| cx.notify()));
+        self.workspace = state;
+        cx.notify();
+    }
+
     pub fn repo_path(&self) -> std::path::PathBuf {
         self.repo.path.clone()
     }
@@ -720,7 +743,9 @@ impl HistoryView {
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
-        let total = f32::from(window.viewport_size().width);
+        let column = self.workspace_shown(cx);
+        let column_w = workspace::width();
+        let total = f32::from(window.viewport_size().width) - if column { column_w + 1. } else { 0. };
         let (sidebar_w, inspector_w) = fitted(total, self.sidebar_ideal, self.inspector_ideal, self.sidebar_visible);
         self.inspector_w = inspector_w;
         self.watch.active = window.is_window_active();
@@ -824,19 +849,36 @@ impl Render for HistoryView {
             .bg(p.content)
             .child(self.toolbar(&p, cx))
             .child(
+                // RepoWindow.workspaceSplit: the tree runs from the toolbar to
+                // the bottom; log and status bar belong to the repository beside it.
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar_visible, |d| {
-                        d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, cx))).child(hairline_v(&p))
-                    })
-                    .child(center)
-                    .child(hairline_v(&p))
-                    .child(div().w(px(inspector_w)).flex_none().h_full().child(inspector)),
+                    .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(&p, cx))).child(hairline_v(&p)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .when(self.sidebar_visible, |d| {
+                                        d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, cx))).child(hairline_v(&p))
+                                    })
+                                    .child(center)
+                                    .child(hairline_v(&p))
+                                    .child(div().w(px(inspector_w)).flex_none().h_full().child(inspector)),
+                            )
+                            .when(self.show_log, |d| d.child(div().h(px(1.)).bg(p.separator)).child(self.log_panel(&p, cx)))
+                            .child(self.statusbar(&p, cx)),
+                    ),
             )
-            .when(self.show_log, |d| d.child(div().h(px(1.)).bg(p.separator)).child(self.log_panel(&p, cx)))
-            .child(self.statusbar(&p, cx))
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
             .children(self.inbox_overlay(&p, cx))
@@ -973,6 +1015,23 @@ impl HistoryView {
             .bg(p.toolbar)
             .border_b_1()
             .border_color(p.separator)
+            .when(self.workspace.is_some(), |d| {
+                // Leading edge, before the sidebar's (RepoToolbar).
+                d.child(
+                    div()
+                        .id("toggle-workspace")
+                        .p(px(5.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let _ = git_cowork_core::settings::update(|s| s.workspace_visible = !s.workspace_visible);
+                            cx.notify();
+                        }))
+                        .tooltip(tip("Show or hide the workspace".into()))
+                        .child(icon("layers", 17., p.secondary)),
+                )
+            })
             .child(
                 div()
                     .id("toggle-sidebar")

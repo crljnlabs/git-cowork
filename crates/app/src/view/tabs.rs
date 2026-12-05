@@ -26,6 +26,12 @@ pub enum TabEvent {
     Dismiss,
     /// "Clone Repository…" from a repository's menu: the sheet over this tab.
     ShowClone,
+    /// Picked in a workspace tab's tree: show it in this tab.
+    ShowInWorkspace(PathBuf),
+    /// Open the workspace (its tab comes to the front, or a new one).
+    OpenWorkspace(String),
+    /// A workspace was made, renamed or deleted: labels and lists change.
+    WorkspacesChanged,
 }
 
 actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab]);
@@ -57,6 +63,8 @@ enum Content {
 
 struct Tab {
     content: Content,
+    /// A workspace tab: its tree, kept while the repository beside it changes.
+    workspace: Option<Entity<super::workspace::WorkspaceState>>,
     _subs: Vec<Subscription>,
 }
 
@@ -107,7 +115,7 @@ impl TabsView {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
         let here = git_cowork_core::session::real(&repo.path);
-        let tab = v.repo_tab(repo, start, window, cx);
+        let tab = v.repo_tab(repo, start, None, window, cx);
         let mut tab = Some(tab);
         for p in others {
             if git_cowork_core::session::real(&p) == here {
@@ -116,7 +124,7 @@ impl TabsView {
                     v.tabs.push(t);
                 }
             } else {
-                v.tabs.push(Tab { content: Content::Unloaded(p), _subs: vec![] });
+                v.tabs.push(Tab { content: Content::Unloaded(p), workspace: None, _subs: vec![] });
             }
         }
         if let Some(t) = tab {
@@ -140,7 +148,7 @@ impl TabsView {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
         let active = session.selected.as_ref().and_then(|s| session.tabs.iter().position(|p| p == s)).unwrap_or(0);
-        v.tabs = session.tabs.into_iter().map(|p| Tab { content: Content::Unloaded(p), _subs: vec![] }).collect();
+        v.tabs = session.tabs.into_iter().map(|p| Tab { content: Content::Unloaded(p), workspace: None, _subs: vec![] }).collect();
         v.select(active, window, cx);
         v
     }
@@ -186,19 +194,27 @@ impl TabsView {
         list.push(me);
     }
 
-    fn repo_tab(&mut self, repo: Repo, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+    fn repo_tab(&mut self, repo: Repo, start: Start, workspace: Option<Entity<super::workspace::WorkspaceState>>, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         super::remember(&repo);
         let force_dark = self.force_dark;
-        let view = cx.new(|cx| HistoryView::new(repo, force_dark, start, window, cx));
-        let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event), cx.observe(&view, |_, _, cx| cx.notify())];
-        Tab { content: Content::Repo(view), _subs: subs }
+        let ws = workspace.clone();
+        let view = cx.new(|cx| {
+            let mut v = HistoryView::new(repo, force_dark, start, window, cx);
+            v.set_workspace(ws, cx);
+            v
+        });
+        let mut subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event), cx.observe(&view, |_, _, cx| cx.notify())];
+        if let Some(w) = &workspace {
+            subs.push(cx.observe(w, |_, _, cx| cx.notify()));
+        }
+        Tab { content: Content::Repo(view), workspace, _subs: subs }
     }
 
     fn welcome_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let force_dark = self.force_dark;
         let view = cx.new(|cx| WelcomeView::new(force_dark, window, cx));
         let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event)];
-        Tab { content: Content::Welcome(view), _subs: subs }
+        Tab { content: Content::Welcome(view), workspace: None, _subs: subs }
     }
 
     fn index_of(&self, id: EntityId) -> Option<usize> {
@@ -222,7 +238,7 @@ impl TabsView {
                 match from {
                     // A welcome tab becomes the repository.
                     Some(ix) if !from_clone => {
-                        let tab = self.repo_tab(repo, Start::default(), window, cx);
+                        let tab = self.repo_tab(repo, Start::default(), None, window, cx);
                         self.tabs[ix] = tab;
                         self.select(ix, window, cx);
                     }
@@ -235,7 +251,83 @@ impl TabsView {
                 cx.notify();
             }
             TabEvent::ShowClone => self.show_clone(window, cx),
+            TabEvent::ShowInWorkspace(path) => {
+                if let Some(ix) = from {
+                    self.show_in_workspace(ix, path.clone(), window, cx);
+                }
+            }
+            TabEvent::OpenWorkspace(id) => self.open_workspace(id.clone(), from, window, cx),
+            TabEvent::WorkspacesChanged => {
+                for t in &self.tabs {
+                    if let Content::Welcome(v) = &t.content {
+                        v.update(cx, |v, cx| v.reload_workspaces(cx));
+                    }
+                    if let Some(w) = &t.workspace {
+                        w.update(cx, |w, cx| w.reload(cx));
+                    }
+                }
+                cx.notify();
+            }
         }
+    }
+
+    /// RepoWindow.showInWorkspace: the tab's repository changes, the tree stays.
+    fn show_in_workspace(&mut self, ix: usize, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.tabs.get(ix).and_then(|t| t.workspace.clone()) else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let p = path.clone();
+            let repo = cx.background_executor().spawn(async move { Repo::load(&p, 20_000) }).await;
+            this.update_in(cx, |this, window, cx| {
+                // Still the same tab, and still wanting this folder.
+                let Some(ix) = this.tabs.iter().position(|t| t.workspace.as_ref().is_some_and(|w| w.entity_id() == ws.entity_id())) else { return };
+                if ws.read(cx).pending.as_deref() != Some(path.to_string_lossy().as_ref()) {
+                    return;
+                }
+                ws.update(cx, |w, _| {
+                    w.current = w.pending.take();
+                });
+                let tab = this.repo_tab(repo, Start { select_wip: true, ..Default::default() }, Some(ws.clone()), window, cx);
+                this.tabs[ix] = tab;
+                if ix == this.active {
+                    this.focus_active(window, cx);
+                }
+                this.save_session(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// RepoWindow.openWorkspace: a tab already showing it comes to the front;
+    /// otherwise it opens in `from` if that is an empty tab, else in a new tab.
+    pub fn open_workspace(&mut self, id: String, from: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.workspace.as_ref().is_some_and(|w| w.read(cx).id == id)) {
+            self.select(ix, window, cx);
+            return;
+        }
+        let Some(w) = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id) else { return };
+        let start = w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).or_else(|| w.repos.iter().find(|r| git_cowork_core::workspace::exists(r)).map(|s| s.as_str())).map(|s| s.to_string());
+        let Some(start) = start else {
+            if let Some(Content::Welcome(v)) = from.and_then(|ix| self.tabs.get(ix)).map(|t| &t.content) {
+                v.update(cx, |v, cx| v.note(format!("None of the repositories in {} are there anymore", w.name), cx));
+            }
+            return;
+        };
+        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, Some(start.clone()), cx));
+        let tab = Tab { content: Content::Unloaded(PathBuf::from(&start)), workspace: Some(state), _subs: vec![] };
+        let at = match from {
+            Some(ix) if matches!(self.tabs.get(ix).map(|t| &t.content), Some(Content::Welcome(_))) => {
+                self.tabs[ix] = tab;
+                ix
+            }
+            _ => {
+                let at = (self.active + 1).min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.select(at, window, cx);
     }
 
     /// RepoWindow.openTab: a tab already showing `path` comes to the front,
@@ -262,7 +354,7 @@ impl TabsView {
             self.select(ix, window, cx);
             return;
         }
-        let tab = self.repo_tab(repo, Start { select_wip: true, ..Default::default() }, window, cx);
+        let tab = self.repo_tab(repo, Start { select_wip: true, ..Default::default() }, None, window, cx);
         let at = (self.active + 1).min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.select(at, window, cx);
@@ -315,8 +407,9 @@ impl TabsView {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 let Some(ix) = this.tabs.iter().position(|t| matches!(&t.content, Content::Unloaded(p) if *p == path)) else { return };
+                let ws = this.tabs[ix].workspace.clone();
                 let tab = match repo {
-                    Some(repo) => this.repo_tab(repo, Start::default(), window, cx),
+                    Some(repo) => this.repo_tab(repo, Start::default(), ws, window, cx),
                     None => this.welcome_tab(window, cx),
                 };
                 this.tabs[ix] = tab;
@@ -388,6 +481,19 @@ impl TabsView {
 
     /// (name, detail, icon) like RepoTabLabel: the repository, then the linked worktree's folder.
     fn label(&self, tab: &Tab, cx: &App) -> (String, Option<String>, &'static str) {
+        // In a workspace tab the workspace's name comes first: "Acme · api · fix-2".
+        if let Some(name) = tab.workspace.as_ref().and_then(|w| w.read(cx).name().map(|n| n.to_string())) {
+            let (repo, worktree, _) = match &tab.content {
+                Content::Repo(v) => {
+                    let (n, w) = v.read(cx).tab_label();
+                    (Some(n), w, "")
+                }
+                Content::Unloaded(p) => (p.file_name().map(|n| n.to_string_lossy().into_owned()), None, ""),
+                Content::Welcome(_) => (None, None, ""),
+            };
+            let detail: Vec<String> = [repo, worktree].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+            return (name, (!detail.is_empty()).then(|| detail.join(" · ")), "layers");
+        }
         match &tab.content {
             Content::Welcome(_) => ("New Tab".into(), None, "square-dashed"),
             Content::Unloaded(p) => (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), None, "folder"),

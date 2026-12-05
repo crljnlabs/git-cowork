@@ -1,0 +1,372 @@
+//! WorkspaceColumn.swift: the left column of a workspace tab, its
+//! repositories as a tree (folders › repositories › linked worktrees).
+//! Clicking a repository or worktree shows it in this tab; the column (and
+//! its state) belongs to the tab and stays while the next repository loads.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::workspace::{self as ws, Kind, Workspace};
+
+use super::menu::{MenuItem, sections};
+use super::{HistoryView, icon, text};
+use crate::external;
+use crate::theme::{Palette, metrics as m};
+
+/// Width limits (RepoWindow.Layout).
+pub const MIN_WIDTH: f32 = 200.;
+pub const MAX_WIDTH: f32 = 420.;
+
+pub fn width() -> f32 {
+    git_cowork_core::settings::current().workspace_width.clamp(MIN_WIDTH, MAX_WIDTH)
+}
+
+pub fn visible() -> bool {
+    git_cowork_core::settings::current().workspace_visible
+}
+
+/// What a workspace tab knows about its workspace.
+pub struct WorkspaceState {
+    pub id: String,
+    /// As last read from the workspaces file; None once it was deleted.
+    pub workspace: Option<Workspace>,
+    /// The folder the tab shows, as a real path.
+    pub current: Option<String>,
+    /// Picked in the tree and loading: marked in the tree already.
+    pub pending: Option<String>,
+    worktrees: BTreeMap<String, Vec<String>>,
+    missing: HashSet<String>,
+    _task: Option<Task<()>>,
+}
+
+impl WorkspaceState {
+    pub fn new(id: String, current: Option<String>, cx: &mut Context<Self>) -> Self {
+        let workspace = ws::load().into_iter().find(|w| w.id == id);
+        let mut s = Self { id, workspace, current, pending: None, worktrees: BTreeMap::new(), missing: HashSet::new(), _task: None };
+        s.reload(cx);
+        s
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.workspace.as_ref().map(|w| w.name.as_str())
+    }
+
+    /// Reads the workspace, its repositories' worktrees and which folders are
+    /// gone again (worktrees come and go; another window may have changed it).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    let w = ws::load().into_iter().find(|w| w.id == id);
+                    let repos = w.as_ref().map(|w| w.repos.clone()).unwrap_or_default();
+                    let worktrees: BTreeMap<String, Vec<String>> = repos.iter().map(|r| (r.clone(), ws::linked_worktrees(r))).collect();
+                    let missing: HashSet<String> = repos.iter().filter(|r| !ws::exists(r)).cloned().collect();
+                    (w, worktrees, missing)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                (this.workspace, this.worktrees, this.missing) = read;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Changes the saved workspace (read again first) and shows the result.
+    pub fn update(&mut self, change: impl FnOnce(&mut Workspace), cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        let saved = ws::update(|all| {
+            let w = all.iter_mut().find(|w| w.id == id)?;
+            change(w);
+            Some(w.clone())
+        });
+        match saved {
+            Ok(w) => self.workspace = w,
+            Err(e) => eprintln!("could not save the workspace: {e}"),
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn tree(&self) -> Vec<ws::Node> {
+        let repos = self.workspace.as_ref().map(|w| w.repos.as_slice()).unwrap_or(&[]);
+        ws::build(repos, &self.worktrees)
+    }
+
+    fn is_open(&self, node: &ws::Node) -> bool {
+        // The repository of the worktree shown here stays open, so the current row shows.
+        let current = self.pending.as_ref().or(self.current.as_ref());
+        if node.kind == Kind::Repo && current.is_some_and(|c| node.children.iter().any(|ch| ch.id == *c)) {
+            return true;
+        }
+        let toggled = self.workspace.as_ref().is_some_and(|w| w.toggled.contains(&node.id));
+        (node.kind == Kind::Folder) != toggled
+    }
+
+    fn collapsed(&self, nodes: &[ws::Node], out: &mut HashSet<String>) {
+        for n in nodes.iter().filter(|n| !n.children.is_empty()) {
+            if !self.is_open(n) {
+                out.insert(n.id.clone());
+            }
+            self.collapsed(&n.children, out);
+        }
+    }
+}
+
+fn symbol(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Folder => "folder",
+        Kind::Repo => "book",
+        Kind::Worktree => "git-branch",
+    }
+}
+
+fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && path.starts_with(&h) => format!("~{}", &path[h.len()..]),
+        _ => path.to_string(),
+    }
+}
+
+impl HistoryView {
+    /// The column is drawn: a workspace tab with the workspace still saved and shown.
+    pub(super) fn workspace_shown(&self, cx: &App) -> bool {
+        visible() && self.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some())
+    }
+
+    /// Picked in the tree: shown in this tab, and opened first next time.
+    pub(super) fn show_in_workspace(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(state) = self.workspace.clone() else { return };
+        let shown = state.read(cx);
+        if shown.pending.as_deref().or(shown.current.as_deref()) == Some(path.as_str()) {
+            return;
+        }
+        state.update(cx, |s, cx| {
+            s.pending = Some(path.clone());
+            if s.workspace.as_ref().is_some_and(|w| w.repos.contains(&path)) {
+                let p = path.clone();
+                s.update(move |w| w.last_repo = Some(p), cx);
+            }
+            cx.notify();
+        });
+        cx.emit(super::tabs::TabEvent::ShowInWorkspace(PathBuf::from(path)));
+    }
+
+    fn toggle_workspace_node(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(state) = &self.workspace {
+            state.update(cx, |s, cx| s.update(|w| w.toggle(&id), cx));
+        }
+    }
+
+    fn workspace_row_menu(&self, node: &ws::Node, gone: bool, current: bool) -> Vec<MenuItem> {
+        let path = node.id.clone();
+        let item = |title: &str, enabled: bool, f: Box<dyn FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>)>| {
+            if enabled { MenuItem::new(title, f) } else { MenuItem::disabled(title) }
+        };
+        let mut open = vec![];
+        let mut outside = vec![];
+        if node.kind != Kind::Folder {
+            let (a, b, c, d) = (path.clone(), path.clone(), path.clone(), path.clone());
+            open.push(item("Open", !gone && !current, Box::new(move |this, _, cx| this.show_in_workspace(a, cx))));
+            open.push(item("Open in New Tab", !gone, Box::new(move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenInTab(PathBuf::from(b))))));
+            outside.push(item(
+                "Open in Terminal",
+                !gone,
+                Box::new(move |this, _, cx| {
+                    if let Err(e) = external::open_terminal(std::path::Path::new(&c)) {
+                        this.inform("Couldn't open a terminal".into(), e, cx);
+                    }
+                }),
+            ));
+            outside.push(item(
+                "Open in Editor",
+                !gone,
+                Box::new(move |this, _, cx| {
+                    let p = std::path::Path::new(&d);
+                    if let Err(e) = external::open_editor(p, p) {
+                        this.inform("Couldn't open an editor".into(), e, cx);
+                    }
+                }),
+            ));
+        }
+        let e = path.clone();
+        outside.push(item(
+            "Show in Files",
+            !gone,
+            Box::new(move |_, _, _| {
+                let _ = external::open(&e);
+            }),
+        ));
+        let mut remove = vec![];
+        if node.kind == Kind::Repo {
+            let r = path.clone();
+            remove.push(MenuItem::new("Remove from Workspace", move |this, _, cx| {
+                if let Some(state) = &this.workspace {
+                    state.update(cx, |s, cx| s.update(|w| w.remove(&r), cx));
+                }
+            }));
+        }
+        sections(vec![open, outside, remove])
+    }
+
+    /// The column header's ⋯ menu (WorkspaceMenu).
+    fn workspace_menu(&self, w: &Workspace) -> Vec<MenuItem> {
+        let mut first = vec![];
+        if let Some(root) = w.scan_root.clone() {
+            first.push(MenuItem::new("Show in Files", move |_, _, _| {
+                let _ = external::open(&root);
+            }));
+        }
+        let (id, name) = (w.id.clone(), w.name.clone());
+        let delete = vec![MenuItem::new("Delete Workspace…", move |this, _, cx| this.confirm_delete_workspace(id, name, cx))];
+        sections(vec![first, delete])
+    }
+
+    pub(super) fn confirm_delete_workspace(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        self.ask(
+            format!("Delete the workspace {name}?"),
+            "Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.".into(),
+            "Delete Workspace",
+            move |this, _, cx| {
+                if let Err(e) = ws::update(|all| all.retain(|w| w.id != id)) {
+                    this.inform("Couldn't delete the workspace".into(), e.to_string(), cx);
+                }
+                if let Some(state) = &this.workspace {
+                    state.update(cx, |s, cx| s.reload(cx));
+                }
+                cx.emit(super::tabs::TabEvent::WorkspacesChanged);
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn workspace_column(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(state) = self.workspace.clone() else { return div().into_any_element() };
+        let s = state.read(cx);
+        let Some(w) = s.workspace.clone() else { return div().into_any_element() };
+        let tree = s.tree();
+        let mut collapsed = HashSet::new();
+        s.collapsed(&tree, &mut collapsed);
+        let rows = ws::rows(&tree, &collapsed, 0);
+        let current = s.pending.clone().or_else(|| s.current.clone());
+        let missing = s.missing.clone();
+        let open_flags: Vec<bool> = rows.iter().map(|r| s.is_open(&r.node)).collect();
+
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(m::PANEL_HEADER))
+            .px(px(12.))
+            .border_b_1()
+            .border_color(p.separator)
+            .child(icon("layers", 14., p.secondary))
+            .child(
+                div()
+                    .id("workspace-name")
+                    .min_w_0()
+                    .flex_1()
+                    .child(text(w.name.clone(), 13., p.text).font_weight(FontWeight::MEDIUM).truncate())
+                    .tooltip(super::help::help(w.scan_root.as_deref().map(tilde).unwrap_or_else(|| w.name.clone()), p.dark)),
+            )
+            .child(text(w.repos.len().to_string(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                div()
+                    .id("workspace-actions")
+                    .p(px(2.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .tooltip(super::help::help("Workspace actions", p.dark))
+                    .child(icon("circle-ellipsis", 15., p.secondary))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        let Some(w) = this.workspace.as_ref().and_then(|s| s.read(cx).workspace.clone()) else { return };
+                        let items = this.workspace_menu(&w);
+                        this.open_menu(point(ev.position().x - px(10.), ev.position().y + px(10.)), items, cx);
+                    })),
+            );
+
+        let mut list = div().id("workspace-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().py(px(6.));
+        if w.repos.is_empty() {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .pt(px(40.))
+                    .px(px(16.))
+                    .child(icon("layers", 22., p.tertiary))
+                    .child(text("No repositories yet", 13., p.secondary).font_weight(FontWeight::MEDIUM))
+                    .child(text("Add a repository, or a folder to look for repositories in.", 11., p.tertiary)),
+            );
+        }
+        for (ix, row) in rows.into_iter().enumerate() {
+            let node = row.node.clone();
+            let gone = missing.contains(&node.id);
+            let is_current = current.as_deref() == Some(node.id.as_str());
+            let has_children = row.has_children();
+            let open = open_flags[ix];
+            let selectable = node.kind != Kind::Folder && !gone;
+            let (click_id, toggle_id, menu_node) = (node.id.clone(), node.id.clone(), node.clone());
+            let is_folder = node.kind == Kind::Folder;
+            let chevron = div()
+                .id(("ws-chevron", ix))
+                .w(px(14.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .when(has_children, |d| {
+                    d.cursor_pointer().child(icon(if open { "chevron-down" } else { "chevron-right" }, 11., p.secondary)).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_workspace_node(toggle_id.clone(), cx);
+                    }))
+                });
+            let tip = if gone { format!("{} is gone", node.id) } else { tilde(&node.id) };
+            let color = if is_current { p.accent } else { p.secondary };
+            list = list.child(
+                div()
+                    .id(("ws-row", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(m::ROW))
+                    .mx(px(8.))
+                    .pl(px(4. + 16. * row.depth as f32))
+                    .pr(px(8.))
+                    .rounded(px(5.))
+                    .when(is_current, |d| d.bg(p.selection))
+                    .when(!is_current && (selectable || is_folder), |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
+                    .tooltip(super::help::help(tip, p.dark))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_folder {
+                            this.toggle_workspace_node(click_id.clone(), cx);
+                        } else if selectable {
+                            this.show_in_workspace(click_id.clone(), cx);
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let items = this.workspace_row_menu(&menu_node, gone, is_current);
+                        this.open_menu(ev.position, items, cx);
+                    }))
+                    .child(chevron)
+                    .child(icon(if gone { "triangle-alert" } else { symbol(node.kind) }, 14., color))
+                    .child(
+                        text(node.name.clone(), 13., if gone { p.tertiary } else if is_current { p.text } else { p.text })
+                            .when(is_current, |t| t.font_weight(FontWeight::SEMIBOLD))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    ),
+            );
+        }
+
+        div().flex().flex_col().h_full().bg(p.sidebar).child(header).child(list).into_any_element()
+    }
+}

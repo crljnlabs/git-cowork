@@ -29,6 +29,8 @@ struct Clone {
 pub struct WelcomeView {
     force_dark: Option<bool>,
     recents: Vec<PathBuf>,
+    /// Saved workspaces, by name.
+    workspaces: Vec<git_cowork_core::workspace::Workspace>,
     clone: Option<Clone>,
     /// Opening a folder that isn't a repository, or a load in progress.
     note: Option<String>,
@@ -66,11 +68,21 @@ impl WelcomeView {
     pub fn new(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { force_dark, recents: visible_recents(), clone: None, note: None, opening: false, pending_open: None, menu: None, only_clone: false, focus, _task: None }
+        Self { force_dark, recents: visible_recents(), workspaces: git_cowork_core::workspace::sorted(git_cowork_core::workspace::load()), clone: None, note: None, opening: false, pending_open: None, menu: None, only_clone: false, focus, _task: None }
     }
 
     fn palette(&self, window: &Window) -> Palette {
         super::palette_for(self.force_dark, window)
+    }
+
+    pub fn reload_workspaces(&mut self, cx: &mut Context<Self>) {
+        self.workspaces = git_cowork_core::workspace::sorted(git_cowork_core::workspace::load());
+        cx.notify();
+    }
+
+    pub fn note(&mut self, text: String, cx: &mut Context<Self>) {
+        self.note = Some(text);
+        cx.notify();
     }
 
     /// Loads `path` and opens it in a window of its own, closing this one.
@@ -447,6 +459,31 @@ impl Render for WelcomeView {
                     })),
             );
         }
+        // WelcomeView: the saved workspaces, above the recent repositories.
+        let mut workspaces = div().flex().flex_col();
+        for (i, w) in self.workspaces.iter().enumerate() {
+            let id = w.id.clone();
+            let n = w.repos.len();
+            workspaces = workspaces.child(
+                div()
+                    .id(("workspace", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(4.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .child(div().w(px(20.)).flex().justify_center().child(icon("layers", 15., p.secondary)))
+                    .child(text(w.name.clone(), 13., p.text).font_weight(FontWeight::MEDIUM).flex_none())
+                    .child(text(if n == 1 { "1 repository".to_string() } else { format!("{n} repositories") }, 11., p.secondary).flex_none())
+                    .children(w.scan_root.as_ref().map(|r| text(tilde(Path::new(r)), 11., p.tertiary).min_w_0().truncate()))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::tabs::TabEvent::OpenWorkspace(id.clone())))),
+            );
+        }
+        let has_workspaces = !self.workspaces.is_empty();
+        let workspace_count = self.workspaces.len();
         let content = div()
             .w(px(640.))
             .flex()
@@ -470,6 +507,7 @@ impl Render for WelcomeView {
                             .on_click(cx.listener(|this, _, window, cx| this.show_clone(window, cx))),
                     ),
             )
+            .when(has_workspaces, |d| d.child(div().flex().flex_col().gap(px(4.)).child(section("Workspaces", workspace_count)).child(workspaces)))
             .child(div().flex().flex_col().gap(px(4.)).child(section("Recent", self.recents.len())).child(recent))
             .children(self.note.clone().map(|n| div().px(px(8.)).child(text(n, 11., p.deleted))))
             .when(self.opening, |d| d.child(div().px(px(8.)).flex().items_center().gap(px(6.)).child(icon("loader-circle", 12., p.secondary)).child(text("Opening…", 11., p.secondary))))

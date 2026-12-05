@@ -16,7 +16,7 @@ pub enum Appearance {
     Dark,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
     /// Editor and terminal commands; empty: the first one installed.
@@ -34,11 +34,17 @@ pub struct Settings {
     pub file_sort: FileSortMode,
     /// Open the last session's tabs when started without a folder (Prefs.reopenRepos).
     pub reopen_repos: bool,
+    /// The workspace tree beside a workspace tab's repository, and its width
+    /// (Prefs.workspaceVisible / workspaceWidth; shared by every tab).
+    pub workspace_visible: bool,
+    pub workspace_width: f32,
+    /// How deep Scan Folder and Add Repository look (Prefs.scanDepth).
+    pub scan_depth: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1 }
     }
 }
 
@@ -89,6 +95,9 @@ impl Settings {
                 "cowork_auto_sync" => s.cowork_auto_sync = flag(&v).unwrap_or(true),
                 "auto_fetch" => s.auto_fetch = flag(&v).unwrap_or(true),
                 "reopen_repos" => s.reopen_repos = flag(&v).unwrap_or(true),
+                "workspace_visible" => s.workspace_visible = flag(&v).unwrap_or(true),
+                "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
+                "scan_depth" => s.scan_depth = v.parse::<usize>().map(|d| d.clamp(1, 5)).unwrap_or(1),
                 "file_view" => s.file_view = if v == "tree" { FileViewMode::Tree } else { FileViewMode::Path },
                 "file_sort" => {
                     s.file_sort = match v.as_str() {
@@ -119,13 +128,16 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
             self.cowork_auto_sync,
             self.auto_fetch,
-            self.reopen_repos
+            self.reopen_repos,
+            self.workspace_visible,
+            self.workspace_width,
+            self.scan_depth
         )
     }
 }
@@ -180,6 +192,9 @@ mod tests {
             file_view: FileViewMode::Tree,
             file_sort: FileSortMode::Status,
             reopen_repos: false,
+            workspace_visible: false,
+            workspace_width: 312.5,
+            scan_depth: 3,
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
