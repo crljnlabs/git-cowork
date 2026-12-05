@@ -1,5 +1,5 @@
-//! Accounts.swift, Keychain.swift and SignIn.username: the signed-in
-//! accounts and their tokens.
+//! Accounts.swift, Keychain.swift, OAuthApps.swift and SignIn.swift: the
+//! signed-in accounts, their tokens, browser sign-in and token refresh.
 //!
 //! The account list (no secrets) is `$XDG_CONFIG_HOME/git-cowork/accounts.json`,
 //! in the Mac's JSON form. Tokens live only in the desktop keyring (the
@@ -9,7 +9,8 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::RwLock;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use git_cowork_core::host::{self, AuthMethod, HostAccount, TokenSet};
@@ -74,10 +75,120 @@ pub fn sign_out(account: &HostAccount) -> Result<(), String> {
     cleared
 }
 
-/// The account's tokens from the keyring. Renewing expiring ones comes
-/// with browser sign-in (not ported), so this is what was stored.
+/// The account's tokens from the keyring, renewing expiring ones first
+/// (Credentials.tokens through the Refresher). Blocking: may ask the host.
+///
+/// One refresh per account at a time: GitLab replaces the refresh token on
+/// every use, so two at once would leave one holding a dead token. The
+/// keyring is read again inside the lock, so a caller that waited gets what
+/// the first one stored.
 pub fn tokens(account: &HostAccount) -> Result<Option<TokenSet>, String> {
-    Ok(keyring::lookup(account)?.and_then(|t| TokenSet::from_json(&t)))
+    static LOCKS: Mutex<Option<HashMap<String, Arc<Mutex<()>>>>> = Mutex::new(None);
+    let read = || -> Result<Option<TokenSet>, String> { Ok(keyring::lookup(account)?.and_then(|t| TokenSet::from_json(&t))) };
+    let Some(t) = read()? else { return Ok(None) };
+    if !needs_refresh(account, &t) {
+        return Ok(Some(t));
+    }
+    let lock = {
+        let mut g = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        g.get_or_insert_with(HashMap::new).entry(account.id()).or_default().clone()
+    };
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(t) = read()? else { return Ok(None) };
+    if !needs_refresh(account, &t) {
+        return Ok(Some(t));
+    }
+    let (Some(refresh), Some(client)) = (t.refresh.clone(), client_id(&account.host)) else { return Ok(Some(t)) };
+    match refreshed(account.kind, &account.host, &client, &refresh) {
+        // A failed save still hands out the new token: the old one is dead
+        // once GitLab has used its refresh token.
+        Some(fresh) => {
+            let _ = keyring::store(account, &fresh.to_json());
+            Ok(Some(fresh))
+        }
+        // Let git try; an auth error tells the user to sign in again.
+        None => Ok(Some(t)),
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn needs_refresh(account: &HostAccount, t: &TokenSet) -> bool {
+    account.method == AuthMethod::Oauth && t.refresh.is_some() && t.expires_soon(now(), 300)
+}
+
+/// SignIn.refresh: new tokens from a refresh token, or None if the host said no.
+fn refreshed(kind: HostKind, host_name: &str, client: &str, refresh: &str) -> Option<TokenSet> {
+    let r = crate::net::send(&host::device_flow::refresh_request(kind, host_name, client, refresh)?).ok()?;
+    match host::device_flow::parse_poll(&r.body, now()) {
+        host::Poll::Token(mut t) => {
+            if t.refresh.is_none() {
+                t.refresh = Some(refresh.to_string());
+            }
+            Some(t)
+        }
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------ OAuthApps
+
+/// OAuthApps.builtIn: the Mac ships none yet, and neither does this port.
+/// Sign-in asks for the client ID of an OAuth app the user registered.
+const BUILT_IN: [(&str, &str); 0] = [];
+
+fn oauth_path() -> Option<PathBuf> {
+    git_cowork_core::settings::path().map(|p| p.with_file_name("oauth-apps.json"))
+}
+
+fn saved_client_ids() -> HashMap<String, String> {
+    oauth_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// OAuthApps.clientID: one the user entered, else the built-in one. Client
+/// IDs are public (the device flow needs no secret), so a plain file holds them.
+pub fn client_id(host_name: &str) -> Option<String> {
+    saved_client_ids()
+        .get(host_name)
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .or_else(|| BUILT_IN.iter().find(|(h, _)| *h == host_name).map(|(_, id)| id.to_string()))
+}
+
+/// OAuthApps.save: remembers an entered client ID, so refreshing works later.
+pub fn save_client_id(host_name: &str, id: &str) -> Result<(), String> {
+    let p = oauth_path().ok_or("No folder for settings (HOME isn't set).")?;
+    let mut all = saved_client_ids();
+    all.insert(host_name.to_string(), id.to_string());
+    let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------ device flow
+
+/// SignIn.requestCode. Blocking.
+pub fn request_code(kind: HostKind, host_name: &str, client: &str) -> Result<host::DeviceCode, String> {
+    let request = host::device_flow::code_request(kind, host_name, client).ok_or_else(|| format!("{host_name} isn't a valid server name."))?;
+    let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {host_name}: {e}"))?;
+    if let Some(code) = host::device_flow::parse_code(&r.body) {
+        return Ok(code);
+    }
+    if let host::Poll::Failed(reason) = host::device_flow::parse_poll(&r.body, now())
+        && r.status != 404
+    {
+        return Err(format!("{host_name} refused the sign-in: {reason}"));
+    }
+    Err(format!("{host_name} doesn't offer browser sign-in for this app. Check the client ID, or add an access token instead."))
+}
+
+/// One poll of SignIn.waitForToken. Blocking.
+pub fn poll_token(kind: HostKind, host_name: &str, client: &str, device_code: &str) -> Result<host::Poll, String> {
+    let request = host::device_flow::token_request(kind, host_name, client, device_code).ok_or_else(|| format!("{host_name} isn't a valid server name."))?;
+    let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {host_name}: {e}"))?;
+    Ok(host::device_flow::parse_poll(&r.body, now()))
 }
 
 /// HostKind.title.
@@ -229,6 +340,28 @@ mod keyring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run by hand with the stub curl and secret-tool (see SYNC.md): an
+    /// expired OAuth token in the stub keyring, a saved client ID in
+    /// XDG_CONFIG_HOME. Several threads at once make exactly one refresh.
+    /// GIT_COWORK_TEST_REFRESH=1 XDG_CONFIG_HOME=… PATH=<stubs>:$PATH
+    /// cargo test -- --ignored refresh
+    #[test]
+    #[ignore]
+    fn one_refresh_for_many_callers() {
+        if std::env::var_os("GIT_COWORK_TEST_REFRESH").is_none() {
+            return;
+        }
+        let a = HostAccount::new("forge.invalid", HostKind::Github, "anna", AuthMethod::Oauth, None);
+        let threads: Vec<_> = (0..4).map(|_| { let a = a.clone(); std::thread::spawn(move || tokens(&a)) }).collect();
+        for t in threads {
+            let got = t.join().unwrap().unwrap().unwrap();
+            assert_eq!(got.access, "OAUTH-ACCESS-NEW");
+            assert_eq!(got.refresh.as_deref(), Some("REFRESH-SECRET-78"));
+        }
+        let stored = TokenSet::from_json(&keyring::lookup(&a).unwrap().unwrap()).unwrap();
+        assert_eq!(stored.access, "OAUTH-ACCESS-NEW");
+    }
 
     #[test]
     fn scopes_read_as_a_list() {

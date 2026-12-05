@@ -9,3 +9,4 @@ git-cowork-core = { path = "../core" }
 gpui-kit = "0.12.0"
 notify = "9"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde_json = "1.0.154"

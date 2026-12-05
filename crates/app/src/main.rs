@@ -118,6 +118,7 @@ fn main() {
             .expect("fonts");
         view::bind_keys(cx);
         view::welcome::bind_welcome_keys(cx);
+        view::settings_window::bind_settings_keys(cx);
         view::tabs::bind_tab_keys(cx);
 
         // GitCoworkApp.openFromCommandLine: the tabs open at the last quit

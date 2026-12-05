@@ -1,8 +1,8 @@
 //! SettingsView.swift: one window (Ctrl+,), changes apply at once and are
 //! saved in core::settings. Shown are the settings that do something here:
 //! Language, Scan depth and the update check aren't ported (updates come
-//! with the package manager). Accounts (AccountsSettings.swift) has Add
-//! Token; browser sign-in and SSH keys aren't ported.
+//! with the package manager). Accounts (AccountsSettings.swift) has browser
+//! sign-in and Add Token; SSH keys aren't ported.
 
 use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::base::input::{Textarea, TextareaState};
@@ -66,8 +66,12 @@ pub struct SettingsView {
     git_path: String,
     /// Add Access Token, while open.
     token_sheet: Option<TokenSheet>,
+    /// Sign In to GitHub/GitLab, while open.
+    browser_sheet: Option<BrowserSheet>,
     /// Signing out failed (the keyring kept the token).
     account_error: Option<String>,
+    /// Holds the keyboard when no field does (the sign-in code view), so Esc works.
+    focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -76,6 +80,19 @@ struct TokenSheet {
     kind: HostKind,
     host: Entity<InputState>,
     token: Entity<InputState>,
+    working: bool,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+/// BrowserSignInSheet: device flow. A code shows, the user approves it in
+/// the browser, the sheet polls until a token comes.
+struct BrowserSheet {
+    kind: HostKind,
+    host: Entity<InputState>,
+    client: Entity<InputState>,
+    code: Option<host::DeviceCode>,
     working: bool,
     error: Option<String>,
     _task: Option<Task<()>>,
@@ -121,7 +138,142 @@ impl SettingsView {
             }),
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
-        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, account_error: None, _subs: subs }
+        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, account_error: None, focus: cx.focus_handle(), _subs: subs }
+    }
+
+    fn open_browser_sheet(&mut self, kind: HostKind, window: &mut Window, cx: &mut Context<Self>) {
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder("Server").default_value(kind.default_host()));
+        let client = cx.new(|cx| InputState::new(window, cx).placeholder("OAuth client ID"));
+        let subs = [&host, &client]
+            .into_iter()
+            .map(|st| {
+                cx.subscribe_in(st, window, |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.start_sign_in(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        host.update(cx, |s, cx| s.focus(window, cx));
+        self.browser_sheet = Some(BrowserSheet { kind, host, client, code: None, working: false, error: None, _task: None, _subs: subs });
+        cx.notify();
+    }
+
+    /// The server and the client ID to use (saved or typed), and whether it
+    /// was typed; None while Continue can't go.
+    fn browser_input(&self, cx: &App) -> Option<(HostKind, String, String, bool)> {
+        let b = self.browser_sheet.as_ref()?;
+        if b.working || b.code.is_some() {
+            return None;
+        }
+        let host = HostAccount::normalize_host(&b.host.read(cx).value())?;
+        match accounts::client_id(&host) {
+            Some(id) => Some((b.kind, host, id, false)),
+            None => {
+                let typed = b.client.read(cx).value().trim().to_string();
+                (!typed.is_empty()).then_some((b.kind, host, typed, true))
+            }
+        }
+    }
+
+    /// BrowserSignInSheet.start. Every step checks the sheet is still open
+    /// (Cancel drops the task, which ends the polling); nothing is stored
+    /// before the token and the user name are both there.
+    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, host_name, client, entered)) = self.browser_input(cx) else { return };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let open = |this: &WeakEntity<Self>, cx: &mut AsyncWindowContext| this.update(cx, |t, _| t.browser_sheet.is_some()).unwrap_or(false);
+            let fail = |this: &WeakEntity<Self>, cx: &mut AsyncWindowContext, e: String| {
+                this.update(cx, |t, cx| {
+                    if let Some(b) = t.browser_sheet.as_mut() {
+                        b.code = None;
+                        b.working = false;
+                        b.error = Some(e);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            };
+            let (h, c) = (host_name.clone(), client.clone());
+            let code = cx.background_executor().spawn(async move { accounts::request_code(kind, &h, &c) }).await;
+            if !open(&this, cx) {
+                return;
+            }
+            let code = match code {
+                Ok(code) => code,
+                Err(e) => return fail(&this, cx, e),
+            };
+            this.update_in(cx, |t, window, cx| {
+                if let Some(b) = t.browser_sheet.as_mut() {
+                    b.code = Some(code.clone());
+                }
+                // The fields go away: keep the keyboard here for Esc.
+                window.focus(&t.focus, cx);
+                open_verification(&code, cx);
+                cx.notify();
+            })
+            .ok();
+            let mut interval = code.interval;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(code.expires_in.max(1.));
+            let tokens = loop {
+                if std::time::Instant::now() >= deadline {
+                    return fail(&this, cx, "The code expired. Start again.".into());
+                }
+                cx.background_executor().timer(std::time::Duration::from_secs_f64(interval)).await;
+                if !open(&this, cx) {
+                    return;
+                }
+                let (h, c, d) = (host_name.clone(), client.clone(), code.device_code.clone());
+                let poll = cx.background_executor().spawn(async move { accounts::poll_token(kind, &h, &c, &d) }).await;
+                if !open(&this, cx) {
+                    return;
+                }
+                match poll {
+                    Err(e) => return fail(&this, cx, e),
+                    Ok(host::Poll::Token(t)) => break t,
+                    Ok(host::Poll::Pending) => {}
+                    Ok(host::Poll::SlowDown) => interval += 5.,
+                    Ok(host::Poll::Denied) => return fail(&this, cx, "Sign-in was declined in the browser.".into()),
+                    Ok(host::Poll::Expired) => return fail(&this, cx, "The code expired. Start again.".into()),
+                    Ok(host::Poll::Failed(reason)) => return fail(&this, cx, format!("Sign-in failed: {reason}")),
+                }
+            };
+            let (h, access) = (host_name.clone(), tokens.access.clone());
+            let name = cx.background_executor().spawn(async move { accounts::username(kind, &h, &access) }).await;
+            if !open(&this, cx) {
+                return;
+            }
+            let name = match name {
+                Ok(n) => n,
+                Err(e) => return fail(&this, cx, e),
+            };
+            let saved = cx
+                .background_executor()
+                .spawn(async move {
+                    if entered {
+                        accounts::save_client_id(&host_name, &client).map_err(|e| format!("Couldn't save the client ID. {e}"))?;
+                    }
+                    accounts::add(HostAccount::new(&host_name, kind, &name, host::AuthMethod::Oauth, None), &tokens)
+                })
+                .await;
+            match saved {
+                Ok(()) => {
+                    this.update(cx, |t, cx| {
+                        t.browser_sheet = None;
+                        cx.refresh_windows();
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(e) => fail(&this, cx, e),
+            }
+        });
+        if let Some(b) = self.browser_sheet.as_mut() {
+            b.working = true;
+            b.error = None;
+            b._task = Some(task);
+        }
+        cx.notify();
     }
 
     fn open_token_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -228,6 +380,9 @@ impl SettingsView {
                 .items_center()
                 .min_h(px(40.))
                 .px(px(10.))
+                .gap(px(8.))
+                .child(super::sheets::push_button("sign-in-github", "Sign In to GitHub…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, window, cx))))
+                .child(super::sheets::push_button("sign-in-gitlab", "Sign In to GitLab…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, window, cx))))
                 .child(div().flex_1())
                 .child(super::sheets::push_button("add-token", "Add Token…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(window, cx)))),
         )
@@ -242,6 +397,81 @@ impl SettingsView {
             "With several accounts on one server, a repository uses the account you pick in its status bar, else the one named in its URL, else the one added first.",
             p,
         ))
+    }
+
+    /// BrowserSignInSheet over the Settings window.
+    fn browser_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.browser_sheet.as_ref()?;
+        let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
+        let mut body = div().flex().flex_col().gap(px(10.));
+        if let Some(code) = &b.code {
+            let shown_host = code.verification_url.trim_start_matches("https://").split(['/', ':', '?']).next().unwrap_or("").to_string();
+            let c2 = code.clone();
+            body = body
+                .child(text(format!("Enter this code on {shown_host} and approve git-cowork:"), 13., p.text))
+                .child(text(code.user_code.clone(), 26., p.text).font_family(theme::MONO).font_weight(FontWeight::SEMIBOLD))
+                .child(div().flex().child(super::sheets::push_button("open-browser", "Copy Code and Open Browser", false, true, p).on_click(cx.listener(move |_, _, _, cx| open_verification(&c2, cx)))))
+                .child(div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small("Waiting for approval…".into())));
+        } else {
+            let host_name = HostAccount::normalize_host(&b.host.read(cx).value());
+            let known = host_name.as_deref().and_then(accounts::client_id).is_some();
+            let help = match b.kind {
+                HostKind::Github => "Register an OAuth app under Settings > Developer settings > OAuth Apps on that server, tick \"Enable Device Flow\", and paste its client ID. Or use Add Token instead.",
+                _ => "Add an application under User settings > Applications on that server (GitLab 17.3 or later): untick \"Confidential\", allow the device code grant, scopes read_user, api and write_repository. Paste its application ID. Or use Add Token instead.",
+            };
+            let other = host_name.as_ref().is_some_and(|h| accounts::all().iter().any(|a| a.host == *h));
+            body = body
+                .child(super::sheets::field(&b.host, p))
+                .when(!known, |d| d.child(super::sheets::field(&b.client, p)).child(small(help.into())))
+                .child(small("You approve git-cowork in your browser. No password is typed here.".into()))
+                .when(other, |d| d.child(small("To add another account on this server, switch to it in your browser first.".into())));
+        }
+        let ok = self.browser_input(cx).is_some();
+        let waiting = b.working && b.code.is_none();
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(waiting, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Asking the server…", 11., p.secondary)))
+            .child(div().flex_1())
+            .child(super::sheets::push_button("browser-cancel", "Cancel", false, true, p).on_click(cx.listener(|this, _, _, cx| {
+                this.browser_sheet = None;
+                cx.notify();
+            })))
+            .when(b.code.is_none(), |d| d.child(super::sheets::push_button("browser-continue", "Continue", true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_sign_in(window, cx))))));
+        let card = div()
+            .id("browser-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text(format!("Sign In to {}", accounts::kind_title(b.kind)), 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(body)
+            .children(b.error.clone().map(|e| text(e, 11., p.deleted).line_height(px(14.))))
+            .child(buttons);
+        Some(
+            div()
+                .id("browser-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// TokenSheet over the Settings window.
@@ -346,6 +576,13 @@ impl SettingsView {
     }
 }
 
+/// BrowserSignInSheet.openBrowser: the code to the clipboard, the page in
+/// the browser (the core only lets https:// URLs through).
+fn open_verification(code: &host::DeviceCode, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(code.user_code.clone()));
+    let _ = crate::external::open(code.verification_url_complete.as_deref().unwrap_or(&code.verification_url));
+}
+
 fn which(name: &str) -> Option<String> {
     std::env::var_os("PATH")
         .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file()))
@@ -432,7 +669,7 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row("Reopen repositories at launch", switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p));
         let accounts_card = self.accounts_card(&f, &p, cx);
-        let sheet = self.token_sheet_view(&f, &p, cx);
+        let sheet = self.token_sheet_view(&f, &p, cx).or_else(|| self.browser_sheet_view(&p, cx));
         let apps = card(&f)
             .child(row("Editor", field(&self.editor), &p))
             .child(separator(&f))
@@ -481,6 +718,14 @@ impl Render for SettingsView {
             .size_full()
             .relative()
             .font_family(theme::FONT)
+            .key_context("SettingsWindow")
+            .track_focus(&self.focus)
+            // Esc closes an open sheet (SheetScaffold's Cancel).
+            .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
+                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .child(
         div()
             .id("settings")
@@ -506,6 +751,12 @@ impl Render for SettingsView {
             )
             .children(sheet)
     }
+}
+
+actions!(settings_window, [SettingsCancel]);
+
+pub fn bind_settings_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", SettingsCancel, Some("SettingsWindow"))]);
 }
 
 /// The open Settings window, if any.
