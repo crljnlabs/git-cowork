@@ -733,6 +733,34 @@ impl HistoryView {
         ])
     }
 
+    /// SidebarMenu for a task row: open it, check out its branch (or open
+    /// the worktree that has it), copy its ID.
+    pub(super) fn sidebar_task_menu(&self, id: String) -> Vec<MenuItem> {
+        let Some(t) = self.cowork.task(&id).cloned() else { return vec![] };
+        let i1 = id.clone();
+        let mut open = vec![MenuItem::new("Open Task", move |this, _, cx| this.show_task(&i1, cx))];
+        if let Some(b) = t.branch.clone().filter(|b| self.repo.locals.contains(b) && self.repo.status.branch.as_deref() != Some(b.as_str())) {
+            match self.other_worktree(&b) {
+                Some(path) => open.push(MenuItem::new(format!("Open Worktree for {b}"), move |this, _, cx| this.open_worktree_here(path.clone(), cx))),
+                None => {
+                    let b2 = b.clone();
+                    open.push(MenuItem::new(format!("Checkout {b}"), move |this, window, cx| this.checkout_local(b2.clone(), window, cx)))
+                }
+            }
+        }
+        sections(vec![open, vec![copy_item("Copy ID", id)]])
+    }
+
+    /// SidebarMenu for a review row.
+    pub(super) fn sidebar_review_menu(&self, id: String) -> Vec<MenuItem> {
+        let Some(r) = self.cowork.review(&id).cloned() else { return vec![] };
+        let mut open = vec![MenuItem::new("Open Review", move |this, _, cx| this.show_review(&id, cx))];
+        if let Some(task) = r.task_id.clone() {
+            open.push(MenuItem::new(format!("Open Task {task}"), move |this, _, cx| this.show_task(&task, cx)));
+        }
+        sections(vec![open, vec![copy_item("Copy Branch Name", r.branch.clone())]])
+    }
+
     pub(super) fn sidebar_remote_menu(&self, name: String) -> Vec<MenuItem> {
         let (a, b) = (name.clone(), name.clone());
         let url = run::text(&self.repo.path, &["remote", "get-url", "--", &name]).trim().to_string();

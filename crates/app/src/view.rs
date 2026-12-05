@@ -688,6 +688,16 @@ impl Render for HistoryView {
             .id("history-root")
             .key_context("History")
             .track_focus(&self.focus)
+            // BoardView: "n" makes a new task while the board has the focus
+            // (not a text field: only when this view's own handle is focused).
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                let plain = !(k.modifiers.control || k.modifiers.alt || k.modifiers.platform || k.modifiers.shift);
+                if plain && k.key == "n" && this.center == CenterMode::Board && this.sheet.is_none() && this.focus.is_focused(window) {
+                    cx.stop_propagation();
+                    this.new_task_sheet(git_cowork_core::cowork::models::TaskStatus::Todo, window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
@@ -1332,6 +1342,13 @@ impl HistoryView {
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_task(&id, cx)))
+                        .on_mouse_down(MouseButton::Right, {
+                            let id = t.id.clone();
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                let items = this.sidebar_task_menu(id.clone());
+                                this.open_menu(ev.position, items, cx);
+                            })
+                        })
                         .child(icon(ic, 13., c))
                         .child(text(t.id.clone(), 11., p.secondary).font_family(theme::MONO).flex_none())
                         .child(text(t.title.clone(), 13., p.text).flex_1().min_w_0().truncate())
@@ -1358,6 +1375,13 @@ impl HistoryView {
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_review(&id, cx)))
+                        .on_mouse_down(MouseButton::Right, {
+                            let id = r.id.clone();
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                let items = this.sidebar_review_menu(id.clone());
+                                this.open_menu(ev.position, items, cx);
+                            })
+                        })
                         .child(icon(ic, 13., if waiting { p.accent } else { c }))
                         .child(text(r.branch.clone(), 13., p.text).when(waiting, |t| t.font_weight(FontWeight::SEMIBOLD)).flex_1().min_w_0().truncate())
                         .child(if waiting {
