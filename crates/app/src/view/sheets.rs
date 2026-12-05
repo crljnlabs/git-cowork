@@ -1630,7 +1630,7 @@ pub(super) fn push_button(id: &'static str, title: &'static str, default: bool, 
 }
 
 /// NSPopUpButton: value and ⌃⌄.
-fn popup(id: &'static str, value: String, p: &Palette) -> Stateful<Div> {
+pub(super) fn popup(id: &'static str, value: String, p: &Palette) -> Stateful<Div> {
     popup_with_icon(id, value, None, p)
 }
 

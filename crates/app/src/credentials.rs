@@ -63,23 +63,42 @@ fn cache(socket: &Path, action: &str, input: &[u8]) {
 }
 
 /// The accounts a command uses, one per host: the first on each host,
-/// unless the repository picked another (RepoAccounts).
-fn selected(dir: &Path, all: &[HostAccount]) -> Vec<HostAccount> {
+/// unless the repository picked another (RepoAccounts). A clone has no
+/// repository yet: its `-c cowork.<host>.account=…` and its URL say it
+/// (RepoModel.clone: the picked account, else the one named in the URL).
+fn selected(dir: &Path, args: &[&str], all: &[HostAccount]) -> Vec<HostAccount> {
     let several = all.iter().enumerate().any(|(i, a)| all[..i].iter().any(|b| b.host == a.host));
-    let config = if several { git_cowork_core::run::text(dir, &["config", "--get-regexp", repo_accounts::CONFIG_PATTERN]) } else { String::new() };
+    if !several {
+        return repo_accounts::choices(all, "").into_iter().map(|c| c.current).collect();
+    }
+    let mut config = String::new();
+    if args.first() == Some(&"clone") {
+        for w in args.windows(2) {
+            if w[0] == "-c"
+                && let Some((key, value)) = w[1].split_once('=')
+            {
+                config.push_str(&format!("{key} {value}\n"));
+            }
+        }
+        if let Some(url) = args.iter().position(|a| *a == "--end-of-options").and_then(|i| args.get(i + 1)) {
+            config.push_str(&format!("remote.origin.url {url}\n"));
+        }
+    } else {
+        config = git_cowork_core::run::text(dir, &["config", "--get-regexp", repo_accounts::CONFIG_PATTERN]);
+    }
     repo_accounts::choices(all, &config).into_iter().map(|c| c.current).collect()
 }
 
 /// GitRunner.executeData for a network command: fills the cache, then the
 /// `-c` options that send git to it.
-fn prepare(repo: &Path, _args: &[&str]) -> Vec<String> {
+fn prepare(repo: &Path, args: &[&str]) -> Vec<String> {
     let all = accounts::all();
     if all.is_empty() {
         return Vec::new();
     }
     let Some(d) = dir() else { return Vec::new() };
     let mut out = Vec::new();
-    for a in selected(repo, &all) {
+    for a in selected(repo, args, &all) {
         let socket = d.join(credentials::socket_name(&a, &all));
         if let Ok(Some(t)) = accounts::tokens(&a)
             && let Some(input) = credentials::store_input(&a.host, a.git_username(), &t.access)
@@ -125,6 +144,19 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clone_uses_the_picked_or_named_account() {
+        use git_cowork_core::host::AuthMethod;
+        use git_cowork_core::remote_links::HostKind;
+        let acc = |u: &str| HostAccount::new("forge.example", HostKind::Github, u, AuthMethod::Token, None);
+        let all = vec![acc("anna"), acc("bob")];
+        let names = |args: &[&str]| selected(Path::new("/nonexistent"), args, &all).into_iter().map(|a| a.username).collect::<Vec<_>>();
+        assert_eq!(names(&["clone", "--end-of-options", "https://forge.example/x/y.git", "/d"]), ["anna"]);
+        assert_eq!(names(&["clone", "-c", "cowork.forge.example.account=bob", "--end-of-options", "https://forge.example/x/y.git", "/d"]), ["bob"]);
+        // RepoAccounts: the owner in the URL's path names the account.
+        assert_eq!(names(&["clone", "--end-of-options", "https://forge.example/bob/y.git", "/d"]), ["bob"]);
+    }
 
     /// Run by hand with a stub secret-tool and scratch folders:
     /// GIT_COWORK_TEST_CREDENTIALS=<token> XDG_CONFIG_HOME=… XDG_RUNTIME_DIR=…

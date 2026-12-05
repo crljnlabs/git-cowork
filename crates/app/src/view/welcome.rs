@@ -9,7 +9,10 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use std::collections::HashMap;
+
 use git_cowork_core::git::Repo;
+use git_cowork_core::host::{HostAccount, HostRepo};
 
 use super::pickers::{remove_recent, visible_recents};
 use super::sheets::{field, push_button};
@@ -23,7 +26,43 @@ struct Clone {
     error: Option<String>,
     /// The destination already holds a repository: offer to open it.
     existing: Option<PathBuf>,
+    /// The signed-in accounts' repositories (CloneRepoList); None without accounts.
+    list: Option<RepoList>,
     _sub: Subscription,
+}
+
+/// CloneRepoList: one account's repositories at a time, loaded once each.
+struct RepoList {
+    accounts: Vec<HostAccount>,
+    account: usize,
+    loaded: HashMap<String, Vec<HostRepo>>,
+    errors: HashMap<String, String>,
+    filter: Entity<InputState>,
+    /// The highlighted repository's full path.
+    selection: Option<String>,
+    /// The account whose repository filled in the URL; None when typed.
+    picked: Option<HostAccount>,
+    _filter_sub: Subscription,
+    _load: Option<Task<()>>,
+}
+
+impl RepoList {
+    fn current(&self) -> &HostAccount {
+        &self.accounts[self.account.min(self.accounts.len() - 1)]
+    }
+
+    fn all(&self) -> Option<&Vec<HostRepo>> {
+        self.loaded.get(&self.current().id())
+    }
+
+    fn shown(&self, cx: &App) -> Vec<HostRepo> {
+        let q = self.filter.read(cx).value().to_string();
+        self.all().map(|all| all.iter().filter(|r| r.matches(&q)).cloned().collect()).unwrap_or_default()
+    }
+}
+
+fn account_label(a: &HostAccount) -> String {
+    format!("{} on {}", a.username, a.host)
 }
 
 pub struct WelcomeView {
@@ -54,6 +93,8 @@ enum RowMenu {
     Recent(PathBuf),
     /// A workspace: Open, Show in Files (when it was scanned from a folder), Delete Workspace….
     Workspace { id: String, name: String, root: Option<String> },
+    /// The clone sheet's account picker.
+    CloneAccount,
 }
 
 fn menu_item(id: &'static str, title: &'static str, p: &Palette) -> Stateful<Div> {
@@ -189,14 +230,78 @@ impl WelcomeView {
                 if let Some(c) = this.clone.as_mut() {
                     c.existing = None;
                     c.error = None;
+                    // Typing a different URL drops the highlighted repository.
+                    let typed = c.url.read(cx).value().to_string();
+                    if let Some(l) = c.list.as_mut() {
+                        let same = l.selection.as_ref().and_then(|s| l.all().and_then(|all| all.iter().find(|r| r.full_path == *s))).is_some_and(|r| r.clone_url == typed);
+                        if !same {
+                            l.selection = None;
+                            l.picked = None;
+                        }
+                    }
                 }
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => this.start_clone(window, cx),
             _ => {}
         });
-        url.update(cx, |s, cx| s.focus(window, cx));
-        self.clone = Some(Clone { url, parent: default_parent(), running: false, error: None, existing: None, _sub: sub });
+        let accounts = crate::accounts::all();
+        let list = (!accounts.is_empty()).then(|| {
+            let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter repositories"));
+            let sub = cx.observe(&filter, |_, _, cx| cx.notify());
+            RepoList { accounts, account: 0, loaded: HashMap::new(), errors: HashMap::new(), filter, selection: None, picked: None, _filter_sub: sub, _load: None }
+        });
+        if list.is_none() {
+            url.update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.clone = Some(Clone { url, parent: default_parent(), running: false, error: None, existing: None, list, _sub: sub });
+        self.load_repos(cx);
+        cx.notify();
+    }
+
+    /// CloneRepoList.load: the current account's list, unless it's there or failed.
+    fn load_repos(&mut self, cx: &mut Context<Self>) {
+        let Some(l) = self.clone.as_mut().and_then(|c| c.list.as_mut()) else { return };
+        let account = l.current().clone();
+        let id = account.id();
+        if l.loaded.contains_key(&id) || l.errors.contains_key(&id) {
+            return;
+        }
+        l._load = Some(cx.spawn(async move |this, cx| {
+            let a = account.clone();
+            let r = cx.background_executor().spawn(async move { crate::accounts::repos(&a) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(l) = this.clone.as_mut().and_then(|c| c.list.as_mut()) {
+                    match r {
+                        Ok(v) => {
+                            l.loaded.insert(id, v);
+                        }
+                        Err(e) => {
+                            l.errors.insert(id, e);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Picking a repository fills in its HTTPS URL.
+    fn pick_repo(&mut self, repo: &HostRepo, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.clone.as_mut() else { return };
+        let url = c.url.clone();
+        if let Some(l) = c.list.as_mut() {
+            l.selection = Some(repo.full_path.clone());
+            l.picked = Some(l.current().clone());
+        }
+        let u = repo.clone_url.clone();
+        url.update(cx, |s, cx| s.set_value(u, window, cx));
+        // set_value's Change compares against the selection, set above.
+        if let Some(l) = self.clone.as_mut().and_then(|c| c.list.as_mut()) {
+            l.selection = Some(repo.full_path.clone());
+            l.picked = Some(l.current().clone());
+        }
         cx.notify();
     }
 
@@ -228,12 +333,24 @@ impl WelcomeView {
         c.running = true;
         let dest = Self::clone_destination(&c.parent, &name);
         let parent = c.parent.clone();
+        // RepoModel.clone: the picked account goes into the new repository's
+        // config when its server has several (and the credential hook reads it).
+        let picked = c.list.as_ref().and_then(|l| l.picked.clone());
+        let pick_arg = picked.filter(|a| crate::accounts::all().iter().filter(|b| b.host == a.host).count() > 1).map(|a| format!("{}={}", git_cowork_core::host::repo_accounts::config_key(&a.host), a.username));
         let _ = window;
         self._task = Some(cx.spawn(async move |this, cx| {
             let d = dest.clone();
             let r = cx
                 .background_executor()
-                .spawn(async move { git_cowork_core::log::run(&parent, &["clone", "--", &url, &d.to_string_lossy()], None).map(|_| ()) })
+                .spawn(async move {
+                    let dest = d.to_string_lossy().into_owned();
+                    let mut args = vec!["clone"];
+                    if let Some(p) = &pick_arg {
+                        args.extend(["-c", p.as_str()]);
+                    }
+                    args.extend(["--end-of-options", &url, &dest]);
+                    git_cowork_core::log::run(&parent, &args, None).map(|_| ())
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if let Some(c) = this.clone.as_mut() {
@@ -306,6 +423,39 @@ impl WelcomeView {
                     this.recents = visible_recents();
                     cx.notify();
                 })))
+            }
+            RowMenu::CloneAccount => {
+                let (accounts, current) = self.clone.as_ref().and_then(|c| c.list.as_ref()).map(|l| (l.accounts.clone(), l.account)).unwrap_or_default();
+                let accent = p.accent;
+                let mut card = card;
+                for (i, a) in accounts.iter().enumerate() {
+                    card = card.child(
+                        div()
+                            .id(("clone-account", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(24.))
+                            .px(px(9.))
+                            .rounded(px(5.))
+                            .whitespace_nowrap()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
+                            .child(div().w(px(12.)).when(i == current, |d| d.child(icon("check", 12., p.text))))
+                            .child(div().text_size(px(13.)).child(account_label(a)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                if let Some(l) = this.clone.as_mut().and_then(|c| c.list.as_mut()) {
+                                    l.account = i;
+                                    l.selection = None;
+                                }
+                                this.load_repos(cx);
+                                cx.notify();
+                            })),
+                    );
+                }
+                card
             }
             RowMenu::Workspace { id, name, root } => {
                 let open_id = id.clone();
@@ -414,6 +564,103 @@ impl WelcomeView {
             .into_any_element()
     }
 
+    /// CloneRepoList's view: header with the account, filter, the list.
+    fn repo_list(&self, l: &RepoList, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let account = l.current();
+        let header = div()
+            .flex()
+            .items_center()
+            .child(text("Your Repositories", 11., p.secondary).font_weight(FontWeight::MEDIUM))
+            .child(div().flex_1())
+            .child(if l.accounts.len() > 1 {
+                super::sheets::popup("clone-account", account_label(account), p)
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        this.menu = Some((RowMenu::CloneAccount, ev.position()));
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            } else {
+                text(account_label(account), 11., p.secondary).into_any_element()
+            });
+        let id = account.id();
+        let shown = l.shown(cx);
+        let status: Option<AnyElement> = if let Some(e) = l.errors.get(&id) {
+            let id2 = id.clone();
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .child(text(e.clone(), 11., p.deleted).line_height(px(14.)).text_center())
+                    .child(push_button("clone-retry", "Try Again", false, true, p).on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(l) = this.clone.as_mut().and_then(|c| c.list.as_mut()) {
+                            l.errors.remove(&id2);
+                        }
+                        this.load_repos(cx);
+                        cx.notify();
+                    })))
+                    .into_any_element(),
+            )
+        } else {
+            match l.all() {
+                None => Some(text("Loading repositories…", 11., p.secondary).into_any_element()),
+                Some(all) if all.is_empty() => Some(text(format!("No repositories on {}", account.host), 11., p.secondary).into_any_element()),
+                Some(_) if shown.is_empty() => Some(text("No matches", 11., p.secondary).into_any_element()),
+                _ => None,
+            }
+        };
+        let accent = p.accent;
+        let selection = l.selection.clone();
+        let rows = shown.into_iter().enumerate().map(|(i, repo)| {
+            let on = selection.as_deref() == Some(repo.full_path.as_str());
+            let fg = if on { theme::white(1., 1.) } else { p.text };
+            let sub = if on { theme::white(0.85, 1.) } else { p.secondary };
+            let date = repo.updated_at.map(|t| {
+                use chrono::{Local, TimeZone};
+                let short = Local.timestamp_opt(t, 0).single().map(|d| d.format("%-d %b %y").to_string()).unwrap_or_default();
+                git_cowork_core::git::relative(t, &short)
+            });
+            let r2 = repo.clone();
+            div()
+                .id(("clone-repo", i))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(24.))
+                .px(px(8.))
+                .mx(px(4.))
+                .rounded(px(5.))
+                .when(on, |d| d.bg(accent))
+                .cursor_pointer()
+                .child(div().w(px(16.)).flex().justify_center().child(icon(if repo.is_private { "lock" } else { "book" }, 13., sub)))
+                .child(text(repo.full_path.clone(), 13., fg).min_w_0().flex_1().truncate())
+                .children(date.map(|d| text(d, 11., sub).flex_none()))
+                .tooltip(super::help::help(repo.clone_url.clone(), p.dark))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if this.clone.as_ref().is_some_and(|c| c.running) {
+                        return;
+                    }
+                    this.pick_repo(&r2, window, cx);
+                    if ev.click_count() >= 2 {
+                        this.start_clone(window, cx);
+                    }
+                }))
+        });
+        let list = div()
+            .relative()
+            .h(px(220.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.separator)
+            .bg(p.content)
+            .overflow_hidden()
+            .child(div().id("clone-repos").size_full().py(px(4.)).overflow_y_scroll().children(rows))
+            .children(status.map(|s| div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().px(px(16.)).child(s)));
+        div().flex().flex_col().gap(px(8.)).child(header).child(field(&l.filter, p)).child(list).into_any_element()
+    }
+
     fn tile(&self, id: &'static str, title: &'static str, subtitle: &'static str, ic: &'static str, shortcut: &'static str, p: &Palette) -> Stateful<Div> {
         div()
             .id(id)
@@ -448,7 +695,11 @@ impl WelcomeView {
         let name = clone_folder_name(&c.url.read(cx).value());
         let ok = !name.is_empty() && !c.running;
         let small = |t: String, col: Rgba| text(t, 11., col).line_height(px(14.));
-        let mut body = div().flex().flex_col().gap(px(10.)).child(field(&c.url, p)).child(
+        let mut body = div().flex().flex_col().gap(px(10.));
+        if let Some(l) = &c.list {
+            body = body.child(self.repo_list(l, p, cx)).child(text("Or Enter a URL", 11., p.secondary).font_weight(FontWeight::MEDIUM));
+        }
+        body = body.child(field(&c.url, p)).child(
             div()
                 .flex()
                 .items_center()
@@ -478,7 +729,7 @@ impl WelcomeView {
         }
         let card = div()
             .id("clone-card")
-            .w(px(480.))
+            .w(px(if c.list.is_some() { 540. } else { 480. }))
             .flex()
             .flex_col()
             .gap(px(12.))

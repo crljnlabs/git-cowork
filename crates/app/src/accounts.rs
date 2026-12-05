@@ -113,6 +113,33 @@ pub fn username(kind: HostKind, host_name: &str, token: &str) -> Result<String, 
     }
 }
 
+/// RepoList.fetch: every repo the account can see, newest activity first,
+/// following the host's page links up to MAX_REPO_PAGES. Blocking.
+pub fn repos(account: &HostAccount) -> Result<Vec<host::HostRepo>, String> {
+    let h = account.host.as_str();
+    let token = tokens(account)?.ok_or_else(|| no_token(h))?.access;
+    let mut request = host::repos_request(account.kind, h, &token);
+    let mut found: Vec<host::HostRepo> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = 0;
+    while let Some(r) = request.take() {
+        if pages >= host::MAX_REPO_PAGES {
+            break;
+        }
+        let resp = crate::net::send(&r).map_err(|e| format!("Couldn't reach {h}: {e}"))?;
+        if host::rejects_token(resp.status) {
+            return Err(token_rejected(h));
+        }
+        let page = (200..300).contains(&resp.status).then(|| host::parse_repos(&resp.body, account.kind, h)).flatten();
+        let Some(page) = page else { return Err(format!("{h} didn't return a repository list (HTTP {}).", resp.status)) };
+        // Offset pages can shift while we read them; keep the first copy.
+        found.extend(page.into_iter().filter(|repo| seen.insert(repo.full_path.clone())));
+        pages += 1;
+        request = host::next_page_request(resp.header("link"), account.kind, h, &token);
+    }
+    Ok(found)
+}
+
 /// AccountError.noToken.
 pub fn no_token(host_name: &str) -> String {
     format!("No token for {host_name} in the keyring. Sign in again in Settings › Accounts.")
