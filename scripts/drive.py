@@ -7,7 +7,7 @@ STEPS is a file with one step per line:
 
     wait 2                  seconds
     move X Y                pointer to window pixel X, Y
-    click X Y [right]       press and release a button there
+    click X Y [right|middle] press and release a button there
     drag X1 Y1 X2 Y2        press at the first point, move in steps, release at the second
     type some text          types the text (ASCII)
     key ctrl+shift+p        a key chord (X keysym names joined by +)
@@ -97,7 +97,7 @@ def main():
                 xt.XTestFakeMotionEvent(dpy, -1, int(parts[1]), int(parts[2]), 0)
                 flush()
                 if op == "click":
-                    button = 3 if len(parts) > 3 and parts[3] == "right" else 1
+                    button = {"right": 3, "middle": 2}.get(parts[3], 1) if len(parts) > 3 else 1
                     xt.XTestFakeButtonEvent(dpy, button, True, 0)
                     flush()
                     xt.XTestFakeButtonEvent(dpy, button, False, 0)

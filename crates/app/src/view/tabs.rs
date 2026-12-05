@@ -502,7 +502,7 @@ impl Render for TabsView {
             .bg(p.toolbar)
             .child(div().flex_none().h(px(STRIP)).bg(p.toolbar).child(self.strip(&p, width, cx)))
             .child(div().flex_1().min_h_0().child(content))
-            .children(clone.map(|v| div().absolute().top_0().left_0().size_full().child(v)))
+            .children(clone.map(|v| div().id("clone-sheet").occlude().absolute().top_0().left_0().size_full().bg(alpha(theme::rgb(0., 0., 0.), 0.15)).child(v)))
             .children(menu)
     }
 }
