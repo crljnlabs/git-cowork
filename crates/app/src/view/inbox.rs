@@ -153,6 +153,7 @@ impl HistoryView {
         let n = self.inbox.unseen();
         div()
             .id("tb-inbox")
+            .tooltip(super::help::help(if n > 0 { format!("Inbox: {n} new") } else { "Inbox".to_string() }, p.dark))
             .relative()
             .p(px(6.))
             .rounded(px(6.))

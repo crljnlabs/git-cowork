@@ -57,11 +57,14 @@ impl HistoryView {
         let Some(last) = log::entries().into_iter().rev().find(|e| e.directory == self.repo.path) else {
             return div().into_any_element();
         };
+        let help = if last.succeeded { last.command_line() } else { last.output.clone() };
         div()
+            .id("last-command")
             .flex()
             .items_center()
             .gap(px(6.))
             .min_w_0()
+            .tooltip(super::help::help(help, p.dark))
             .child(icon(if last.succeeded { "circle-check" } else { "octagon-x" }, 11., if last.succeeded { p.secondary } else { p.deleted }))
             .child(text(last.command_line(), 11., p.secondary).font_family(theme::MONO).whitespace_nowrap().overflow_hidden().text_ellipsis().max_w(px(380.)))
             .child(text(format!("{:.1}s", last.duration.as_secs_f32()), 11., p.tertiary))

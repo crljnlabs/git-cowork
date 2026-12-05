@@ -3,6 +3,7 @@
 
 mod badge_list;
 mod board;
+mod help;
 mod changes;
 mod file_list;
 mod cowork;
@@ -878,6 +879,7 @@ impl HistoryView {
                 .when(on, |d| d.bg(p.selection))
                 .when(!on, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |this, _, window, cx| this.set_center(mode, window, cx)))
+                .tooltip(help::help(format!("{name} (Ctrl+{})", mode as usize + 1), p.dark))
                 .child(icon(ic, 13., if on { p.accent } else { p.secondary }))
                 .child(
                     text(name, 13., if on { p.readable_tint(p.accent) } else { p.text })
@@ -940,6 +942,21 @@ impl HistoryView {
         let below = |ev: &ClickEvent| point(ev.position().x - px(16.), px(m::TABBAR + m::TOOLBAR - 4.));
         let st = &self.repo.status;
         let (ahead, behind) = (st.ahead, st.behind);
+        let dark = p.dark;
+        let tip = move |t: String| help::help(t, dark);
+        let pull_help = match (&st.upstream, behind) {
+            (None, _) => "Pull (no upstream set)".to_string(),
+            (Some(up), 0) => format!("Pull from {up}"),
+            (Some(up), 1) => format!("Pull 1 commit from {up}"),
+            (Some(up), n) => format!("Pull {n} commits from {up}"),
+        };
+        let push_help = match (&st.upstream, ahead) {
+            (None, _) => "Push and set upstream".to_string(),
+            (Some(up), 0) => format!("Push to {up}"),
+            (Some(up), 1) => format!("Push 1 commit to {up}"),
+            (Some(up), n) => format!("Push {n} commits to {up}"),
+        };
+        let main_path = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
 
         div()
             .flex()
@@ -962,9 +979,10 @@ impl HistoryView {
                         this.sidebar_visible = !this.sidebar_visible;
                         cx.notify();
                     }))
+                    .tooltip(tip("Show or hide the sidebar".into()))
                     .child(icon("panel-left", 17., p.secondary)),
             )
-            .child(picker("repository", self.repo.name.clone()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .child(picker("repository", self.repo.name.clone()).tooltip(tip(main_path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.repository_menu();
                 this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             })))
@@ -990,18 +1008,19 @@ impl HistoryView {
                                     .rounded(px(4.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(p.hover))
+                                    .tooltip(tip("Leave worktree, back to the main worktree".into()))
                                     .on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(main.clone(), cx)))
                                     .child(icon("x", 10., p.secondary)),
                             )
                         })
-                        .child(picker("worktree", self.worktree_title()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        .child(picker("worktree", self.worktree_title()).tooltip(tip(self.repo.path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             let items = this.worktree_menu();
                             this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
                         }))),
                 )
             })
             .child(icon("chevron-right", 12., p.tertiary))
-            .child(picker("branch", self.branch_title()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .child(picker("branch", self.branch_title()).tooltip(tip("Switch branch".into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.branch_menu();
                 this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             })))
@@ -1019,14 +1038,14 @@ impl HistoryView {
                     .child(segment("Reviews", "message-square-text", CenterMode::Reviews)),
             )
             .child(div().flex_1())
-            .child(tool("tb-fetch", "Fetch", "refresh-cw", 0, !busy).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
+            .child(tool("tb-fetch", "Fetch", "refresh-cw", 0, !busy).tooltip(tip("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)".into())).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
             .child(
                 div()
                     .flex()
-                    .child(tool("tb-pull", "Pull", "arrow-down-to-line", behind, !busy).on_click(cx.listener(|this, _, window, cx| {
+                    .child(tool("tb-pull", "Pull", "arrow-down-to-line", behind, !busy).tooltip(tip(pull_help)).on_click(cx.listener(|this, _, window, cx| {
                         this.pull(git_cowork_core::remote::PullMode::Default, window, cx)
                     })))
-                    .child(chevron("tb-pull-menu", !busy).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    .child(chevron("tb-pull-menu", !busy).tooltip(tip("More Pull options".into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let items = this.pull_menu();
                         this.open_menu(below(ev), items, cx);
                     }))),
@@ -1034,30 +1053,31 @@ impl HistoryView {
             .child(
                 div()
                     .flex()
-                    .child(tool("tb-push", "Push", "arrow-up-from-line", ahead, !busy).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
-                    .child(chevron("tb-push-menu", !busy).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    .child(tool("tb-push", "Push", "arrow-up-from-line", ahead, !busy).tooltip(tip(push_help)).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
+                    .child(chevron("tb-push-menu", !busy).tooltip(tip("More Push options".into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let items = this.push_menu();
                         this.open_menu(below(ev), items, cx);
                     }))),
             )
-            .child(tool("tb-branch", "Branch", "git-branch", 0, !busy).on_click(cx.listener(|this, _, window, cx| {
+            .child(tool("tb-branch", "Branch", "git-branch", 0, !busy).tooltip(tip("New branch".into())).on_click(cx.listener(|this, _, window, cx| {
                 let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
                 this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
             })))
-            .child(tool("tb-worktree", "Worktree", "folder-git", 0, !busy).on_click(cx.listener(|this, _, window, cx| {
+            .child(tool("tb-worktree", "Worktree", "folder-git", 0, !busy).tooltip(tip("Add worktree".into())).on_click(cx.listener(|this, _, window, cx| {
                 let base = this.repo.status.branch.clone();
                 this.open_sheet(sheets::SheetKind::AddWorktree { base }, window, cx)
             })))
-            .child(tool("tb-stash", "Stash", "archive", 0, !busy && !self.repo.status.is_clean()).when(!busy && !self.repo.status.is_clean(), |d| {
+            .child(tool("tb-stash", "Stash", "archive", 0, !busy && !self.repo.status.is_clean()).tooltip(tip("Stash changes".into())).when(!busy && !self.repo.status.is_clean(), |d| {
                 d.on_click(cx.listener(|this, _, window, cx| this.open_sheet(sheets::SheetKind::Stash, window, cx)))
             }))
             .child(
                 tool("tb-pop", "Pop", "archive-restore", 0, !busy && !self.repo.stashes.is_empty())
+                    .tooltip(tip("Pop latest stash".into()))
                     .on_click(cx.listener(|this, _, window, cx| this.pop_latest(window, cx))),
             )
             .child(div().w(px(1.)).h(px(28.)).mx(px(6.)).bg(p.separator))
-            .child(tool("tb-terminal", "Terminal", "square-terminal", 0, true).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
-            .child(tool("tb-editor", "Editor", "code-xml", 0, true).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
+            .child(tool("tb-terminal", "Terminal", "square-terminal", 0, true).tooltip(tip(format!("Open in {}", crate::external::terminal_name().unwrap_or_else(|| "a terminal".into())))).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
+            .child(tool("tb-editor", "Editor", "code-xml", 0, true).tooltip(tip(format!("Open in {}", crate::external::editor_name().unwrap_or_else(|| "an editor".into())))).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
             .child(div().flex_1())
             .child(self.inbox_bell(p, cx))
             .child(self.search_field(p, cx))
@@ -2187,7 +2207,8 @@ impl HistoryView {
                 let st = &self.repo.status;
                 match &st.upstream {
                     Some(up) => {
-                        let mut d = div().flex().items_center().gap(px(6.));
+                        let sync_help = if st.ahead == 0 && st.behind == 0 { format!("Up to date with {up}") } else { format!("{} ahead, {} behind {up}", st.ahead, st.behind) };
+                        let mut d = div().id("upstream-status").flex().items_center().gap(px(6.)).tooltip(help::help(sync_help, p.dark));
                         if st.ahead == 0 && st.behind == 0 {
                             d = d.child(icon("check", 11., p.tertiary));
                         } else {
@@ -2205,10 +2226,17 @@ impl HistoryView {
                 }
             })
             .child(text(format!("{} commits", self.repo.commits.len()), 11., p.tertiary))
-            .child(text(self.repo.path.display().to_string(), 11., p.secondary).max_w(px(360.)).text_ellipsis_start().whitespace_nowrap().overflow_hidden())
+            .child(
+                div()
+                    .id("repo-path")
+                    .min_w_0()
+                    .tooltip(help::help(self.repo.path.display().to_string(), p.dark))
+                    .child(text(self.repo.path.display().to_string(), 11., p.secondary).max_w(px(360.)).text_ellipsis_start().whitespace_nowrap().overflow_hidden()),
+            )
             .child(
                 div()
                     .id("toggle-log")
+                    .tooltip(help::help(if self.show_log { "Hide command log (Ctrl+J)" } else { "Show command log (Ctrl+J)" }, p.dark))
                     .cursor_pointer()
                     .child(icon("scroll-text", 12., if self.show_log { p.accent } else { p.secondary }))
                     .on_click(cx.listener(|this, _, _, cx| {

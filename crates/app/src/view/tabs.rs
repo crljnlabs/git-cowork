@@ -405,6 +405,10 @@ impl TabsView {
             let selected = ix == self.active;
             let hovered = self.hovered == Some(ix);
             let drag = DraggedTab { from: ix, label: name.clone().into() };
+            let title = match &detail {
+                Some(d) => format!("{name} · {d}"),
+                None => name.clone(),
+            };
             row = row.child(
                 div()
                     .id(("tab", ix))
@@ -437,6 +441,7 @@ impl TabsView {
                             cx.notify();
                         }),
                     )
+                    .tooltip(super::help::help(title, p.dark))
                     .on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<DraggedTab>(move |s, _, _, _| s.border_color(accent))
                     .on_drop(cx.listener(move |this, d: &DraggedTab, _, cx| this.move_tab(d.from, ix, cx)))
@@ -470,6 +475,7 @@ impl TabsView {
                             .rounded(px(4.))
                             .when(!(selected || hovered), |d| d.invisible())
                             .hover(|s| s.bg(if p.dark { theme::white(1., 0.10) } else { theme::white(0., 0.10) }))
+                            .tooltip(super::help::help("Close Tab", p.dark))
                             .child(icon("x", 11., p.text))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -489,6 +495,7 @@ impl TabsView {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(hover_fill))
+                .tooltip(super::help::help("New Tab", p.dark))
                 .child(icon("plus", 14., p.text))
                 .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
         )

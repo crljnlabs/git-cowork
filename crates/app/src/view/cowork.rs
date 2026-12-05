@@ -399,8 +399,17 @@ impl HistoryView {
             ("refresh-cw", p.tertiary, "Tasks not synced".to_string())
         };
         let syncing = c.syncing;
+        // StatusBar.help(store), whole sentences.
+        let help = match (&c.sync_error, &c.remote, c.last_sync.is_some()) {
+            (Some(e), _, _) => format!("Task sync failed: {e}\nClick to try again."),
+            (None, Some(r), true) => format!("Tasks and reviews synced with {r} ({}). Click to sync now.", label.trim_start_matches("Tasks synced ")),
+            (None, None, true) => "Tasks and reviews saved. No remote: tasks stay on this computer.".to_string(),
+            (None, Some(r), false) => format!("Sync tasks and reviews with {r} now"),
+            (None, None, false) => "No remote: tasks stay on this computer".to_string(),
+        };
         div()
             .id("cowork-sync")
+            .tooltip(super::help::help(help, p.dark))
             .flex()
             .items_center()
             .gap(px(5.))
