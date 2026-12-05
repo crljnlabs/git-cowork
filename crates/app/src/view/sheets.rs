@@ -31,6 +31,8 @@ pub enum SheetKind {
     Stash,
     PushTarget { branch: String },
     AddRemote { then_push: Option<String> },
+    /// EditRemoteSheet: rename a remote and/or change its URL.
+    EditRemote { old: String, old_url: String },
     /// NewTaskSheet: title, description, status, assignee, labels.
     NewTask { status: TaskStatus },
     /// RequestReviewSheet: base, title, reviewers, note, task.
@@ -107,6 +109,7 @@ impl HistoryView {
                 let free = ["origin", "upstream"].into_iter().find(|n| !self.repo.remote_names.iter().any(|r| r == n)).unwrap_or("");
                 vec![field("Name", free, window, cx), field("git@github.com:org/repo.git or https://…", "", window, cx)]
             }
+            SheetKind::EditRemote { old, old_url } => vec![field("Name", old, window, cx), field("git@github.com:org/repo.git or https://…", old_url, window, cx)],
             SheetKind::NewTask { .. } => vec![field("What needs doing?", "", window, cx), field("Labels, separated by commas", "", window, cx)],
             SheetKind::Team => {
                 // From the saved team, or from everyone seen in commits.
@@ -279,6 +282,12 @@ impl HistoryView {
                 let taken = self.repo.remote_names.contains(&v0);
                 let url = s.value(1, cx).trim().to_string();
                 (names::is_valid(&v0) && !taken && refs::is_usable_url(&url), taken.then(|| format!("A remote named {v0} already exists.")))
+            }
+            SheetKind::EditRemote { old, old_url } => {
+                let taken = v0 != *old && self.repo.remote_names.contains(&v0);
+                let url = s.value(1, cx).trim().to_string();
+                let unchanged = v0 == *old && url == *old_url;
+                (names::is_valid(&v0) && !taken && refs::is_usable_url(&url) && !unchanged, taken.then(|| format!("A remote named {v0} already exists.")))
             }
             SheetKind::AddWorktree { .. } => {
                 let path = s.value(2, cx);
@@ -453,6 +462,31 @@ impl HistoryView {
                         // Nothing was pushed, so nothing of the remote is here yet: get its branches.
                         this.run_git("Fetch", Refresh::All, move |root| refs::fetch_remote(root, &name), |_, _, _, _| {}, window, cx);
                     },
+                    window,
+                    cx,
+                )
+            }
+            SheetKind::EditRemote { old, old_url } => {
+                let (name, url) = (v0.clone(), v1.trim().to_string());
+                self.run_sheet(
+                    "Edit remote",
+                    move |root| {
+                        if name != old {
+                            git_cowork_core::log::run(root, &["remote", "rename", "--", &old, &name], None)?;
+                            // Tasks keep syncing with the same remote under its new name.
+                            let key = git_cowork_core::cowork::remote::CONFIG_KEY;
+                            if git_cowork_core::run::text(root, &["config", "--get", key]).trim() == old {
+                                let args = git_cowork_core::cowork::remote::remember_args(&name);
+                                let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                                git_cowork_core::log::run(root, &a, None)?;
+                            }
+                        }
+                        if url != old_url {
+                            git_cowork_core::log::run(root, &["remote", "set-url", "--", &name, &url], None)?;
+                        }
+                        Ok(())
+                    },
+                    |this, _, cx| this.reload_cowork(false, cx),
                     window,
                     cx,
                 )
@@ -683,6 +717,20 @@ impl HistoryView {
                     .children(note.clone().map(error_text))
                     .child(field(&s.inputs[1], p));
                 ("Add Remote".into(), if then_push.is_some() { "Add and Push" } else { "Add" })
+            }
+            SheetKind::EditRemote { old, .. } => {
+                // Both fields come filled in, so they get labels (like Add Worktree).
+                let label = |t: &'static str| div().w(px(40.)).flex().justify_end().child(text(t, 13., p.text));
+                let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
+                let v0 = s.value(0, cx);
+                let hint = (v0 != *old && names::is_valid(&v0) && note.is_none())
+                    .then(|| small(format!("Its branches are then called {v0}/…, and local branches keep following them.")));
+                body = body
+                    .child(row("Name", field(&s.inputs[0], p).into_any_element()))
+                    .child(row("URL", field(&s.inputs[1], p).into_any_element()))
+                    .children(note.clone().map(error_text))
+                    .children(hint);
+                (format!("Edit Remote {old}"), "Save")
             }
             SheetKind::NewTask { .. } => {
                 let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));

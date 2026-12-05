@@ -741,7 +741,13 @@ impl HistoryView {
                 this.simple("Fetch", move |root| git_cowork_core::log::run(root, &["fetch", "--prune", "--", &a], None).map(|_| ()), window, cx)
             })],
             {
-                let mut v = vec![copy_item("Copy URL", url)];
+                let (n, u) = (name.clone(), url.clone());
+                let mut v = vec![
+                    MenuItem::new("Edit Remote…", move |this, window, cx| {
+                        this.open_sheet(SheetKind::EditRemote { old: n.clone(), old_url: u.clone() }, window, cx)
+                    }),
+                    copy_item("Copy URL", url),
+                ];
                 if let Some(l) = self.links(Some(&name)) {
                     v.push(super::links::browse_item(format!("Open on {}", l.host), l.web_base()));
                 }
