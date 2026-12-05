@@ -55,7 +55,8 @@ impl Commit {
 
 #[derive(Clone, Debug)]
 pub enum SidebarRow {
-    Section { key: &'static str, title: &'static str, icon: &'static str, count: usize, collapsed: bool },
+    /// `highlight`: the count is shown as an accent badge (reviews waiting for me).
+    Section { key: &'static str, title: &'static str, icon: &'static str, count: usize, collapsed: bool, highlight: bool },
     /// A folder of branch names; `remote` is set on a remote's own row.
     Folder { name: String, depth: usize, remote: Option<String> },
     /// `full` is the ref's short name: "feature/x" or "origin/feature/x".
@@ -64,7 +65,12 @@ pub enum SidebarRow {
     Stash { index: usize, label: String },
     Tag { name: String },
     Note(&'static str),
-    Link { title: &'static str, icon: &'static str },
+    /// `key` says where it goes: "board", "reviews".
+    Link { title: &'static str, icon: &'static str, key: &'static str },
+    /// One of my open tasks.
+    Task(crate::cowork::models::CoworkTask),
+    /// `waiting`: I'm a reviewer and haven't answered yet.
+    Review { review: crate::cowork::models::ReviewRequest, waiting: bool },
 }
 
 pub struct Repo {
@@ -264,12 +270,12 @@ impl Repo {
     }
 
     /// The sidebar as flat rows. `collapsed` holds section keys.
-    pub fn sidebar(&self, collapsed: &HashSet<&'static str>) -> Vec<SidebarRow> {
+    pub fn sidebar(&self, collapsed: &HashSet<&'static str>, cowork: &crate::cowork::sidebar::SidebarCowork) -> Vec<SidebarRow> {
         let mut out = Vec::new();
 
-        let section = |out: &mut Vec<SidebarRow>, key, title, icon, count| {
+        let section = |out: &mut Vec<SidebarRow>, key, title, icon, count: usize| {
             let c = collapsed.contains(key);
-            out.push(SidebarRow::Section { key, title, icon, count, collapsed: c });
+            out.push(SidebarRow::Section { key, title, icon, count, collapsed: c, highlight: key == "reviews" && count > 0 });
             !c
         };
 
@@ -314,13 +320,20 @@ impl Repo {
                 });
             }
         }
-        if section(&mut out, "tasks", "Tasks", "list-todo", 0) {
-            out.push(SidebarRow::Note("Nothing assigned to you"));
-            out.push(SidebarRow::Link { title: "All Tasks…", icon: "kanban" });
+        if section(&mut out, "tasks", "Tasks", "list-todo", cowork.tasks.len()) {
+            out.extend(cowork.tasks.iter().cloned().map(SidebarRow::Task));
+            if cowork.tasks.is_empty() {
+                out.push(SidebarRow::Note("Nothing assigned to you"));
+            }
+            out.push(SidebarRow::Link { title: "All Tasks…", icon: "kanban", key: "board" });
         }
-        if section(&mut out, "reviews", "Reviews", "message-square-text", 0) {
-            out.push(SidebarRow::Note("No open reviews"));
-            out.push(SidebarRow::Link { title: "All Reviews…", icon: "list" });
+        if section(&mut out, "reviews", "Reviews", "message-square-text", cowork.waiting.len()) {
+            out.extend(cowork.waiting.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: true }));
+            out.extend(cowork.requested.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: false }));
+            if cowork.waiting.is_empty() && cowork.requested.is_empty() {
+                out.push(SidebarRow::Note("No open reviews"));
+            }
+            out.push(SidebarRow::Link { title: "All Reviews…", icon: "list", key: "reviews" });
         }
         if section(&mut out, "stashes", "Stashes", "archive", self.stashes.len()) {
             for (index, s) in self.stashes.iter().enumerate() {

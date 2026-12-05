@@ -961,7 +961,9 @@ impl HistoryView {
     // ------------------------------------------------------------ sidebar
 
     fn sidebar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.repo.sidebar(&self.collapsed);
+        let mine = git_cowork_core::cowork::sidebar::SidebarCowork::new(&self.cowork.snapshot, &self.cowork.me.email);
+        let rows = self.repo.sidebar(&self.collapsed, &mine);
+        let on_board = self.center != CenterMode::History;
         let filter = div()
             .flex()
             .flex_none()
@@ -988,7 +990,7 @@ impl HistoryView {
         for row in rows {
             let indent = |depth: usize| px(12. + 16. * (depth as f32 + 1.0));
             let el: AnyElement = match row {
-                SidebarRow::Section { key, title, icon: ic, count, collapsed } => {
+                SidebarRow::Section { key, title, icon: ic, count, collapsed, highlight } => {
                     let top = !first;
                     first = false;
                     div()
@@ -1009,7 +1011,22 @@ impl HistoryView {
                         .child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, 11., p.secondary))
                         .child(icon(ic, 14., p.secondary))
                         .child(text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD).flex_1())
-                        .child(text(count.to_string(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                        .child(if highlight {
+                            // CountBadge(.accent): reviews waiting for me.
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .min_w(px(18.))
+                                .h(px(18.))
+                                .px(px(5.))
+                                .rounded_full()
+                                .bg(p.accent)
+                                .child(text(count.to_string(), 11., theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD))
+                                .into_any_element()
+                        } else {
+                            text(count.to_string(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD).into_any_element()
+                        })
                         .into_any_element()
                 }
                 SidebarRow::Folder { name, depth, remote } => div()
@@ -1155,15 +1172,78 @@ impl HistoryView {
                     .pl(px(40.))
                     .child(text(s, 12., p.tertiary))
                     .into_any_element(),
-                SidebarRow::Link { title, icon: ic } => div()
+                SidebarRow::Link { title, icon: ic, key } => div()
+                    .id(SharedString::from(format!("side-link-{key}")))
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .h(px(m::ROW))
-                    .pl(px(28.))
+                    .mx(px(6.))
+                    .pl(px(22.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let mode = if key == "reviews" { CenterMode::Reviews } else { CenterMode::Board };
+                        this.set_center(mode, window, cx);
+                    }))
                     .child(icon(ic, 13., p.secondary))
                     .child(text(title, 13., p.secondary))
                     .into_any_element(),
+                // SidebarTaskRow: [status icon] CW-a3f9 Title.
+                SidebarRow::Task(t) => {
+                    let selected = on_board && self.cowork_selection == Some(cowork::CoworkSelection::Task(t.id.clone()));
+                    let (ic, c) = cowork_parts::status_style(t.status);
+                    let id = t.id.clone();
+                    div()
+                        .id(SharedString::from(format!("side-task-{}", t.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(m::ROW))
+                        .mx(px(6.))
+                        .pl(px(22.))
+                        .pr(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(p.selection))
+                        .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_task(&id, cx)))
+                        .child(icon(ic, 13., c))
+                        .child(text(t.id.clone(), 11., p.secondary).font_family(theme::MONO).flex_none())
+                        .child(text(t.title.clone(), 13., p.text).flex_1().min_w_0().truncate())
+                        .into_any_element()
+                }
+                // SidebarReviewRow: [verdict icon] branch ……… requester / approvals.
+                SidebarRow::Review { review: r, waiting } => {
+                    let selected = on_board && self.cowork_selection == Some(cowork::CoworkSelection::Review(r.id.clone()));
+                    let (ic, c, _) = cowork_parts::verdict_style(r.overall(), &p);
+                    let approvals = r.reviewers.values().filter(|v| **v == git_cowork_core::cowork::models::ReviewVerdict::Approved).count();
+                    let requester = self.cowork.person(Some(&r.requester));
+                    let id = r.id.clone();
+                    div()
+                        .id(SharedString::from(format!("side-review-{}", r.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(m::ROW))
+                        .mx(px(6.))
+                        .pl(px(22.))
+                        .pr(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(p.selection))
+                        .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_review(&id, cx)))
+                        .child(icon(ic, 13., if waiting { p.accent } else { c }))
+                        .child(text(r.branch.clone(), 13., p.text).when(waiting, |t| t.font_weight(FontWeight::SEMIBOLD)).flex_1().min_w_0().truncate())
+                        .child(if waiting {
+                            cowork_parts::avatar(requester.as_ref(), 16., &p).into_any_element()
+                        } else {
+                            text(format!("{approvals}/{}", r.reviewers.len()), 11., p.secondary).into_any_element()
+                        })
+                        .into_any_element()
+                }
             };
             list = list.child(div().flex_none().child(el));
         }

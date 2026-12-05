@@ -44,6 +44,7 @@ pub mod mirror;
 pub mod models;
 pub mod remote;
 pub mod repo;
+pub mod sidebar;
 mod text;
 
 #[cfg(test)]
