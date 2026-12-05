@@ -5,6 +5,7 @@
 //! Ctrl+Shift+D switches between light and dark.
 
 mod external;
+mod net;
 mod theme;
 mod view;
 
