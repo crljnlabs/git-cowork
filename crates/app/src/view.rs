@@ -13,7 +13,7 @@ use git_cowork_core::status::{ChangeCounts, FileStatus};
 use git_cowork_core::git::{self, Badge, Details, Repo, SidebarRow};
 use git_cowork_core::graph::{Anchor, GraphLine, Span};
 use git_cowork_core::history::{HistoryRow, HistoryRows, WipInfo, WipSource};
-use git_cowork_core::status::Area;
+use git_cowork_core::status::{Area, WorkingStatus};
 use crate::theme::{self, Palette, alpha, blend, graph as g, metrics as m};
 use changes::{Composer, DiffTarget, OpenDiff};
 
@@ -43,6 +43,9 @@ pub struct HistoryView {
     action_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     diff_task: Option<Task<()>>,
+    /// Status of other worktrees, loaded when their WIP row is selected.
+    wt_status: HashMap<std::path::PathBuf, WorkingStatus>,
+    wt_task: Option<Task<()>>,
 }
 
 /// What to show at start (for snapshots): --select N|wip, --diff PATH[:staged].
@@ -50,6 +53,8 @@ pub struct HistoryView {
 pub struct Start {
     pub select_commit: Option<usize>,
     pub select_wip: bool,
+    /// Select the first other worktree's WIP row.
+    pub select_worktree: bool,
     pub diff: Option<(String, bool)>,
 }
 
@@ -72,6 +77,21 @@ fn build_rows(repo: &Repo) -> HistoryRows {
     HistoryRows::build(&repo.graph, &src)
 }
 
+/// A window showing `repo`.
+pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    let title = format!("{} — git-cowork", repo.name);
+    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        ..Default::default()
+    };
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| HistoryView::new(repo, force_dark, start, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}
+
 fn graph_width(rows: &HistoryRows) -> f32 {
     (g::INSET + rows.max_lanes.max(1) as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH)
 }
@@ -92,7 +112,8 @@ impl HistoryView {
             .select_commit
             .filter(|&i| i < repo.commits.len())
             .or_else(|| repo.commits.iter().position(|c| c.id == repo.head_id));
-        let first = if start.select_wip { rows.wip_row() } else { None }.or_else(|| head_commit.and_then(|i| rows.row_of_commit(i)));
+        let other = rows.rows.iter().position(|r| matches!(r, HistoryRow::OtherWip(_)));
+        let first = if start.select_wip { rows.wip_row() } else if start.select_worktree { other } else { None }.or_else(|| head_commit.and_then(|i| rows.row_of_commit(i)));
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -122,6 +143,8 @@ impl HistoryView {
             action_task: None,
             refresh_task: None,
             diff_task: None,
+            wt_status: HashMap::new(),
+            wt_task: None,
         };
         if let Some(h) = first {
             view.select(h, cx);
@@ -167,6 +190,7 @@ impl HistoryView {
     fn replace_repo(&mut self, repo: Repo, cx: &mut Context<Self>) {
         let key = self.sel_key();
         self.repo = repo;
+        self.wt_status.clear();
         self.rows = build_rows(&self.repo);
         self.graph_width = graph_width(&self.rows);
         self.hovered = None;
@@ -194,9 +218,17 @@ impl HistoryView {
         self.details = None;
         self.details_task = None;
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        let HistoryRow::Commit(i) = self.rows.rows[ix] else {
-            cx.notify();
-            return;
+        let i = match self.rows.rows[ix] {
+            HistoryRow::Commit(i) => i,
+            HistoryRow::OtherWip(w) => {
+                self.load_worktree_status(w, cx);
+                cx.notify();
+                return;
+            }
+            HistoryRow::Wip => {
+                cx.notify();
+                return;
+            }
         };
         // git show runs in the background; arrow keys never wait for it.
         let path = self.repo.path.clone();
@@ -1111,7 +1143,7 @@ impl HistoryView {
         let ix = match row {
             Some(HistoryRow::Commit(i)) => i,
             Some(HistoryRow::Wip) => return self.changes_panel(p, window, cx),
-            Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p),
+            Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p, cx),
             None => {
                 return div()
                     .w(px(m::INSPECTOR))

@@ -37,6 +37,7 @@ fn main() {
     let start = view::Start {
         select_commit: select.as_deref().and_then(|n| n.parse().ok()),
         select_wip: select.as_deref() == Some("wip"),
+        select_worktree: select.as_deref() == Some("worktree"),
         diff: arg("--diff").map(|d| match d.strip_suffix(":staged") {
             Some(p) => (p.to_string(), true),
             None => (d, false),
@@ -87,15 +88,6 @@ fn main() {
             .expect("fonts");
         view::bind_keys(cx);
 
-        let title = format!("{} — git-cowork", repo.name);
-        let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
-            app_id: Some("git-cowork".into()),
-            ..Default::default()
-        };
-        open_window(options, cx, move |window, cx| cx.new(|cx| view::HistoryView::new(repo, force_dark, start.clone(), window, cx)))
-            .expect("window");
+        view::open_repo_window(repo, force_dark, start.clone(), window_size, cx);
     });
 }

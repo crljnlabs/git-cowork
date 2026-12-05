@@ -4,6 +4,7 @@
 //! DiffHunkBar.swift, DiffStyle.swift). Git work runs in the background and
 //! goes through git_cowork_core::status, which is tested on its own.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -39,6 +40,8 @@ pub(super) mod diff_style {
 pub enum DiffTarget {
     Working(FileChange),
     Commit { id: String, parent: Option<String>, file: FileChange },
+    /// A file in another worktree; read-only.
+    Worktree { path: PathBuf, file: FileChange },
 }
 
 impl DiffTarget {
@@ -46,6 +49,7 @@ impl DiffTarget {
         match self {
             DiffTarget::Working(f) => f,
             DiffTarget::Commit { file, .. } => file,
+            DiffTarget::Worktree { file, .. } => file,
         }
     }
 }
@@ -221,6 +225,7 @@ impl HistoryView {
                 .spawn(async move {
                     match &t {
                         DiffTarget::Working(f) => status::working_diff(&root, f),
+                        DiffTarget::Worktree { path, file } => status::working_diff(path, file),
                         DiffTarget::Commit { id, parent, file } => {
                             status::commit_diff(&root, id, parent.as_deref(), &file.path, file.old_path.as_deref())
                         }
@@ -280,6 +285,7 @@ impl HistoryView {
                 st.conflicted.iter().chain(&st.unstaged).chain(&st.untracked).chain(&st.staged).cloned().collect()
             }
             Some(DiffTarget::Commit { .. }) => self.details.as_ref().map(|d| d.files.clone()).unwrap_or_default(),
+            Some(DiffTarget::Worktree { path, .. }) => self.wt_status.get(path).map(worktree_files).unwrap_or_default(),
             None => Vec::new(),
         }
     }
@@ -296,6 +302,7 @@ impl HistoryView {
         let next = match target {
             DiffTarget::Working(_) => DiffTarget::Working(f),
             DiffTarget::Commit { id, parent, .. } => DiffTarget::Commit { id, parent, file: f },
+            DiffTarget::Worktree { path, .. } => DiffTarget::Worktree { path, file: f },
         };
         self.open_diff(next, cx);
     }
@@ -326,6 +333,7 @@ impl HistoryView {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .child(
                         div()
@@ -334,9 +342,10 @@ impl HistoryView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .when(!file.directory().is_empty(), |d| {
-                                d.child(text(format!("{}/", file.directory()), 13., p.secondary))
+                                let folders = file.directory().split('/').collect::<Vec<_>>().join(" / ");
+                                d.child(text(format!("{folders} / "), 13., p.secondary).flex_shrink(1.).min_w_0().text_ellipsis_start())
                             })
-                            .child(text(file.file_name().to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD)),
+                            .child(text(file.file_name().to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD).flex_none()),
                     )
                     .when_some(file.old_path.clone(), |d, old| d.child(text(format!("renamed from {old}"), 11., p.secondary).truncate())),
             )
@@ -536,7 +545,8 @@ impl HistoryView {
             );
             if !collapsed {
                 for f in files {
-                    list = list.child(self.file_row(f.clone(), open.as_ref() == Some(&f), p, cx));
+                    let target = DiffTarget::Working(f.clone());
+                    list = list.child(self.file_row(f.clone(), target, open.as_ref() == Some(&f), true, p, cx));
                 }
             }
             list
@@ -551,16 +561,15 @@ impl HistoryView {
     }
 
     /// FileRow: status icon, grey folder + file name, a hover button.
-    fn file_row(&self, f: FileChange, open: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn file_row(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let (ic, col) = p.status(f.status);
         let id = SharedString::from(format!("file-{:?}-{}", f.area, f.path));
-        let hovered = self.hovered_file.as_ref() == Some(&id);
+        let hovered = editable && self.hovered_file.as_ref() == Some(&id);
         let (title, tint, stage) = match f.area {
             Area::Staged => ("Unstage", p.deleted, false),
             Area::Conflicted => ("Mark Resolved", p.added, true),
             _ => ("Stage", p.added, true),
         };
-        let target = f.clone();
         let toggled = f.clone();
         let hover_id = id.clone();
         div()
@@ -582,7 +591,7 @@ impl HistoryView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_diff(DiffTarget::Working(target.clone()), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_diff(target.clone(), cx)))
             .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 11., col)))
             .child(
                 div()
@@ -725,33 +734,148 @@ impl HistoryView {
                     .justify_center()
                     .h(px(30.))
                     .rounded(px(6.))
-                    .bg(button_c)
-                    .when(!can_commit, |d| d.opacity(0.45))
+                    .bg(if can_commit { button_c } else { alpha(p.text, 0.06) })
                     .when(can_commit, |d| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(blend(button_c, p.content, 0.12)))
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
                     })
-                    .child(text(self.button_title(), 13., theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD)),
+                    .child(
+                        text(self.button_title(), 13., if can_commit { theme::white(1., 1.) } else { p.tertiary })
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
             )
     }
 
-    /// Another worktree's row: its branch, folder and changed-file count.
-    /// The Mac's WorktreePanel (with its file list) comes later.
-    pub(super) fn worktree_panel(&self, wt: usize, p: &Palette) -> AnyElement {
+    /// Loads another worktree's status for its panel (WorktreePanel's .task).
+    pub(super) fn load_worktree_status(&mut self, wt: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.repo.worktrees.get(wt).map(|w| w.path.clone()) else { return };
+        self.wt_task = Some(cx.spawn(async move |this, cx| {
+            let p = path.clone();
+            let st = cx.background_executor().spawn(async move { WorkingStatus::load(&p) }).await;
+            this.update(cx, |this, cx| {
+                this.wt_status.insert(path, st);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// "Open Here": this window switches to the worktree.
+    fn open_worktree_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.open_diff = None;
+        self.busy = true;
+        cx.notify();
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&path, 20_000) }).await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                this.selected = None;
+                this.replace_repo(repo, cx);
+                if this.selected.is_none() {
+                    if let Some(r) = this.rows.wip_row() {
+                        this.select(r, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// "Open in New Window" (the Mac opens a tab; tabs aren't ported yet).
+    fn open_worktree_window(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let force_dark = self.force_dark;
+        cx.spawn(async move |_, cx| {
+            let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&path, 20_000) }).await;
+            cx.update(|cx| super::open_repo_window(repo, force_dark, super::Start { select_wip: true, ..Default::default() }, (1360., 820.), cx));
+        })
+        .detach();
+    }
+
+    /// WorktreePanel: another worktree's "// WIP" row. Its files (click for
+    /// the diff) and buttons to switch to it; staging happens over there.
+    pub(super) fn worktree_panel(&self, wt: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(w) = self.repo.worktrees.get(wt) else { return div().into_any_element() };
+        let path = w.path.clone();
+        let status = self.wt_status.get(&path);
+        let name = w.branch.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let dirty = status.is_some_and(|s| !s.is_clean());
         let header = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .h(px(m::PANEL_HEADER + 1.))
             .px(px(m::PANEL_PADDING))
             .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Worktree", 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(w.branch.clone().unwrap_or_else(|| "detached".into()), 15., p.accent).font_weight(FontWeight::SEMIBOLD));
+            .child(text("Worktree", 15., p.text).font_weight(FontWeight::SEMIBOLD).flex_none())
+            .child(text(name, 13., p.secondary).font_family(theme::MONO).min_w_0().truncate())
+            .child(div().flex_1())
+            .when(dirty, |d| d.child(segmented(&[("Path", true), ("Tree", false)], p)));
+
+        let here = path.clone();
+        let new_window = path.clone();
+        let info = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(m::SECTION_GAP))
+            .p(px(m::PANEL_PADDING))
+            .border_b_1()
+            .border_color(p.separator)
+            .child(text("Changes in another worktree. Open it to stage and commit them.", 11., p.secondary))
+            .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).min_w_0().text_ellipsis_start())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        primary_button("wt-new-window", "Open in New Window", Some("copy-plus"), p.accent, p)
+                            .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_window(new_window.clone(), cx)))),
+                    )
+                    .child(
+                        neutral_button("wt-open-here", "Open Here", p)
+                            .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
+                    ),
+            );
+
+        let body: AnyElement = match status {
+            None => div().flex_1().into_any_element(),
+            Some(st) if st.is_clean() => {
+                empty_state("circle-check", "No uncommitted changes", Some("Everything in this worktree is committed."), p).into_any_element()
+            }
+            Some(st) => {
+                let open = self.open_diff.as_ref().and_then(|d| match &d.target {
+                    DiffTarget::Worktree { path: op, file } if *op == path => Some(file.clone()),
+                    _ => None,
+                });
+                let mut list = div().id("wt-files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
+                let unstaged = st.unstaged_and_untracked();
+                for (key, title, files) in [
+                    ("wt-conflicts", "Conflicted files", st.conflicted.clone()),
+                    ("wt-unstaged", "Unstaged files", unstaged),
+                    ("wt-staged", "Staged files", st.staged.clone()),
+                ] {
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let collapsed = self.collapsed_files.contains(key);
+                    list = list.child(section_header(key, title, files.len(), collapsed, p, cx));
+                    if !collapsed {
+                        for f in files {
+                            let target = DiffTarget::Worktree { path: path.clone(), file: f.clone() };
+                            list = list.child(self.file_row(f.clone(), target, open.as_ref() == Some(&f), false, p, cx));
+                        }
+                    }
+                }
+                list.into_any_element()
+            }
+        };
+
         div()
             .flex()
             .flex_col()
@@ -760,19 +884,9 @@ impl HistoryView {
             .h_full()
             .bg(p.content)
             .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .p(px(m::PANEL_PADDING))
-                    .child(text(w.path.display().to_string(), 12., p.secondary))
-                    .child(text(
-                        if w.changes == 1 { "1 uncommitted file".to_string() } else { format!("{} uncommitted files", w.changes) },
-                        13.,
-                        p.text,
-                    )),
-            )
+            .children(self.working_copy_banner(p, cx))
+            .child(info)
+            .child(body)
             .into_any_element()
     }
 
@@ -805,6 +919,32 @@ impl HistoryView {
 
 }
 
+/// SectionHeader: chevron, "Unstaged files", count; click to collapse.
+fn section_header(key: &'static str, title: &'static str, count: usize, collapsed: bool, p: &Palette, cx: &mut Context<HistoryView>) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("section-{key}")))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .min_h(px(m::CHIP))
+        .py(px(4.))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.collapsed_files.remove(key) {
+                this.collapsed_files.insert(key);
+            }
+            cx.notify();
+        }))
+        .child(div().w(px(10.)).child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, 10., p.secondary)))
+        .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+        .child(text(count.to_string(), 11., p.secondary))
+}
+
+/// Another worktree's files in the Changes panel's order.
+fn worktree_files(st: &WorkingStatus) -> Vec<FileChange> {
+    st.conflicted.iter().chain(&st.unstaged).chain(&st.untracked).chain(&st.staged).cloned().collect()
+}
+
 // ---------------------------------------------------------------- diff rows
 
 fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p: &Palette, cx: &mut Context<HistoryView>) -> AnyElement {
@@ -821,6 +961,7 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
             let mut bar = div()
                 .flex()
                 .w_full()
+                .font_family(theme::MONO)
                 .items_center()
                 .gap(px(6.))
                 .h(px(ds::HUNK))
@@ -870,6 +1011,7 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
         Kind::Meta => div()
             .flex()
             .w_full()
+            .font_family(theme::MONO)
             .h(px(ds::LINE))
             .child(div().w(px(gutter_w - 1.)).h_full().flex_none().bg(gutter_bg))
             .child(div().w(px(1.)).h_full().flex_none().bg(p.separator))
@@ -911,6 +1053,7 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
             div()
                 .flex()
                 .w_full()
+                .font_family(theme::MONO)
                 .h(px(ds::LINE))
                 .items_center()
                 .when_some(bg, |d, c| d.bg(c))
@@ -971,6 +1114,43 @@ pub(super) fn action_button(id: &'static str, title: &'static str, ic: Option<&'
         .hover(|s| s.bg(alpha(tint, 0.22)))
         .when_some(ic, |d, ic| d.child(icon(ic, 11., fg)))
         .child(text(title, 11., fg).font_weight(FontWeight::MEDIUM).whitespace_nowrap())
+}
+
+/// ActionButtonStyle.secondary() without a tint: faint fill, hairline border.
+fn neutral_button(id: &'static str, title: &'static str, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(BUTTON_HEIGHT))
+        .px(px(10.))
+        .rounded(px(6.))
+        .bg(alpha(p.text, 0.05))
+        .border_1()
+        .border_color(p.separator)
+        .cursor_pointer()
+        .hover(|s| s.bg(alpha(p.text, 0.16)))
+        .child(text(title, 11., p.text).font_weight(FontWeight::MEDIUM).whitespace_nowrap())
+}
+
+/// ActionButtonStyle.primary: filled with the tint, white semibold text.
+fn primary_button(id: &'static str, title: &'static str, ic: Option<&'static str>, tint: Rgba, _p: &Palette) -> Stateful<Div> {
+    let fg = theme::white(1., 1.);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(BUTTON_HEIGHT))
+        .px(px(10.))
+        .rounded(px(6.))
+        .bg(tint)
+        .cursor_pointer()
+        .hover(|s| s.bg(alpha(tint, 0.88)))
+        .when_some(ic, |d, ic| d.child(icon(ic, 11., fg)))
+        .child(text(title, 11., fg).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap())
 }
 
 /// Flat icon button of headers (HoverFillStyle.chrome).
