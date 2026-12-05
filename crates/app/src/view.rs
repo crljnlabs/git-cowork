@@ -969,12 +969,36 @@ impl HistoryView {
                 this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             })))
             .when(self.repo.worktrees.iter().filter(|w| !w.is_bare).count() > 1, |d| {
-                d.child(icon("chevron-right", 12., p.tertiary)).child(picker("worktree", self.worktree_title()).on_click(cx.listener(
-                    move |this, ev: &ClickEvent, _, cx| {
-                        let items = this.worktree_menu();
-                        this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
-                    },
-                )))
+                // ✕ in a linked worktree: back to the main one, in this tab
+                // (StackedPicker close, lined up with the value).
+                let main = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).filter(|m| *m != self.repo.path);
+                d.child(icon("chevron-right", 12., p.tertiary)).child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .when_some(main, |d, main| {
+                            d.child(
+                                div()
+                                    .id("leave-worktree")
+                                    .mb(px(5.5))
+                                    .px(px(2.))
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(main.clone(), cx)))
+                                    .child(icon("x", 10., p.secondary)),
+                            )
+                        })
+                        .child(picker("worktree", self.worktree_title()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            let items = this.worktree_menu();
+                            this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
+                        }))),
+                )
             })
             .child(icon("chevron-right", 12., p.tertiary))
             .child(picker("branch", self.branch_title()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
