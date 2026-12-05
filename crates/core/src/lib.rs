@@ -12,6 +12,7 @@ pub mod history;
 pub mod log;
 pub mod names;
 pub mod refs;
+pub mod query;
 pub mod remote;
 pub mod run;
 pub mod stash;

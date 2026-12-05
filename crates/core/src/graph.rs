@@ -333,6 +333,7 @@ mod tests {
             stamp: String::new(),
             short_date: String::new(),
             subject: String::new(),
+            body: String::new(),
             refs: vec![],
             badges: vec![],
         }

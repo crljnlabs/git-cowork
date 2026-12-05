@@ -1,0 +1,169 @@
+//! The toolbar's "Filter commits" field (RepoView searchText, HistoryCenter,
+//! SearchNote): words filter the loaded commits, file: and change: ask git
+//! over the whole history, after a pause in typing.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::query::{self, CommitQuery};
+
+use super::{HistoryView, icon, text};
+use crate::theme::Palette;
+
+pub struct Search {
+    pub input: Entity<InputState>,
+    pub query: CommitQuery,
+    /// Result of the last history search: its key and the commits found.
+    pub found: Option<(String, HashSet<String>)>,
+    pub running: bool,
+    task: Option<Task<()>>,
+    _sub: Subscription,
+}
+
+impl Search {
+    pub fn new(window: &mut Window, cx: &mut Context<HistoryView>) -> Search {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits"));
+        let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
+            if let InputEvent::Change = e {
+                this.search_changed(cx);
+            }
+        });
+        Search { input, query: CommitQuery::default(), found: None, running: false, task: None, _sub: sub }
+    }
+
+    pub fn filtering(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    /// The loaded commits the query shows, None when not filtering.
+    pub fn visible(&self, commits: &[git_cowork_core::git::Commit]) -> Option<Vec<usize>> {
+        if !self.filtering() {
+            return None;
+        }
+        let key = self.query.history_key();
+        let found = self.found.as_ref().filter(|(k, _)| Some(k) == key.as_ref()).map(|(_, f)| f);
+        Some(query::filter(commits, &self.query, found))
+    }
+}
+
+impl HistoryView {
+    pub(super) fn search_changed(&mut self, cx: &mut Context<Self>) {
+        let q = CommitQuery::new(&self.search.input.read(cx).value());
+        if q == self.search.query {
+            return;
+        }
+        let new_key = q.history_key();
+        self.search.query = q.clone();
+        if new_key.is_some() && self.search.found.as_ref().map(|(k, _)| k) != new_key.as_ref() {
+            self.run_history_search(cx);
+        } else if new_key.is_none() {
+            self.search.task = None;
+            self.search.running = false;
+        }
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    /// file: / change: through git log; again when the history changed.
+    pub(super) fn run_history_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.search.query.clone();
+        let Some(key) = q.history_key() else { return };
+        let root = self.repo.path.clone();
+        self.search.running = true;
+        self.search.task = Some(cx.spawn(async move |this, cx| {
+            // Still typing: wait for a pause before starting git.
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let ids = cx.background_executor().spawn(async move { query::search_history(&root, &q) }).await;
+            this.update(cx, |this, cx| {
+                if this.search.query.history_key().as_ref() != Some(&key) {
+                    return;
+                }
+                this.search.found = Some((key, ids.into_iter().collect()));
+                this.search.running = false;
+                this.rebuild_rows();
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn search_field(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_text = !self.search.input.read(cx).value().is_empty();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .w(px(240.))
+            .h(px(28.))
+            .px(px(8.))
+            .ml(px(6.))
+            .rounded(px(7.))
+            .bg(p.control)
+            .text_size(px(13.))
+            .child(icon("search", 14., p.secondary))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.search.input)))
+            .when(has_text, |d| {
+                d.child(
+                    div()
+                        .id("search-clear")
+                        .cursor_pointer()
+                        .child(icon("circle-x", 14., p.secondary))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.search.input.update(cx, |s, cx| s.set_value("", window, cx));
+                            // set_value doesn't send Change.
+                            this.search_changed(cx);
+                        })),
+                )
+            })
+    }
+
+    /// SearchNote: in place of the list when a search shows no rows.
+    pub(super) fn search_note(&self, p: &Palette) -> Option<AnyElement> {
+        let q = &self.search.query;
+        if q.is_empty() || !self.rows.rows.is_empty() {
+            return None;
+        }
+        let (title, message) = if q.searches_history() {
+            if self.search.running {
+                ("Searching the whole history…".to_string(), None)
+            } else {
+                let m = match (&q.file, &q.change, q.text.is_empty()) {
+                    (Some(f), None, true) => format!("No commit on any branch changed a file with “{f}” in its path."),
+                    (None, Some(c), true) => format!("No commit on any branch added or removed “{c}”."),
+                    _ => "No commit on any branch matches every part of the search.".to_string(),
+                };
+                ("No commits found".to_string(), Some(m))
+            }
+        } else {
+            let n = self.repo.commits.len();
+            (
+                "No commits match".to_string(),
+                Some(format!(
+                    "Words look at the message, author and SHA of the newest {n} commits.\n\nType file:name to find commits that changed a file, or change:text to find commits that added or removed that text, anywhere in the history."
+                )),
+            )
+        };
+        Some(
+            div()
+                .absolute()
+                .top(px(crate::theme::metrics::PANEL_HEADER + 1.))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .bg(p.content)
+                .child(icon("search", 28., p.tertiary))
+                .child(text(title, 15., p.text).font_weight(FontWeight::SEMIBOLD))
+                .children(message.map(|m| div().max_w(px(420.)).text_center().child(text(m, 13., p.secondary))))
+                .into_any_element(),
+        )
+    }
+}

@@ -41,6 +41,8 @@ pub struct Commit {
     pub stamp: String,
     pub short_date: String,
     pub subject: String,
+    /// First line of the body (Commit.bodyPreview), may be empty.
+    pub body: String,
     pub refs: Vec<RefLabel>,
     pub badges: Vec<Badge>,
 }
@@ -170,7 +172,7 @@ impl Repo {
                 "HEAD",
                 &limit_arg,
                 "--date=format-local:%d.%m.%Y, %H:%M|%e %b %y",
-                "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%D%x1e",
+                "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%D%x1f%b%x1e",
             ],
         );
         let mut commits: Vec<Commit> = Vec::new();
@@ -195,6 +197,7 @@ impl Repo {
                 stamp: stamp.trim().to_string(),
                 short_date: short_date.trim().to_string(),
                 subject: f[6].to_string(),
+                body: f.get(8).and_then(|b| b.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or("").to_string(),
                 refs,
                 badges,
             });

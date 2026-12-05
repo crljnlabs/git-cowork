@@ -157,12 +157,26 @@ impl HistoryRows {
         }
     }
 
+    /// Only the given commits, no WIP rows: what a search shows. The graph
+    /// keeps its width (HistoryTable keeps maxLanes while filtering).
+    pub fn filtered(commits: &[usize], total: usize, max_lanes: usize) -> HistoryRows {
+        let mut out = HistoryRows { max_lanes: max_lanes.max(1), ..Default::default() };
+        out.commit_rows = vec![u32::MAX; total];
+        for &i in commits {
+            if i < total {
+                out.commit_rows[i] = out.rows.len() as u32;
+            }
+            out.rows.push(HistoryRow::Commit(i));
+        }
+        out
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
     pub fn row_of_commit(&self, commit: usize) -> Option<usize> {
-        self.commit_rows.get(commit).map(|&r| r as usize)
+        self.commit_rows.get(commit).filter(|&&r| r != u32::MAX).map(|&r| r as usize)
     }
 
     pub fn wip_row(&self) -> Option<usize> {
@@ -224,6 +238,7 @@ mod tests {
             stamp: String::new(),
             short_date: String::new(),
             subject: String::new(),
+            body: String::new(),
             refs: vec![],
             badges: vec![],
         }

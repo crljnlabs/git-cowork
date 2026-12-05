@@ -67,7 +67,7 @@ impl HistoryView {
         ])
     }
 
-    fn choose_repository(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_repository(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };

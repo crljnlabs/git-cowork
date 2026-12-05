@@ -7,6 +7,7 @@ mod menu;
 mod remote;
 mod context;
 mod pickers;
+mod search;
 mod sheets;
 mod parts;
 mod stash;
@@ -76,6 +77,8 @@ pub struct HistoryView {
     log_this_worktree_only: bool,
     /// An open sheet (SheetKind on the Mac).
     sheet: Option<sheets::Sheet>,
+    /// The "Filter commits" field.
+    search: search::Search,
 }
 
 /// RepoView.Layout: column widths, close to GitKraken's defaults.
@@ -125,10 +128,19 @@ pub struct Start {
     pub diff: Option<(String, bool)>,
 }
 
-actions!(history, [SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch]);
+actions!(
+    history,
+    [
+        SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
+        PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository
+    ]
+);
 
 /// Rows for `repo`: its commits plus the WIP rows of this and other worktrees.
-fn build_rows(repo: &Repo) -> HistoryRows {
+fn build_rows(repo: &Repo, search: Option<&search::Search>) -> HistoryRows {
+    if let Some(v) = search.and_then(|s| s.visible(&repo.commits)) {
+        return HistoryRows::filtered(&v, repo.commits.len(), repo.graph.max_lanes);
+    }
     let index: HashMap<&str, usize> = repo.commits.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
     let others = repo
         .worktrees
@@ -199,7 +211,7 @@ enum SelKey {
 
 impl HistoryView {
     pub fn new(repo: Repo, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let rows = build_rows(&repo);
+        let rows = build_rows(&repo, None);
         let graph_width = graph_width(&rows);
         let head_commit = start
             .select_commit
@@ -224,6 +236,7 @@ impl HistoryView {
             scroll.scroll_to_item(h, ScrollStrategy::Center);
         }
         let composer = Composer::new(window, cx);
+        let search = search::Search::new(window, cx);
         let mut view = HistoryView {
             repo,
             rows,
@@ -259,6 +272,7 @@ impl HistoryView {
             show_log: false,
             log_this_worktree_only: true,
             sheet: None,
+            search,
         };
         if let Some(h) = first {
             view.select(h, cx);
@@ -268,6 +282,11 @@ impl HistoryView {
             view.discard(files, cx);
         }
         match start.demo.as_deref() {
+            Some(d) if d.starts_with("search:") => {
+                let q = d["search:".len()..].to_string();
+                view.search.input.update(cx, |s, cx| s.set_value(q, window, cx));
+                view.search_changed(cx);
+            }
             Some("branch-picker") => {
                 let items = view.branch_menu();
                 view.open_menu(point(px(300.), px(m::TOOLBAR - 4.)), items, cx);
@@ -365,8 +384,10 @@ impl HistoryView {
     /// New rows for the current repo; keeps the selection on the same thing.
     fn rebuild_rows(&mut self) {
         let key = self.sel_key();
-        self.rows = build_rows(&self.repo);
-        self.graph_width = graph_width(&self.rows);
+        self.rows = build_rows(&self.repo, Some(&self.search));
+        // The graph column keeps its width while filtering (HistoryColumns).
+        self.graph_width =
+            if self.search.filtering() { graph_width(&build_rows(&self.repo, None)) } else { graph_width(&self.rows) };
         let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
         // A WIP that disappeared (all committed): select HEAD instead.
         self.selected = key.and_then(|k| self.row_of(&k)).or(head);
@@ -377,14 +398,20 @@ impl HistoryView {
         let key = self.sel_key();
         self.repo = repo;
         self.wt_status.clear();
-        self.rows = build_rows(&self.repo);
-        self.graph_width = graph_width(&self.rows);
+        self.rows = build_rows(&self.repo, Some(&self.search));
+        // The graph column keeps its width while filtering (HistoryColumns).
+        self.graph_width =
+            if self.search.filtering() { graph_width(&build_rows(&self.repo, None)) } else { graph_width(&self.rows) };
         self.hovered = None;
         let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
         let row = key.and_then(|k| self.row_of(&k)).or(head);
         self.selected = None;
         if let Some(r) = row {
             self.select(r, cx);
+        }
+        // file: / change: again over the new history.
+        if self.search.query.searches_history() {
+            self.run_history_search(cx);
         }
     }
 
@@ -481,6 +508,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleLog, Some("History")),
         KeyBinding::new("ctrl-shift-f", Fetch, Some("History")),
         KeyBinding::new("enter", Confirm, Some("History")),
+        // AppCommands.swift, with Ctrl for ⌘.
+        KeyBinding::new("ctrl-f", FocusSearch, Some("History")),
+        KeyBinding::new("ctrl-r", Refresh, Some("History")),
+        KeyBinding::new("ctrl-shift-l", PullAction, Some("History")),
+        KeyBinding::new("ctrl-shift-p", PushAction, Some("History")),
+        KeyBinding::new("ctrl-shift-b", NewBranch, Some("History")),
+        KeyBinding::new("ctrl-shift-s", StashAction, Some("History")),
+        KeyBinding::new("ctrl-alt-shift-s", PopStash, Some("History")),
+        KeyBinding::new("ctrl-alt-t", OpenTerminal, Some("History")),
+        KeyBinding::new("ctrl-alt-e", OpenEditor, Some("History")),
+        KeyBinding::new("ctrl-o", OpenRepository, Some("History")),
     ]);
 }
 
@@ -521,6 +559,23 @@ impl Render for HistoryView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Fetch, window, cx| this.fetch(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.search.input.update(cx, |s, cx| s.focus(window, cx))))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(changes::Refresh::All, cx)))
+            .on_action(cx.listener(|this, _: &PullAction, window, cx| this.pull(git_cowork_core::remote::PullMode::Default, window, cx)))
+            .on_action(cx.listener(|this, _: &PushAction, window, cx| this.push(false, window, cx)))
+            .on_action(cx.listener(|this, _: &NewBranch, window, cx| {
+                let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+                this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &StashAction, window, cx| {
+                if !this.repo.status.is_clean() {
+                    this.open_sheet(sheets::SheetKind::Stash, window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PopStash, window, cx| this.pop_latest(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal(cx)))
+            .on_action(cx.listener(|this, _: &OpenEditor, _, cx| this.open_editor(cx)))
+            .on_action(cx.listener(|this, _: &OpenRepository, _, cx| this.choose_repository(cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -744,20 +799,7 @@ impl HistoryView {
             .child(tool("tb-editor", "Editor", "code-xml", 0, true).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
             .child(div().flex_1())
             .child(div().p(px(6.)).rounded(px(6.)).hover(|s| s.bg(p.hover)).child(icon("bell", 17., p.secondary)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .w(px(240.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .ml(px(6.))
-                    .rounded(px(7.))
-                    .bg(p.control)
-                    .child(icon("search", 14., p.secondary))
-                    .child(text("Filter commits", 13., p.tertiary)),
-            )
+            .child(self.search_field(p, cx))
     }
 
     fn tabbar(&self, p: &Palette) -> impl IntoElement {
@@ -1057,6 +1099,8 @@ impl HistoryView {
                 .track_scroll(&self.scroll)
                 .flex_1(),
             )
+            .relative()
+            .children(self.search_note(p))
     }
 
     /// List row `ix` showing commit `i`.
@@ -1070,7 +1114,9 @@ impl HistoryView {
         // The selected row is never dimmed (HistoryCell.swift).
         let dimmed = !selected && !self.repo.on_head.contains(&commit.id);
         let lane_c = theme::lane(row.color as usize);
-        let node_x = g::BADGE_COLUMN + g::node_x(row.lane as usize, gw);
+        // While filtering every node sits in the first lane, without lines.
+        let filtering = self.search.filtering();
+        let node_x = g::BADGE_COLUMN + g::node_x(if filtering { 0 } else { row.lane as usize }, gw);
         let mid = g::ROW / 2.0;
         let bg = p.content;
 
@@ -1090,13 +1136,13 @@ impl HistoryView {
         // Text on the strong selected band: white or near-black, whichever reads.
         let on_band = selected.then(|| theme::readable_text(blend(bg, lane_c, g::band::SELECTED)));
 
-        let lines: Vec<GraphLine> = self.repo.graph.lines(i).to_vec();
+        let lines: Vec<GraphLine> = if filtering { Vec::new() } else { self.repo.graph.lines(i).to_vec() };
         // Dashed lines of WIP rows above that join this node sideways.
         let joins = self.rows.joins.get(&i).cloned().unwrap_or_default();
         // Lanes passing straight through. Lanes past the right edge share
         // the last slot; one line per slot is enough.
         let mut through: Vec<(f32, u32)> = Vec::new();
-        for s in spans.iter().filter(|s| s.start as usize <= i && i <= s.end as usize) {
+        for s in spans.iter().filter(|s| !filtering && s.start as usize <= i && i <= s.end as usize) {
             let x = g::BADGE_COLUMN + g::node_x(s.lane as usize, gw);
             match through.iter_mut().find(|(tx, _)| *tx == x) {
                 Some(t) => t.1 = s.color,
@@ -1322,8 +1368,25 @@ impl HistoryView {
                     .px(px(10.))
                     .text_color(text_c)
                     .text_size(px(13.))
-                    .truncate()
-                    .child(commit.subject.clone()),
+                    .flex()
+                    .items_baseline()
+                    .overflow_hidden()
+                    .child(div().min_w_0().whitespace_nowrap().truncate().child(commit.subject.clone()))
+                    // GraphStyle.Text.bodySeparator + bodyPreview, 12 pt secondary;
+                    // it gets the room the subject leaves.
+                    .when(!commit.body.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pl(px(12.))
+                                .text_size(px(12.))
+                                .text_color(if selected { text_c } else { p.secondary })
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(commit.body.clone()),
+                        )
+                    }),
             )
             .child(
                 div()
