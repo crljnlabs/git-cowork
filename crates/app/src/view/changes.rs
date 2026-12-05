@@ -856,7 +856,7 @@ impl HistoryView {
     }
 
     /// "Open Here": this window switches to the worktree.
-    fn open_worktree_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn open_worktree_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.open_diff = None;
         // Another repository: the undo belongs to this one.
         self.last_undo = None;

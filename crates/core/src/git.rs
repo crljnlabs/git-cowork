@@ -80,6 +80,8 @@ pub struct Repo {
     pub tags: Vec<String>,
     pub stashes: Vec<crate::stash::Stash>,
     pub worktrees: Vec<Worktree>,
+    /// Local branches with target and upstream.
+    pub branches: std::collections::HashMap<String, crate::branch::LocalBranch>,
 }
 
 /// One entry of `git worktree list --porcelain` (Parsers.parseWorktrees),
@@ -211,6 +213,7 @@ impl Repo {
             git(&path, &["for-each-ref", "--format=%(refname:short)", "refs/tags"]).lines().map(str::to_string).collect();
         tags.sort_by(|a, b| natural_cmp(b, a));
         let stashes = crate::stash::load(&path);
+        let branches = crate::branch::local_branches(&path);
 
         let mut worktrees = parse_worktrees(&git(&path, &["worktree", "list", "--porcelain"]));
         for wt in &mut worktrees {
@@ -238,6 +241,7 @@ impl Repo {
             tags,
             stashes,
             worktrees,
+            branches,
         }
     }
 

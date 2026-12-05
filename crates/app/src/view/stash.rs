@@ -37,7 +37,7 @@ impl HistoryView {
     }
 
     /// RepoActions.dropStash: asks first.
-    fn drop_stash(&mut self, selector: String, message: String, cx: &mut Context<Self>) {
+    pub(super) fn drop_stash(&mut self, selector: String, message: String, cx: &mut Context<Self>) {
         self.ask(
             format!("Delete {selector}?"),
             message,

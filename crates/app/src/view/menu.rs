@@ -14,6 +14,20 @@ pub enum MenuItem {
     /// Small grey caption ("Recent").
     Header(String),
     Divider,
+    /// "▸" item that opens its items beside it on hover.
+    Submenu { title: String, items: Vec<MenuItem> },
+}
+
+/// Items in sections with one divider between non-empty ones (MenuSections.add).
+pub fn sections(parts: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
+    let mut out = Vec::new();
+    for part in parts.into_iter().filter(|p| !p.is_empty()) {
+        if !out.is_empty() {
+            out.push(MenuItem::Divider);
+        }
+        out.extend(part);
+    }
+    out
 }
 
 impl MenuItem {
@@ -34,11 +48,16 @@ impl MenuItem {
 pub struct Menu {
     pub at: Point<Pixels>,
     pub items: Vec<MenuItem>,
+    /// The submenu that is open.
+    pub open_sub: Option<usize>,
 }
 
 impl HistoryView {
     pub(super) fn open_menu(&mut self, at: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
-        self.menu = Some(Menu { at, items });
+        if items.is_empty() {
+            return;
+        }
+        self.menu = Some(Menu { at, items, open_sub: None });
         cx.notify();
     }
 
@@ -50,9 +69,14 @@ impl HistoryView {
         open
     }
 
-    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, ix: usize, sub: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut menu) = self.menu.take() else { return };
-        if let Some(MenuItem::Action { action, .. }) = menu.items.get_mut(ix)
+        let item = match (menu.items.get_mut(ix), sub) {
+            (Some(MenuItem::Submenu { items, .. }), Some(j)) => items.get_mut(j),
+            (item, None) => item,
+            _ => None,
+        };
+        if let Some(MenuItem::Action { action, .. }) = item
             && let Some(action) = action.take()
         {
             action(self, window, cx);
@@ -62,51 +86,7 @@ impl HistoryView {
 
     pub(super) fn menu_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let checks = menu.items.iter().any(|i| matches!(i, MenuItem::Action { checked: true, .. }));
-        let mut card = div()
-            .id("menu-card")
-            .flex()
-            .flex_col()
-            .min_w(px(160.))
-            .p(px(5.))
-            .rounded(px(10.))
-            .bg(p.menu)
-            .border_1()
-            .border_color(p.separator)
-            .shadow_lg()
-            .font_family(theme::FONT)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (ix, item) in menu.items.iter().enumerate() {
-            card = card.child(match item {
-                MenuItem::Divider => div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(p.separator).into_any_element(),
-                MenuItem::Header(t) => div().px(px(9.)).pt(px(4.)).pb(px(2.)).child(text(t.clone(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD)).into_any_element(),
-                MenuItem::Action { title, enabled, checked, .. } => {
-                    let enabled = *enabled;
-                    let fg = if enabled { p.text } else { p.tertiary };
-                    let accent = p.accent;
-                    div()
-                        .id(("menu-item", ix))
-                        .group("menu-item")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(24.))
-                        .px(px(9.))
-                        .rounded(px(5.))
-                        .text_color(fg)
-                        .when(enabled, |d| {
-                            d.cursor_pointer()
-                                .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
-                                .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
-                        })
-                        .when(checks, |d| {
-                            d.child(div().w(px(12.)).flex_none().when(*checked, |d| d.child(icon("check", 12., fg))))
-                        })
-                        .child(div().text_size(px(13.)).whitespace_nowrap().child(title.clone()))
-                        .into_any_element()
-                }
-            });
-        }
+        let card = self.menu_card(&menu.items, None, menu.open_sub, p, cx);
         Some(
             div()
                 .id("menu-backdrop")
@@ -126,3 +106,77 @@ impl HistoryView {
     }
 }
 
+impl HistoryView {
+    /// One menu card; `parent` is the submenu's index in the top menu.
+    fn menu_card(&self, items: &[MenuItem], parent: Option<usize>, open_sub: Option<usize>, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let checks = items.iter().any(|i| matches!(i, MenuItem::Action { checked: true, .. }));
+        let mut card = div()
+            .id(("menu-card", parent.map_or(0, |i| i + 1)))
+            .flex()
+            .flex_col()
+            .min_w(px(160.))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(p.menu)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .font_family(theme::FONT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (ix, item) in items.iter().enumerate() {
+            let accent = p.accent;
+            let row = |id: (&'static str, usize)| {
+                div().id(id).flex().items_center().gap(px(6.)).h(px(24.)).px(px(9.)).rounded(px(5.)).whitespace_nowrap()
+            };
+            card = card.child(match item {
+                MenuItem::Divider => div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(p.separator).into_any_element(),
+                MenuItem::Header(t) => div().px(px(9.)).pt(px(4.)).pb(px(2.)).child(text(t.clone(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD)).into_any_element(),
+                MenuItem::Action { title, enabled, checked, .. } => {
+                    let enabled = *enabled;
+                    let fg = if enabled { p.text } else { p.tertiary };
+                    let id = if parent.is_some() { ("menu-sub-item", ix) } else { ("menu-item", ix) };
+                    row(id)
+                        .text_color(fg)
+                        .when(enabled, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
+                                .on_click(cx.listener(move |this, _, window, cx| match parent {
+                                    Some(top) => this.pick(top, Some(ix), window, cx),
+                                    None => this.pick(ix, None, window, cx),
+                                }))
+                        })
+                        .when(parent.is_none(), |d| {
+                            d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered && let Some(m) = this.menu.as_mut() && m.open_sub.is_some() {
+                                    m.open_sub = None;
+                                    cx.notify();
+                                }
+                            }))
+                        })
+                        .when(checks, |d| d.child(div().w(px(12.)).flex_none().when(*checked, |d| d.child(icon("check", 12., fg)))))
+                        .child(div().text_size(px(13.)).child(title.clone()))
+                        .into_any_element()
+                }
+                MenuItem::Submenu { title, items } => {
+                    let open = open_sub == Some(ix) && parent.is_none();
+                    let fg = if open { theme::white(1., 1.) } else { p.text };
+                    row(("menu-sub", ix))
+                        .relative()
+                        .text_color(fg)
+                        .when(open, |d| d.bg(accent))
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered && let Some(m) = this.menu.as_mut() && m.open_sub != Some(ix) {
+                                m.open_sub = Some(ix);
+                                cx.notify();
+                            }
+                        }))
+                        .child(div().flex_1().text_size(px(13.)).child(title.clone()))
+                        .child(icon("chevron-right", 11., fg))
+                        .when(open, |d| d.child(div().absolute().top(px(-5.)).left_full().ml(px(2.)).child(self.menu_card(items, Some(ix), None, p, cx))))
+                        .into_any_element()
+                }
+            });
+        }
+        card
+    }
+}

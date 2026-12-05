@@ -3,6 +3,7 @@
 //! on refs/cowork/main. Mirrors GitCoworkCore of the Mac app.
 
 pub mod cowork;
+pub mod branch;
 pub mod diff;
 pub mod failure;
 pub mod git;

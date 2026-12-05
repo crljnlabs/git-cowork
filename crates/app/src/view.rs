@@ -5,6 +5,7 @@ mod changes;
 mod log_panel;
 mod menu;
 mod remote;
+mod context;
 mod sheets;
 mod parts;
 mod stash;
@@ -261,6 +262,19 @@ impl HistoryView {
             view.discard(files, cx);
         }
         match start.demo.as_deref() {
+            Some(d) if d.starts_with("row-menu:") => {
+                // row-menu:N[:sub] opens row N's menu (and its first submenu).
+                let mut parts = d.split(':').skip(1);
+                let ix: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                let sub = parts.next().is_some();
+                view.select(ix, cx);
+                let items = view.row_menu(ix);
+                let y = m::TOOLBAR + m::TABBAR + m::PANEL_HEADER + 1. + g::ROW * (ix as f32 + 0.6);
+                view.open_menu(point(px(520.), px(y)), items, cx);
+                if sub && let Some(menu) = view.menu.as_mut() {
+                    menu.open_sub = menu.items.iter().position(|i| matches!(i, menu::MenuItem::Submenu { .. }));
+                }
+            }
             Some("pull-menu") => {
                 let items = view.pull_menu();
                 view.open_menu(point(px(620.), px(m::TOOLBAR - 4.)), items, cx);
@@ -955,9 +969,20 @@ impl HistoryView {
                     let p = this.palette(window);
                     let spans = this.repo.graph.spans_in(this.rows.commit_range(range.clone()));
                     range
-                        .map(|ix| match this.rows.rows[ix].clone() {
-                            HistoryRow::Commit(i) => this.row(ix, i, &p, &spans, cx),
-                            _ => this.wip_row(ix, &p, cx),
+                        .map(|ix| {
+                            let el = match this.rows.rows[ix].clone() {
+                                HistoryRow::Commit(i) => this.row(ix, i, &p, &spans, cx),
+                                _ => this.wip_row(ix, &p, cx),
+                            };
+                            // Right-click selects the row and opens its menu.
+                            div()
+                                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    this.select(ix, cx);
+                                    let items = this.row_menu(ix);
+                                    this.open_menu(ev.position, items, cx);
+                                }))
+                                .child(el)
+                                .into_any_element()
                         })
                         .collect::<Vec<_>>()
                 }))
