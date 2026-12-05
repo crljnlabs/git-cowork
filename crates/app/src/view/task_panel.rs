@@ -674,11 +674,18 @@ impl HistoryView {
         let Some(branch) = names::linked_branch(task).map(str::to_string) else {
             let locals = self.repo.locals.clone();
             let id = task.id.clone();
+            let (start_id, wt_id) = (id.clone(), id.clone());
             return div()
                 .flex()
                 .flex_wrap()
                 .gap(px(6.))
                 .py(px(4.))
+                .child(super::changes::primary_button("task-start", "Start Task", Some("play"), p.accent, p).when(!busy, |d| {
+                    d.on_click(cx.listener(move |this, _, window, cx| this.start_task_here(start_id.clone(), window, cx)))
+                }))
+                .child(neutral_button("task-start-wt", "In New Worktree", p).when(!busy, |d| {
+                    d.on_click(cx.listener(move |this, _, window, cx| this.start_task_in_worktree(wt_id.clone(), window, cx)))
+                }))
                 .child(
                     neutral_button("link-branch", "Link Branch ▾", p).when(!busy && !locals.is_empty(), |d| {
                         d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -745,10 +752,22 @@ impl HistoryView {
                 neutral_button("task-show", "Show in History", p).on_click(cx.listener(move |this, _, _, cx| this.show_in_history(sha.clone(), cx))),
             );
         }
+        let any_worktree = self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(branch.as_str()));
         if let Some(path) = worktree {
             buttons = buttons.child(
                 neutral_button("task-open-wt", "Open Worktree", p).on_click(cx.listener(move |this, _, _, cx| this.open_worktree_window(path.clone(), cx))),
             );
+        } else if found && !any_worktree {
+            let wt_id = task.id.clone();
+            buttons = buttons.child(neutral_button("task-new-wt", "Open in New Worktree", p).when(!busy, |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| this.start_task_in_worktree(wt_id.clone(), window, cx)))
+            }));
+        }
+        if found {
+            let b = branch.clone();
+            buttons = buttons.child(neutral_button("task-request-review", "Request Review…", p).on_click(cx.listener(move |this, _, window, cx| {
+                this.request_review_sheet(b.clone(), window, cx)
+            })));
         }
         div().flex().flex_col().gap(px(6.)).py(px(4.)).min_w_0().child(line).child(buttons).into_any_element()
     }

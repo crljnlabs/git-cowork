@@ -77,11 +77,11 @@ impl HistoryView {
         v
     }
 
-    fn main_worktree(&self) -> PathBuf {
+    pub(super) fn main_worktree(&self) -> PathBuf {
         self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone())
     }
 
-    fn default_remote(&self) -> Option<String> {
+    pub(super) fn default_remote(&self) -> Option<String> {
         let r = &self.repo.remote_names;
         r.iter().find(|n| *n == "origin").or(r.first()).cloned()
     }
@@ -550,7 +550,7 @@ impl HistoryView {
 
     /// RepoModel.baseBranchName (BaseBranch.resolve): the default remote's
     /// HEAD branch, else main/master, else "main".
-    fn base_branch_name(&self) -> String {
+    pub(super) fn base_branch_name(&self) -> String {
         let remote = self.default_remote();
         let head = remote.as_ref().and_then(|r| {
             let out = git_cowork_core::run::text(&self.repo.path, &["symbolic-ref", "--quiet", &format!("refs/remotes/{r}/HEAD")]);

@@ -244,7 +244,9 @@ impl HistoryView {
                 )
             }
         };
-        match GitFailure::classify(&raw) {
+        let failure = GitFailure::classify(&raw);
+        let untracked = matches!(failure, GitFailure::UntrackedOverwritten { .. });
+        match failure {
             GitFailure::PushRejected => {
                 title = "The remote has commits you don't have yet".into();
                 message = format!(
@@ -319,7 +321,7 @@ impl HistoryView {
                 } else {
                     format!("Git would have to overwrite your changes to {list}, so it stopped. Nothing was lost.")
                 };
-                actions.push(self.stash_run_restore(label_owned.clone(), args.clone()));
+                actions.extend(self.changes_in_the_way(label_owned.clone(), args.clone(), untracked));
             }
             GitFailure::DirtyWorkingCopy => {
                 title = "Commit or stash your changes first".into();
@@ -359,6 +361,59 @@ impl HistoryView {
             GitFailure::NotARepository | GitFailure::Other => {}
         }
         (title, message, info, actions)
+    }
+
+    /// changesInTheWayActions: in the way of a switch, stash the changes and
+    /// switch, or bring them along (`switch --merge`); to the branch's own
+    /// remote branch bringing them is the default. New files in the way can
+    /// only be stashed. Other commands: Stash, Run, Restore.
+    fn changes_in_the_way(&self, label: String, args: Vec<String>, untracked: bool) -> Vec<AlertButton> {
+        if !matches!(args.first().map(String::as_str), Some("switch" | "checkout")) {
+            return vec![self.stash_run_restore(label, args)];
+        }
+        let target = args.last().cloned().unwrap_or_default();
+        let current = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+        let message = format!("Changes on {current} before switching to {target}");
+        let stash = |role: Role| {
+            let (label, args, message) = (label.clone(), args.clone(), message.clone());
+            AlertButton::new("Stash & Switch", role, move |this, window, cx| {
+                this.run_git(
+                    label,
+                    Refresh::All,
+                    move |root| {
+                        stash::push(root, &message)?;
+                        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                        remote::perform(root, &a)
+                    },
+                    |_, _, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        };
+        let bring = |role: Role| {
+            let label = label.clone();
+            let mut merged = vec![args[0].clone(), "--merge".to_string()];
+            merged.extend(args[1..].iter().cloned());
+            AlertButton::new("Bring Changes Along", role, move |this, window, cx| {
+                this.run_git(
+                    label,
+                    Refresh::All,
+                    move |root| {
+                        let a: Vec<&str> = merged.iter().map(String::as_str).collect();
+                        remote::perform(root, &a)
+                    },
+                    |_, _, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        };
+        if untracked {
+            return vec![stash(Role::Primary)];
+        }
+        let same = self.repo.status.upstream.as_deref() == Some(target.as_str()) || self.repo.status.branch.as_deref() == Some(target.as_str());
+        if same { vec![stash(Role::Normal), bring(Role::Primary)] } else { vec![bring(Role::Normal), stash(Role::Primary)] }
     }
 
     /// "Stash, Run, Restore" (withStashedChanges).

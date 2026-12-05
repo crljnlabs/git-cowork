@@ -7,6 +7,7 @@ mod cowork;
 mod cowork_parts;
 mod log_panel;
 mod inbox;
+mod task_start;
 mod reviews;
 mod task_panel;
 mod menu;
