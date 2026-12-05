@@ -1043,7 +1043,36 @@ impl HistoryView {
                         }))
                         .child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, 11., p.secondary))
                         .child(icon(ic, 14., p.secondary))
-                        .child(text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD).flex_1())
+                        // SidebarSectionHeader: Theme.Font.caption (11 semibold), secondary.
+                        .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).flex_1())
+                        .when_some(match key {
+                            "remote" => Some("Add remote"),
+                            "worktrees" => Some("Add worktree"),
+                            "tasks" => Some("New task"),
+                            _ => None,
+                        }, |d, _help| {
+                            // HeaderAddButton.
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("{key}-add")))
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .child(icon("plus", 12., p.secondary))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        match key {
+                                            "remote" => this.open_sheet(sheets::SheetKind::AddRemote { then_push: None }, window, cx),
+                                            "worktrees" => this.open_sheet(sheets::SheetKind::AddWorktree { base: None }, window, cx),
+                                            _ => this.new_task_sheet(git_cowork_core::cowork::models::TaskStatus::Todo, window, cx),
+                                        }
+                                    })),
+                            )
+                        })
                         .child(if highlight {
                             // CountBadge(.accent): reviews waiting for me.
                             div()
@@ -1078,7 +1107,7 @@ impl HistoryView {
                     .pr(px(12.))
                     .child(icon("chevron-down", 10., p.tertiary))
                     .child(icon("folder", 14., p.secondary))
-                    .child(text(name, 13., p.secondary))
+                    .child(text(name, 13., p.text))
                     .into_any_element(),
                 SidebarRow::Branch { name, full, depth, current, remote, ahead } => div()
                     .id(SharedString::from(format!("side-branch-{full}-{remote}")))
@@ -1098,7 +1127,7 @@ impl HistoryView {
                     .when(!current, |d| d.hover(|s| s.bg(p.hover)))
                     .child(icon(if current { "check" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary }))
                     .child(
-                        text(name, 13., if current { p.readable_tint(p.accent) } else { p.secondary })
+                        text(name, 13., if current { p.readable_tint(p.accent) } else { p.text })
                             .flex_1()
                             .min_w_0()
                             .truncate(),
@@ -1123,7 +1152,7 @@ impl HistoryView {
                     .child(div().size(px(5.)).rounded_full().when(current, |d| d.bg(p.accent)))
                     .child(icon("git-branch", 13., if current { p.accent } else { p.secondary }))
                     .child(
-                        text(branch, 13., if current { p.readable_tint(p.accent) } else { p.secondary })
+                        text(branch, 13., if current { p.readable_tint(p.accent) } else { p.text })
                             .min_w_0()
                             .truncate(),
                     )
@@ -1174,7 +1203,7 @@ impl HistoryView {
                             this.open_menu(ev.position, items, cx);
                         }))
                         .child(icon("archive", 13., p.secondary))
-                        .child(text(label, 13., p.secondary).flex_1().min_w_0().truncate())
+                        .child(text(label, 13., p.text).flex_1().min_w_0().truncate())
                         .into_any_element()
                 }
                 SidebarRow::Tag { name } => div()
@@ -1196,7 +1225,7 @@ impl HistoryView {
                     .rounded(px(5.))
                     .hover(|s| s.bg(p.hover))
                     .child(icon("tag", 13., p.secondary))
-                    .child(text(name, 13., p.secondary).flex_1().min_w_0().truncate())
+                    .child(text(name, 13., p.text).flex_1().min_w_0().truncate())
                     .into_any_element(),
                 SidebarRow::Note(s) => div()
                     .flex()
@@ -1221,7 +1250,7 @@ impl HistoryView {
                         "reviews" => this.set_center(CenterMode::Reviews, window, cx),
                         _ => this.set_center(CenterMode::Board, window, cx),
                     }))
-                    .child(icon(ic, 13., p.secondary))
+                    .child(icon(ic, 13., p.tertiary))
                     .child(text(title, 13., p.secondary))
                     .into_any_element(),
                 // SidebarPersonRow: [avatar] Name @handle ……… you.
