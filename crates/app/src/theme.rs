@@ -30,6 +30,7 @@ pub mod graph {
     pub const HEAD_RING_GAP: f32 = 2.5;
     pub const HEAD_RING: f32 = 2.0;
     pub const NODE_RING: f32 = 2.0;
+    pub const INITIALS: f32 = 8.0;
     pub const MIN_WIDTH: f32 = 60.0;
     pub const MAX_WIDTH: f32 = 360.0;
     pub const BADGE_COLUMN: f32 = 130.0;
@@ -40,7 +41,6 @@ pub mod graph {
         pub const ALPHA: f32 = 0.12;
         pub const SELECTED: f32 = 0.70;
         pub const SELECTED_WASH: f32 = 0.10;
-        pub const HOVER: f32 = 0.05;
         pub const DIM: f32 = 0.4;
         pub const HEAD: f32 = 0.34;
         pub const HEAD_WASH: f32 = 0.20;

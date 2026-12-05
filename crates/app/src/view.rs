@@ -465,30 +465,28 @@ impl HistoryView {
         let selected = self.selected == Some(ix);
         let hovered = self.hovered == Some(ix);
         let is_head = commit.id == self.repo.head_id;
-        let dimmed = !self.repo.on_head.contains(&commit.id);
+        // The selected row is never dimmed (HistoryCell.swift).
+        let dimmed = !selected && !self.repo.on_head.contains(&commit.id);
         let lane_c = theme::lane(row.color as usize);
         let node_x = g::BADGE_COLUMN + g::node_x(row.lane as usize, gw);
         let mid = g::ROW / 2.0;
-
-        // Row band, as in GraphStyle.Band.
         let bg = p.content;
-        let band = if selected {
-            Some(blend(bg, lane_c, g::band::SELECTED))
+
+        // Row background, as in HistoryRowView.swift: a capsule from the node
+        // to the right edge, its round end centered on the node, plus a wash
+        // left of the node on the selected and the checked-out row.
+        let hover_fill = (hovered && !selected).then_some(p.hover);
+        let (wash, band_alpha) = if selected {
+            (Some((alpha(lane_c, g::band::SELECTED_WASH), false)), g::band::SELECTED)
         } else if is_head {
-            Some(blend(bg, lane_c, g::band::HEAD))
+            let a = g::band::HEAD + if hovered { 0.06 } else { 0.0 };
+            (Some((alpha(lane_c, g::band::HEAD_WASH), true)), a)
         } else {
-            let a = g::band::ALPHA * if dimmed { g::band::DIM } else { 1.0 };
-            Some(blend(bg, lane_c, a + if hovered { g::band::HOVER } else { 0.0 }))
+            (None, g::band::ALPHA * if dimmed { g::band::DIM } else { 1.0 })
         };
-        let wash = if selected {
-            Some(alpha(lane_c, g::band::SELECTED_WASH))
-        } else if is_head {
-            Some(alpha(lane_c, g::band::HEAD_WASH))
-        } else if hovered {
-            Some(p.hover)
-        } else {
-            None
-        };
+        let band = alpha(lane_c, band_alpha);
+        // Text on the strong selected band: white or near-black, whichever reads.
+        let on_band = selected.then(|| theme::readable_text(blend(bg, lane_c, g::band::SELECTED)));
 
         let lines: Vec<GraphLine> = self.repo.graph.lines(ix).to_vec();
         // Lanes passing straight through. Lanes past the right edge share
@@ -502,39 +500,40 @@ impl HistoryView {
             }
         }
         let badge = commit.badges.first().cloned();
-        let connector = badge.as_ref().map(|b| {
-            let c = if b.tag { lane_c } else { lane_c };
-            alpha(c, if dimmed { 0.5 } else { 0.9 })
-        });
+        let connector = badge.as_ref().map(|_| alpha(lane_c, if dimmed { 0.5 } else { 0.9 }));
         let fade = move |c: Rgba| if dimmed { blend(c, bg, 1.0 - g::DIMMED) } else { c };
+
+        // Commit node: author color inside a ring of the lane color; merge
+        // commits get a small lane-colored dot. Painted here, not as divs, so
+        // node and HEAD ring share exact (unrounded) centers.
+        let merge = commit.parents.len() > 1;
+        let ring_c = fade(lane_c);
+        let author_c = fade(theme::person(&commit.email));
 
         let paint = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
                 let o = bounds.origin;
                 let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
-                let h = bounds.size.height;
-                let w = bounds.size.width;
-                if let Some(wash) = wash {
-                    window.paint_quad(fill(
-                        Bounds::new(at(0., g::band::INSET), size(px(node_x), h - px(2. * g::band::INSET))),
-                        wash,
-                    ));
+                let w = f32::from(bounds.size.width);
+                let inset = g::band::INSET;
+                let h = g::ROW - 2. * inset;
+                if let Some(c) = hover_fill {
+                    window.paint_quad(fill(Bounds::new(at(0., 0.), size(px(w), px(g::ROW))), c));
                 }
-                if let Some(band) = band {
+                if let Some((c, inset_wash)) = wash {
+                    let top = if inset_wash { inset } else { 0. };
+                    window.paint_quad(fill(Bounds::new(at(0., top), size(px(node_x), px(g::ROW - 2. * top))), c));
+                }
+                if band.a > 0. {
+                    let r = px(h / 2.);
                     window.paint_quad(
-                        fill(
-                            Bounds::new(at(node_x, g::band::INSET), size(w - px(node_x), h - px(2. * g::band::INSET))),
-                            band,
-                        )
-                        .corner_radii(Corners { top_left: px(0.), bottom_left: px(0.), top_right: px(0.), bottom_right: px(0.) }),
+                        fill(Bounds::new(at(node_x - h / 2., inset), size(px(w - node_x + h / 2.), px(h))), band)
+                            .corner_radii(Corners { top_left: r, bottom_left: r, top_right: px(0.), bottom_right: px(0.) }),
                     );
                 }
                 if let Some(c) = connector {
-                    window.paint_quad(fill(
-                        Bounds::new(at(16., mid - 0.75), size(px(node_x - 16.), px(1.5))),
-                        c,
-                    ));
+                    window.paint_quad(fill(Bounds::new(at(16., mid - 0.75), size(px(node_x - 16.), px(1.5))), c));
                 }
                 let y = |a: Anchor| match a {
                     Anchor::Top => 0.0,
@@ -573,6 +572,30 @@ impl HistoryView {
                         window.paint_path(path, fade(theme::lane(line.color as usize)));
                     }
                 }
+
+                let circle = |d: f32| Bounds::new(at(node_x - d / 2., mid - d / 2.), size(px(d), px(d)));
+                if is_head {
+                    // Ring centered 2.5 + 1 outside the node, 2 wide (GraphDrawing.swift).
+                    let d = g::NODE + 2. * (g::HEAD_RING_GAP + g::HEAD_RING);
+                    window.paint_quad(
+                        fill(circle(d), gpui_kit::transparent_black())
+                            .corner_radii(px(d / 2.))
+                            .border_widths(px(g::HEAD_RING))
+                            .border_color(ring_c),
+                    );
+                }
+                if merge {
+                    let d = g::MERGE_DOT;
+                    window.paint_quad(fill(circle(d), ring_c).corner_radii(px(d / 2.)));
+                } else {
+                    let d = g::NODE;
+                    window.paint_quad(
+                        fill(circle(d), author_c)
+                            .corner_radii(px(d / 2.))
+                            .border_widths(px(g::NODE_RING))
+                            .border_color(ring_c),
+                    );
+                }
             },
         )
         .absolute()
@@ -580,59 +603,39 @@ impl HistoryView {
         .left_0()
         .size_full();
 
-        // Commit node: author color inside a ring of the lane color.
-        let merge = commit.parents.len() > 1;
-        let ring = fade(lane_c);
-        let node: AnyElement = if merge {
-            let d = g::MERGE_DOT;
-            div().absolute().left(px(node_x - d / 2.)).top(px(mid - d / 2.)).size(px(d)).rounded_full().bg(ring).into_any_element()
-        } else {
+        // Initials, centered on the node. Inter runs larger than SF, so 8 pt
+        // here matches the Mac's 9 pt.
+        let initials = (!merge).then(|| {
             let d = g::NODE;
-            let fill_c = fade(theme::person(&commit.email));
             div()
                 .absolute()
                 .left(px(node_x - d / 2.))
                 .top(px(mid - d / 2.))
                 .size(px(d))
-                .rounded_full()
-                .bg(fill_c)
-                .border(px(g::NODE_RING))
-                .border_color(ring)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .text_size(px(8.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(alpha(theme::readable_text(fill_c), if dimmed { 0.8 } else { 1.0 }))
-                        .child(git::initials(&commit.author)),
-                )
-                .into_any_element()
-        };
-        let head_ring = is_head.then(|| {
-            let gap = g::HEAD_RING_GAP + g::HEAD_RING / 2.;
-            let d = g::NODE + 2. * gap + g::HEAD_RING;
-            div()
-                .absolute()
-                .left(px(node_x - d / 2.))
-                .top(px(mid - d / 2.))
-                .size(px(d))
-                .rounded_full()
-                .border(px(g::HEAD_RING))
-                .border_color(ring)
+                .text_size(px(g::INITIALS))
+                .line_height(px(d))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1.0 }))
+                .child(git::initials(&commit.author))
         });
 
-        let text_c = if selected && !p.dark {
-            theme::white(0.0, 0.88)
-        } else if selected {
-            theme::white(1.0, 0.95)
+        let text_c = if let Some(c) = on_band {
+            c
         } else if dimmed {
             alpha(p.text, g::DIMMED)
         } else {
             p.text
         };
-        let date_c = if selected { alpha(text_c, 0.75) } else if dimmed { alpha(p.secondary, g::DIMMED) } else { p.secondary };
+        let date_c = if let Some(c) = on_band {
+            alpha(c, 0.78)
+        } else if dimmed {
+            alpha(p.secondary, g::DIMMED)
+        } else {
+            p.secondary
+        };
 
         div()
             .id(("row", ix))
@@ -700,8 +703,7 @@ impl HistoryView {
                     .truncate()
                     .child(git::relative(commit.time, &commit.short_date)),
             )
-            .child(node)
-            .children(head_ring)
+            .children(initials)
             .into_any_element()
     }
 
