@@ -75,7 +75,14 @@ pub fn command(dir: &Path, args: &[&str]) -> Command {
 
 /// Runs git; `input` goes to stdin.
 pub fn execute(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
+    execute_env(dir, args, input, &[])
+}
+
+/// `execute` with extra environment variables (the cowork writes need a
+/// temporary GIT_INDEX_FILE and the commit identity).
+pub fn execute_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
     let mut c = command(dir, args);
+    c.envs(env.iter().copied());
     c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
