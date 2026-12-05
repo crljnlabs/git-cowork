@@ -322,6 +322,7 @@ impl HistoryView {
         Some(
             div()
                 .id("confirm-backdrop")
+                .occlude()
                 .absolute()
                 .top_0()
                 .left_0()

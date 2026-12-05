@@ -139,7 +139,7 @@ actions!(
 /// Rows for `repo`: its commits plus the WIP rows of this and other worktrees.
 fn build_rows(repo: &Repo, search: Option<&search::Search>) -> HistoryRows {
     if let Some(v) = search.and_then(|s| s.visible(&repo.commits)) {
-        return HistoryRows::filtered(&v, repo.commits.len(), repo.graph.max_lanes);
+        return HistoryRows::filtered(&v, repo.commits.len(), 1);
     }
     let index: HashMap<&str, usize> = repo.commits.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
     let others = repo
@@ -385,9 +385,8 @@ impl HistoryView {
     fn rebuild_rows(&mut self) {
         let key = self.sel_key();
         self.rows = build_rows(&self.repo, Some(&self.search));
-        // The graph column keeps its width while filtering (HistoryColumns).
-        self.graph_width =
-            if self.search.filtering() { graph_width(&build_rows(&self.repo, None)) } else { graph_width(&self.rows) };
+        // One lane while filtering (HistoryColumns.autoSizeGraphColumn).
+        self.graph_width = graph_width(&self.rows);
         let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
         // A WIP that disappeared (all committed): select HEAD instead.
         self.selected = key.and_then(|k| self.row_of(&k)).or(head);
@@ -399,9 +398,8 @@ impl HistoryView {
         self.repo = repo;
         self.wt_status.clear();
         self.rows = build_rows(&self.repo, Some(&self.search));
-        // The graph column keeps its width while filtering (HistoryColumns).
-        self.graph_width =
-            if self.search.filtering() { graph_width(&build_rows(&self.repo, None)) } else { graph_width(&self.rows) };
+        // One lane while filtering (HistoryColumns.autoSizeGraphColumn).
+        self.graph_width = graph_width(&self.rows);
         self.hovered = None;
         let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
         let row = key.and_then(|k| self.row_of(&k)).or(head);
@@ -412,6 +410,18 @@ impl HistoryView {
         // file: / change: again over the new history.
         if self.search.query.searches_history() {
             self.run_history_search(cx);
+        }
+    }
+
+    /// A menu, sheet or alert is up: shortcuts that start git or open
+    /// things wait.
+    fn modal_open(&self) -> bool {
+        self.menu.is_some() || self.sheet.is_some() || self.confirm.is_some()
+    }
+
+    fn shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>)) {
+        if !self.modal_open() {
+            f(self, window, cx)
         }
     }
 
@@ -552,30 +562,40 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::toggle_appearance))
             .on_action(cx.listener(Self::close_diff_action))
-            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.shortcut(window, cx, |this, window, cx| this.undo(window, cx))))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_yes(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleLog, _, cx| {
                 this.show_log = !this.show_log;
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &Fetch, window, cx| this.fetch(window, cx)))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.search.input.update(cx, |s, cx| s.focus(window, cx))))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(changes::Refresh::All, cx)))
-            .on_action(cx.listener(|this, _: &PullAction, window, cx| this.pull(git_cowork_core::remote::PullMode::Default, window, cx)))
-            .on_action(cx.listener(|this, _: &PushAction, window, cx| this.push(false, window, cx)))
+            // Shortcuts that start git or open things wait while a menu,
+            // sheet or alert is up.
+            .on_action(cx.listener(|this, _: &Fetch, window, cx| this.shortcut(window, cx, |this, window, cx| this.fetch(window, cx))))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| this.search.input.update(cx, |s, cx| s.focus(window, cx)))
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, window, cx| this.shortcut(window, cx, |this, _, cx| this.refresh(changes::Refresh::All, cx))))
+            .on_action(cx.listener(|this, _: &PullAction, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| this.pull(git_cowork_core::remote::PullMode::Default, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PushAction, window, cx| this.shortcut(window, cx, |this, window, cx| this.push(false, window, cx))))
             .on_action(cx.listener(|this, _: &NewBranch, window, cx| {
-                let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
-                this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
+                this.shortcut(window, cx, |this, window, cx| {
+                    let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+                    this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
+                })
             }))
             .on_action(cx.listener(|this, _: &StashAction, window, cx| {
-                if !this.repo.status.is_clean() {
-                    this.open_sheet(sheets::SheetKind::Stash, window, cx)
-                }
+                this.shortcut(window, cx, |this, window, cx| {
+                    if !this.repo.status.is_clean() {
+                        this.open_sheet(sheets::SheetKind::Stash, window, cx)
+                    }
+                })
             }))
-            .on_action(cx.listener(|this, _: &PopStash, window, cx| this.pop_latest(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal(cx)))
-            .on_action(cx.listener(|this, _: &OpenEditor, _, cx| this.open_editor(cx)))
-            .on_action(cx.listener(|this, _: &OpenRepository, _, cx| this.choose_repository(cx)))
+            .on_action(cx.listener(|this, _: &PopStash, window, cx| this.shortcut(window, cx, |this, window, cx| this.pop_latest(window, cx))))
+            .on_action(cx.listener(|this, _: &OpenTerminal, window, cx| this.shortcut(window, cx, |this, _, cx| this.open_terminal(cx))))
+            .on_action(cx.listener(|this, _: &OpenEditor, window, cx| this.shortcut(window, cx, |this, _, cx| this.open_editor(cx))))
+            .on_action(cx.listener(|this, _: &OpenRepository, window, cx| this.shortcut(window, cx, |this, _, cx| this.choose_repository(cx))))
             .size_full()
             .flex()
             .flex_col()

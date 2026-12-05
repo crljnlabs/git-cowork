@@ -129,6 +129,10 @@ impl HistoryView {
     }
 
     pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Not while its git runs: the sheet shows how that went (Esc is swallowed).
+        if self.sheet.as_ref().is_some_and(|s| s.running) {
+            return true;
+        }
         let open = self.sheet.take().is_some();
         if open {
             window.focus(&self.focus, cx);
@@ -303,6 +307,9 @@ impl HistoryView {
                 this.busy_label = None;
                 match r {
                     Ok(()) => {
+                        if let Some(s) = this.sheet.as_mut() {
+                            s.running = false;
+                        }
                         this.close_sheet(window, cx);
                         after(this, window, cx);
                     }
@@ -479,9 +486,11 @@ impl HistoryView {
             .gap(px(10.))
             .when(s.running, |d| d.child(icon("loader-circle", 12., p.secondary)).child(text("Working…", 11., p.secondary)))
             .child(div().flex_1())
-            .child(push_button("sheet-cancel", "Cancel", false, true, p).on_click(cx.listener(|this, _, window, cx| {
-                this.close_sheet(window, cx);
-            })))
+            .child(push_button("sheet-cancel", "Cancel", false, !s.running, p).when(!s.running, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    this.close_sheet(window, cx);
+                }))
+            }))
             .child(push_button("sheet-confirm", confirm, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.submit_sheet(window, cx)))));
         let card = div()
             .id("sheet-card")
@@ -503,6 +512,7 @@ impl HistoryView {
         Some(
             div()
                 .id("sheet-backdrop")
+                .occlude()
                 .absolute()
                 .top_0()
                 .left_0()

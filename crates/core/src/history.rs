@@ -157,8 +157,8 @@ impl HistoryRows {
         }
     }
 
-    /// Only the given commits, no WIP rows: what a search shows. The graph
-    /// keeps its width (HistoryTable keeps maxLanes while filtering).
+    /// Only the given commits, no WIP rows: what a search shows (one lane
+    /// wide, HistoryColumns.autoSizeGraphColumn).
     pub fn filtered(commits: &[usize], total: usize, max_lanes: usize) -> HistoryRows {
         let mut out = HistoryRows { max_lanes: max_lanes.max(1), ..Default::default() };
         out.commit_rows = vec![u32::MAX; total];

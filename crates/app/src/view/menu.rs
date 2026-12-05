@@ -90,6 +90,7 @@ impl HistoryView {
         Some(
             div()
                 .id("menu-backdrop")
+                .occlude()
                 .absolute()
                 .top_0()
                 .left_0()

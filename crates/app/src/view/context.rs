@@ -179,12 +179,17 @@ impl HistoryView {
                     Refresh::All,
                     move |root| {
                         let rec = branch::delete_local(root, &name, &info)?;
-                        branch::delete_remote(root, &r, &b)?;
-                        Ok(rec)
+                        // The local branch is gone either way: keep its undo.
+                        Ok((rec, branch::delete_remote(root, &r, &b).err()))
                     },
-                    |this, rec, _, _| {
-                        if let Some(Some(r)) = rec {
-                            this.last_undo = Some(r);
+                    |this, res, _, cx| {
+                        if let Some((rec, remote_err)) = res {
+                            if let Some(r) = rec {
+                                this.last_undo = Some(r);
+                            }
+                            if let Some(e) = remote_err {
+                                this.report("Delete remote branch", e, cx);
+                            }
                         }
                     },
                     window,
