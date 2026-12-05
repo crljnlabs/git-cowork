@@ -12,9 +12,9 @@ came from the user as `git-cowork-screenshots.zip`; they are not in this repo.
 | History graph (lanes, nodes, bands, badges, dimming) | Done, compared on the demo repo; layout ported from `GraphLayout.swift` |
 | Sidebar (local, remote, worktrees, tasks, reviews, stashes, tags) | Display plus right-click menus from `SidebarMenu.swift` (07c) for branches, remote branches, worktrees, tags, remotes, stashes; tasks/reviews are placeholders. Missing: Edit Remote sheet, filter field |
 | Commit panel (message, author, parents, refs, file list) | Display; "N uncommitted files" banner; click a file for its diff. No Tree view |
-| Toolbar (pickers, History/Board/Reviews, Pull, Push, Branch, …) | Fetch, Pull (with menu, 07e), Push (with menu, 07f), Branch, Worktree, Stash, Pop, Terminal, Editor work. Pickers and Board/Reviews do nothing yet |
+| Toolbar (pickers, History/Board/Reviews, Pull, Push, Branch, …) | Fetch, Pull (menu 07e), Push (menu 07f), Branch, Worktree, Stash, Pop, Terminal, Editor work. Repository, worktree and branch pickers (07h, 07i) work. Missing: the worktree picker's ✕ (leave worktree), Board/Reviews modes |
 | Tabs, workspaces | Not started |
-| Search / filter | Not started |
+| Search / filter | Done for words, `file:` and `change:` (CommitQuery), one lane while filtering (01c), SearchNote texts. Limitation: `file:`/`change:` only show matches among the loaded commits (20,000), the Mac shows every commit git finds. Missing: sidebar filter field |
 | Stash rows and stash panel (02g/02h) | Done (Pop, Apply, Delete with confirmation) |
 | WIP rows (own and other worktrees, dashed rings and joins) | Done, compared with Mac screenshots 02/02e |
 | Changes panel (stage, unstage, commit, amend) | Built from `ChangesPanel.swift`/`CommitComposer.swift`, compared with screenshot 02. Discard / Discard All with the Mac's undo snapshot, Ctrl+Z undo. Missing: sort and Tree mode, file context menus |
@@ -25,5 +25,14 @@ came from the user as `git-cowork-screenshots.zip`; they are not in this repo.
 | Board, tasks, reviews, comments, inbox | Data layer ported (`crates/core/src/cowork`, codec, sync, inbox, mirror); no UI yet. `BoardLogic.ranks` not ported |
 | `git cowork` CLI | Not started |
 | Accounts (GitHub/GitLab) | Not started |
-| Settings, keyboard shortcuts, translations (en, de) | Not started |
+| Settings, keyboard shortcuts, translations (en, de) | Shortcuts from AppCommands.swift with Ctrl for ⌘ (F, R, Shift+F/L/P/B/S, Alt+Shift+S, Alt+T, Alt+E, O, J, Z); they wait while a menu, sheet or alert is open. Settings and translations not started |
 | Packaging (AUR, .deb/.rpm, AppImage) | Not started |
+
+## Known gaps and interim behaviour
+
+- Pull from a branch's menu when it is checked out always pulls its upstream; the Mac's `checkoutAndPull` for another remote branch is missing.
+- Missing menu items: Remove Worktree and Delete <branch>…, Edit Remote…, PR / release / review / task items, Open on <host>.
+- Right-click on a single branch badge shows the whole row's menu (the Mac limits it to that badge).
+- Menus don't scroll when they are taller than the window.
+- Sheets: the default button is accent blue, as in an active macOS window; the Mac screenshots were taken of inactive windows, where it is grey.
+- Not tested with real input events yet (the snapshot harness only renders): right-click, submenu hover, typing into sheets and the search field, picker clicks, the file portal (Choose…, Open Repository…).

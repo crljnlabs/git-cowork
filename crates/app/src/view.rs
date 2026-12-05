@@ -339,6 +339,12 @@ impl HistoryView {
             Some("sheet-worktree") => view.open_sheet(sheets::SheetKind::AddWorktree { base: Some("main".into()) }, window, cx),
             Some("sheet-push") => view.open_sheet(sheets::SheetKind::PushTarget { branch: "feature/login".into() }, window, cx),
             Some("sheet-stash") => view.open_sheet(sheets::SheetKind::Stash, window, cx),
+            Some("sheet-tag") => {
+                let sha = view.repo.head_id.clone();
+                view.open_sheet(sheets::SheetKind::NewTag { sha }, window, cx)
+            }
+            Some("sheet-rename") => view.open_sheet(sheets::SheetKind::RenameBranch("claude/fix-login".into()), window, cx),
+            Some("sheet-remote") => view.open_sheet(sheets::SheetKind::AddRemote { then_push: None }, window, cx),
             Some("fetch-log") => {
                 view.show_log = true;
                 view.fetch(window, cx);

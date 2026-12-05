@@ -519,6 +519,7 @@ impl HistoryView {
                 .size_full()
                 .flex()
                 .justify_center()
+                .items_start()
                 .pt(px(crate::theme::metrics::TOOLBAR))
                 .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)

@@ -99,9 +99,11 @@ impl HistoryView {
         self.undoable("Checkout", move |root| branch::checkout_remote(root, &remote_ref, &local, exists), window, cx);
     }
 
-    /// Pull for any local branch: the checked-out one pulls as the toolbar
-    /// does; another one is fetched straight into (fast-forward only), and
-    /// when both sides moved it offers to check it out.
+    /// RepoActions.pull(branch:from:): the checked-out one pulls as the
+    /// toolbar does; another one is fetched straight into (fast-forward
+    /// only), and when both sides moved it offers to check it out and catch
+    /// up there. Interim: the checked-out branch always pulls from its
+    /// upstream (the Mac's checkoutAndPull for another source is missing).
     fn pull_branch(&mut self, local: String, source: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.repo.status.branch.as_deref() == Some(local.as_str()) {
             self.pull(git_cowork_core::remote::PullMode::Default, window, cx);
@@ -134,7 +136,26 @@ impl HistoryView {
                         None,
                         vec![
                             AlertButton::cancel("Cancel"),
-                            AlertButton::new(format!("Checkout {local}"), Role::Primary, move |this, window, cx| this.checkout_local(l3, window, cx)),
+                            AlertButton::new(format!("Checkout {local}"), Role::Primary, move |this, window, cx| {
+                                // Then catch up with the remote branch, where merge or rebase can run.
+                                let l4 = l3.clone();
+                                this.run_git(
+                                    "Checkout",
+                                    Refresh::All,
+                                    move |root| branch::checkout_local(root, &l4),
+                                    |this, rec, window, cx| {
+                                        // None: the checkout failed and was reported.
+                                        if let Some(r) = rec {
+                                            if r.is_some() {
+                                                this.last_undo = r;
+                                            }
+                                            this.pull(git_cowork_core::remote::PullMode::Default, window, cx);
+                                        }
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            }),
                         ],
                         cx,
                     );
