@@ -51,6 +51,8 @@ pub fn bind_tab_keys(cx: &mut App) {
 
 /// The strip's height and a tab's (RepoTabStrip.height / tabHeight), measured on 01.
 pub const STRIP: f32 = 28.;
+/// Padding before the first tab.
+const ROW_INSET: f32 = 8.;
 const TAB_HEIGHT: f32 = 24.;
 const TAB_MIN: f32 = 72.;
 const TAB_MAX: f32 = 220.;
@@ -108,10 +110,28 @@ struct DraggedTab {
 }
 
 impl Render for DraggedTab {
+    /// Nothing: the strip draws the dragged tab itself, in the row.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px(px(10.)).h(px(TAB_HEIGHT)).flex().items_center().rounded(px(6.)).bg(theme::white(0.5, 0.25)).font_family(theme::FONT).text_size(px(13.)).child(self.label.clone())
+        div()
     }
 }
+
+/// RepoTabBar.Drag: a tab being dragged follows the pointer and the others
+/// step aside (TabReorder), easing over 0.2 s like the Mac's .snappy.
+#[derive(Clone, Copy)]
+struct TabDrag {
+    from: usize,
+    /// Pointer x minus the tab's leading edge when the drag started.
+    grab: f32,
+    /// Pointer x in the row.
+    x: f32,
+    to: usize,
+    /// The slot before `to`, and when `to` changed: the others ease between them.
+    prev_to: usize,
+    changed: std::time::Instant,
+}
+
+const STEP_ASIDE: f32 = 0.2;
 
 pub struct TabsView {
     tabs: Vec<Tab>,
@@ -125,6 +145,11 @@ pub struct TabsView {
     /// Scan Folder…: the sheet over the window.
     scan: Option<(Entity<super::scan::ScanSheet>, Subscription)>,
     title: String,
+    /// Left button went down on this tab at this x: where a drag starts.
+    press: Option<(usize, f32)>,
+    drag: Option<TabDrag>,
+    /// Tab width plus spacing, as last laid out.
+    stride: f32,
 }
 
 impl TabsView {
@@ -204,7 +229,7 @@ impl TabsView {
     }
 
     fn empty(force_dark: Option<bool>) -> Self {
-        Self { tabs: vec![], active: 0, force_dark, hovered: None, clone: None, menu: None, scan: None, title: String::new() }
+        Self { tabs: vec![], active: 0, force_dark, hovered: None, clone: None, menu: None, scan: None, title: String::new(), press: None, drag: None, stride: 0. }
     }
 
     /// Saves every window's repository tabs, this window's first (OpenSession.save).
@@ -579,6 +604,27 @@ impl TabsView {
         self.select(active, window, cx);
     }
 
+    /// macOS's Window › Move Tab to New Window (GPUI can't drag a tab out of
+    /// its window). The tab opens again there, so only what is saved comes
+    /// along: the folder and the workspace.
+    fn move_to_new_window(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() < 2 || ix >= self.tabs.len() {
+            return;
+        }
+        let bounds = window.bounds().size;
+        let size = (f32::from(bounds.width), f32::from(bounds.height));
+        let force_dark = self.force_dark;
+        match self.tabs[ix].target(cx) {
+            Some(t) => {
+                let session = git_cowork_core::session::Session { tabs: vec![t.clone()], selected: Some(t) };
+                cx.defer(move |cx| open_session_window(session, force_dark, size, cx));
+            }
+            None => cx.defer(move |cx| open_welcome_window(force_dark, size, cx)),
+        }
+        self.close(ix, window, cx);
+        self.save_session(cx);
+    }
+
     fn close_others(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
         if keep >= self.tabs.len() {
             return;
@@ -631,18 +677,75 @@ impl TabsView {
         super::palette_for(self.force_dark, window)
     }
 
-    fn strip(&self, p: &Palette, width: f32, cx: &mut Context<Self>) -> Div {
+    /// Equal tab widths between 72 and 220, room kept for "+" and dragging (TabRowLayout).
+    fn tab_width(&self, width: f32) -> f32 {
+        let n = self.tabs.len().max(1) as f32;
+        let free = width - 16. - TAB_HEIGHT - 40. - SPACING * (n + 1.);
+        (free / n).clamp(TAB_MIN, TAB_MAX)
+    }
+
+    /// RepoTabBar.leadingEdge: the dragged tab's left edge, kept inside the row.
+    fn leading_edge(&self, d: &TabDrag) -> f32 {
+        (d.x - d.grab).clamp(0., self.tabs.len().saturating_sub(1) as f32 * self.stride)
+    }
+
+    /// RepoTabBar.dragChanged.
+    fn drag_moved(&mut self, from: usize, x: f32, cx: &mut Context<Self>) {
+        let x = x - ROW_INSET;
+        let d = match self.drag {
+            Some(d) if d.from == from => d,
+            _ => {
+                let Some((ix, x0)) = self.press.filter(|(ix, _)| *ix == from) else { return };
+                TabDrag { from, grab: x0 - ROW_INSET - ix as f32 * self.stride, x, to: from, prev_to: from, changed: std::time::Instant::now() }
+            }
+        };
+        let mut d = TabDrag { x, ..d };
+        let to = git_cowork_core::tab_reorder::target(from, self.leading_edge(&d) as f64, self.stride as f64, self.tabs.len());
+        if to != d.to {
+            d.prev_to = d.to;
+            d.to = to;
+            d.changed = std::time::Instant::now();
+        }
+        self.drag = Some(d);
+        cx.notify();
+    }
+
+    /// RepoTabBar.dragEnded: the tab lands where it hovers, wherever the pointer is let go.
+    fn drag_dropped(&mut self, cx: &mut Context<Self>) {
+        self.press = None;
+        if let Some(d) = self.drag.take() {
+            self.move_tab(d.from, d.to, cx);
+        }
+        cx.notify();
+    }
+
+    fn strip(&self, p: &Palette, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (fill, hover_fill, selected_fill, border) = if p.dark {
             (theme::white(1., 0.04), theme::white(1., 0.07), theme::white(1., 0.10), theme::white(1., 0.16))
         } else {
             (theme::white(0., 0.04), theme::white(0., 0.07), theme::white(0., 0.10), theme::white(0., 0.155))
         };
-        let n = self.tabs.len().max(1) as f32;
-        // TabRowLayout: equal widths between 72 and 220, room kept for "+" and dragging.
-        let free = width - 16. - TAB_HEIGHT - 40. - SPACING * (n + 1.);
-        let tab_w = (free / n).clamp(TAB_MIN, TAB_MAX);
-        let accent = p.accent;
-        let mut row = div().flex().items_center().gap(px(SPACING)).h_full().px(px(8.));
+        let tab_w = self.tab_width(width);
+        // How far the others have stepped aside: eased from the last slot to this one.
+        let eased = self.drag.map(|d| {
+            let t = (d.changed.elapsed().as_secs_f32() / STEP_ASIDE).min(1.);
+            if t < 1. {
+                window.request_animation_frame();
+            }
+            1. - (1. - t).powi(3)
+        });
+        let mut lifted = None;
+        let mut row = div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(SPACING))
+            .h_full()
+            .px(px(ROW_INSET))
+            .on_drag_move::<DraggedTab>(cx.listener(|this, e: &DragMoveEvent<DraggedTab>, _, cx| {
+                let from = e.drag(cx).from;
+                this.drag_moved(from, f32::from(e.event.position.x), cx)
+            }));
         for (ix, tab) in self.tabs.iter().enumerate() {
             let (name, detail, ic) = self.label(tab, cx);
             let selected = ix == self.active;
@@ -652,8 +755,7 @@ impl TabsView {
                 Some(d) => format!("{name} · {d}"),
                 None => name.clone(),
             };
-            row = row.child(
-                div()
+            let el = div()
                     .id(("tab", ix))
                     .flex()
                     .flex_none()
@@ -675,7 +777,10 @@ impl TabsView {
                             cx.notify();
                         }
                     }))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.select(ix, window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.press = Some((ix, f32::from(ev.position.x)));
+                        this.select(ix, window, cx)
+                    }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(ix, window, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -686,8 +791,6 @@ impl TabsView {
                     )
                     .tooltip(super::help::help(title, p.dark))
                     .on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<DraggedTab>(move |s, _, _, _| s.border_color(accent))
-                    .on_drop(cx.listener(move |this, d: &DraggedTab, _, cx| this.move_tab(d.from, ix, cx)))
                     .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 12., if selected { p.accent } else { p.secondary })))
                     .child(
                         div()
@@ -724,10 +827,28 @@ impl TabsView {
                                 cx.stop_propagation();
                                 this.close(ix, window, cx);
                             })),
-                    ),
-            );
+                    );
+            match (self.drag, eased) {
+                // Its slot stays empty; the tab itself is drawn last, above the others.
+                (Some(d), _) if d.from == ix => {
+                    row = row.child(div().flex_none().w(px(tab_w)).h(px(TAB_HEIGHT)));
+                    lifted = Some(el.absolute().top(px((STRIP - TAB_HEIGHT) / 2.)).left(px(ROW_INSET + self.leading_edge(&d))).shadow(vec![BoxShadow {
+                        color: hsla(0., 0., 0., 0.18),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(4.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }]));
+                }
+                (Some(d), Some(e)) => {
+                    use git_cowork_core::tab_reorder::shift;
+                    let (a, b) = (shift(ix, d.from, d.prev_to) as f32, shift(ix, d.from, d.to) as f32);
+                    row = row.child(el.relative().left(px((a + (b - a) * e) * self.stride)));
+                }
+                _ => row = row.child(el),
+            }
         }
-        row.child(
+        row.children(lifted).child(
             div()
                 .id("new-tab")
                 .flex_none()
@@ -773,7 +894,9 @@ impl TabsView {
             .font_family(theme::FONT)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(item("tab-menu-close", "Close Tab", true).on_click(cx.listener(move |this, _, window, cx| this.close(ix, window, cx))))
-            .child(item("tab-menu-others", "Close Other Tabs", others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)))));
+            .child(item("tab-menu-others", "Close Other Tabs", others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)))))
+            .child(div().h(px(1.)).my(px(5.)).mx(px(9.)).bg(p.separator))
+            .child(item("tab-menu-window", "Move Tab to New Window", others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.move_to_new_window(ix, window, cx)))));
         div()
             .id("tab-menu-backdrop")
             .occlude()
@@ -801,6 +924,11 @@ impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
         let width = f32::from(window.viewport_size().width);
+        self.stride = self.tab_width(width) + SPACING;
+        // Let go where nothing takes the drop: GPUI ended the drag without telling.
+        if self.drag.is_some() && !cx.has_active_drag() {
+            self.drag = None;
+        }
         // The window title follows the selected tab (RepoTabLabel.title).
         if let Some(tab) = self.tabs.get(self.active) {
             let (name, detail, _) = self.label(tab, cx);
@@ -831,6 +959,7 @@ impl Render for TabsView {
         div()
             .id("tabs")
             .key_context("Tabs")
+            .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| this.drag_dropped(cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
@@ -848,7 +977,7 @@ impl Render for TabsView {
             .flex_col()
             .font_family(theme::FONT)
             .bg(p.toolbar)
-            .child(div().flex_none().h(px(STRIP)).bg(p.toolbar).child(self.strip(&p, width, cx)))
+            .child(div().flex_none().h(px(STRIP)).bg(p.toolbar).child(self.strip(&p, width, window, cx)))
             .child(div().flex_1().min_h_0().child(content))
             .children(clone.map(|v| div().id("clone-sheet").occlude().absolute().top_0().left_0().size_full().bg(alpha(theme::rgb(0., 0., 0.), 0.15)).child(v)))
             .children(scan)
