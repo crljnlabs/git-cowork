@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use git_cowork_core::branch;
 use git_cowork_core::cowork::edit::{ReviewDraft, TaskDraft};
-use git_cowork_core::cowork::models::TaskStatus;
+use git_cowork_core::cowork::models::{TaskStatus, TeamMember};
 use git_cowork_core::names;
 use git_cowork_core::refs;
 use git_cowork_core::remote;
@@ -35,6 +35,8 @@ pub enum SheetKind {
     NewTask { status: TaskStatus },
     /// RequestReviewSheet: base, title, reviewers, note, task.
     RequestReview { branch: String },
+    /// TeamSheet: handle, name and email per member; inputs come in threes.
+    Team,
 }
 
 pub struct Sheet {
@@ -106,6 +108,19 @@ impl HistoryView {
                 vec![field("Name", free, window, cx), field("git@github.com:org/repo.git or https://…", "", window, cx)]
             }
             SheetKind::NewTask { .. } => vec![field("What needs doing?", "", window, cx), field("Labels, separated by commas", "", window, cx)],
+            SheetKind::Team => {
+                // From the saved team, or from everyone seen in commits.
+                let saved = self.cowork.snapshot.team.clone();
+                let start = if saved.is_empty() { self.cowork.people() } else { saved };
+                let mut v = Vec::new();
+                for m in start {
+                    let handle = if m.handle.is_empty() { m.email.split('@').next().unwrap_or("").to_string() } else { m.handle.clone() };
+                    v.push(field("handle", &handle, window, cx));
+                    v.push(field("Name", &m.name, window, cx));
+                    v.push(field("name@example.com", &m.email, window, cx));
+                }
+                v
+            }
             SheetKind::RequestReview { branch } => {
                 let base = self.base_branch_name();
                 pick = if base == *branch { String::new() } else { base };
@@ -253,6 +268,10 @@ impl HistoryView {
             SheetKind::Stash => (true, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::RequestReview { .. } => (!v0.trim().is_empty() && !s.pick.is_empty() && !s.reviewers.is_empty(), None),
+            SheetKind::Team => {
+                let problem = team_problem(&team_rows(s, cx));
+                (problem.is_none(), problem)
+            }
             SheetKind::PushTarget { .. } => (names::is_valid(&v0), None),
             SheetKind::AddRemote { .. } => {
                 let taken = self.repo.remote_names.contains(&v0);
@@ -280,6 +299,42 @@ impl HistoryView {
         let v1 = s.value(1, cx);
         let check = s.check;
         match s.kind.clone() {
+            SheetKind::Team => {
+                let members: Vec<TeamMember> = team_rows(s, cx)
+                    .into_iter()
+                    .filter(|(_, _, e)| !e.trim().is_empty())
+                    .map(|(h, n, e)| {
+                        let handle = team_handle(&h, &e);
+                        let name = n.trim();
+                        TeamMember::new(&handle, if name.is_empty() { &handle } else { name }, e.trim())
+                    })
+                    .collect();
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = true;
+                    s.error = None;
+                }
+                self.save_team(
+                    members,
+                    Box::new(|this, r, window, cx| {
+                        if let Some(s) = this.sheet.as_mut() {
+                            s.running = false;
+                        }
+                        match r {
+                            Err(e) => {
+                                if let Some(s) = this.sheet.as_mut() {
+                                    s.error = Some(format!("Couldn't save the team. {e}"));
+                                }
+                            }
+                            Ok(()) => {
+                                this.close_sheet(window, cx);
+                            }
+                        }
+                        cx.notify();
+                    }),
+                    cx,
+                );
+                cx.notify();
+            }
             SheetKind::RequestReview { branch } => {
                 // In the order the sheet lists them (RequestReviewSheet.request).
                 let picked = s.reviewers.clone();
@@ -687,6 +742,80 @@ impl HistoryView {
                     );
                 ("New Task".into(), "Create Task")
             }
+            SheetKind::Team => {
+                let n = s.inputs.len() / 3;
+                let head = |t: &'static str| text(t, 11., p.secondary);
+                let mut rows = div().flex().flex_col().gap(px(4.)).p(px(8.));
+                for r in 0..n {
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().w(px(80.)).flex_none().child(field(&s.inputs[3 * r], p)))
+                            .child(div().w(px(120.)).flex_none().child(field(&s.inputs[3 * r + 1], p)))
+                            .child(div().flex_1().min_w_0().child(field(&s.inputs[3 * r + 2], p)))
+                            .child(
+                                div()
+                                    .id(("team-remove", r))
+                                    .w(px(16.))
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .child(icon("circle-minus", 14., p.secondary))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(s) = this.sheet.as_mut() {
+                                            if 3 * r + 3 <= s.inputs.len() {
+                                                s.inputs.drain(3 * r..3 * r + 3);
+                                                s._subs.drain(3 * r..3 * r + 3);
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+                let table = div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.separator)
+                    .bg(if p.dark { theme::white(1., 0.03) } else { theme::white(1., 1.) })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(crate::theme::metrics::ROW))
+                            .px(px(8.))
+                            .border_b_1()
+                            .border_color(p.separator)
+                            .child(div().w(px(80.)).flex_none().child(head("Handle")))
+                            .child(div().w(px(120.)).flex_none().child(head("Name")))
+                            .child(div().flex_1().child(head("Email")))
+                            .child(div().w(px(16.))),
+                    )
+                    .child(div().id("team-scroll").h(px(180.)).overflow_y_scroll().child(rows));
+                body = body
+                    .child(small("Saved in the repository for everyone. Handles are used for @mentions; emails match commits and git config user.email.".into()))
+                    .child(table)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                push_button("team-add", "", false, true, p)
+                                    .gap(px(6.))
+                                    .child(icon("plus", 13., p.text))
+                                    .child(text("Add Member", 13., p.text))
+                                    .on_click(cx.listener(|this, _, window, cx| this.add_team_row(window, cx))),
+                            )
+                            .child(div().flex_1())
+                            .children(note.clone().map(|t| div().max_w(px(260.)).child(error_text(t)))),
+                    );
+                ("Team".into(), "Save Team")
+            }
             SheetKind::RequestReview { branch } => {
                 let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
                 let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
@@ -951,6 +1080,88 @@ impl HistoryView {
     }
 }
 
+/// The Team sheet's rows as (handle, name, email).
+fn team_rows(s: &Sheet, cx: &App) -> Vec<(String, String, String)> {
+    (0..s.inputs.len() / 3).map(|r| (s.value(3 * r, cx), s.value(3 * r + 1, cx), s.value(3 * r + 2, cx))).collect()
+}
+
+/// TeamSheet.handle(for:): the typed handle without "@", else the email's local part.
+fn team_handle(handle: &str, email: &str) -> String {
+    let h = handle.trim().trim_matches('@');
+    if h.is_empty() { email.trim().split('@').next().unwrap_or("").to_string() } else { h.to_string() }
+}
+
+/// TeamSheet.problem: rows without an email are left out when saving.
+fn team_problem(rows: &[(String, String, String)]) -> Option<String> {
+    let filled: Vec<&(String, String, String)> = rows.iter().filter(|(_, _, e)| !e.trim().is_empty()).collect();
+    let email_ok = |e: &str| {
+        let parts: Vec<&str> = e.trim().split('@').collect();
+        parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() && !e.trim().contains(' ')
+    };
+    if let Some((_, _, e)) = filled.iter().find(|(_, _, e)| !email_ok(e)) {
+        return Some(format!("“{e}” isn't an email address."));
+    }
+    let emails: Vec<String> = filled.iter().map(|(_, _, e)| e.trim().to_lowercase()).collect();
+    if emails.iter().collect::<std::collections::HashSet<_>>().len() != emails.len() {
+        return Some("Each email can only be listed once.".into());
+    }
+    let handles: Vec<String> = filled.iter().map(|(h, _, e)| team_handle(h, e)).collect();
+    if handles.iter().map(|h| h.to_lowercase()).collect::<std::collections::HashSet<_>>().len() != handles.len() {
+        return Some("Handles must be unique.".into());
+    }
+    if handles.iter().any(|h| h.chars().any(|c| !(c.is_alphanumeric() || c == '.' || c == '_' || c == '-'))) {
+        return Some("Handles may only use letters, digits, . _ and -.".into());
+    }
+    None
+}
+
+impl HistoryView {
+    /// TeamSheet "Add Member": an empty row, its handle field focused.
+    fn add_team_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.sheet.as_ref() else { return };
+        if !matches!(s.kind, SheetKind::Team) {
+            return;
+        }
+        let mut inputs = Vec::new();
+        let mut subs = Vec::new();
+        for ph in ["handle", "Name", "name@example.com"] {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
+            subs.push(cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.submit_sheet(window, cx),
+                _ => {}
+            }));
+            inputs.push(input);
+        }
+        inputs[0].update(cx, |st, cx| st.focus(window, cx));
+        if let Some(s) = self.sheet.as_mut() {
+            s.inputs.extend(inputs);
+            s._subs.extend(subs);
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's own `test` attribute would shadow the standard one.
+    use super::{team_handle, team_problem};
+
+    fn row(h: &str, n: &str, e: &str) -> (String, String, String) {
+        (h.into(), n.into(), e.into())
+    }
+
+    #[test]
+    fn team_rules() {
+        assert_eq!(team_problem(&[row("alex", "Alex", "alex@x.com"), row("", "", "")]), None);
+        assert_eq!(team_problem(&[row("a", "", "nope")]).unwrap(), "“nope” isn't an email address.");
+        assert_eq!(team_problem(&[row("a", "", "a@x"), row("b", "", "A@x")]).unwrap(), "Each email can only be listed once.");
+        assert_eq!(team_problem(&[row("", "", "kim@x"), row("Kim", "", "k@y")]).unwrap(), "Handles must be unique.");
+        assert_eq!(team_problem(&[row("k m", "", "k@y")]).unwrap(), "Handles may only use letters, digits, . _ and -.");
+        assert_eq!(team_handle("@sam ", "x@y"), "sam");
+    }
+}
+
 /// NSTextField, rounded border.
 fn field(state: &Entity<InputState>, p: &Palette) -> Div {
     div()
@@ -985,7 +1196,7 @@ fn push_button(id: &'static str, title: &'static str, default: bool, enabled: bo
         .bg(bg)
         .when(!(default && enabled), |d| d.border_1().border_color(p.separator))
         .when(enabled, |d| d.cursor_pointer())
-        .child(text(title, 13., fg).whitespace_nowrap())
+        .when(!title.is_empty(), |d| d.child(text(title, 13., fg).whitespace_nowrap()))
 }
 
 /// NSPopUpButton: value and ⌃⌄.

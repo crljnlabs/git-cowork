@@ -11,6 +11,10 @@ pub struct SidebarCowork {
     pub waiting: Vec<ReviewRequest>,
     /// My own open requests (minus any already in `waiting`).
     pub requested: Vec<ReviewRequest>,
+    /// The Team section: everyone known (team.md plus commit authors), set by the caller.
+    pub people: Vec<super::models::TeamMember>,
+    /// My email, lowercased, to mark my own row.
+    pub me: String,
 }
 
 impl SidebarCowork {
@@ -41,7 +45,7 @@ impl SidebarCowork {
             .filter(|r| r.requester.to_lowercase() == email && !waiting.iter().any(|w| w.id == r.id))
             .map(|r| (*r).clone())
             .collect();
-        Self { tasks, waiting, requested }
+        Self { tasks, waiting, requested, people: Vec::new(), me: email }
     }
 }
 

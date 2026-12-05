@@ -534,6 +534,12 @@ impl HistoryView {
     }
 
     /// CoworkStore.requestReview; `done` gets the new review's id.
+    /// CoworkEdits.saveTeam: team.md, merged with whatever is at the tip.
+    pub(super) fn save_team(&mut self, members: Vec<TeamMember>, done: WriteDone, cx: &mut Context<Self>) {
+        let w = edit::save_team(&members, &self.cowork.snapshot.team);
+        self.write_cowork(w, Some(Arc::new(move |s: &mut CoworkSnapshot| s.team = members.clone())), Some(done), cx);
+    }
+
     pub(super) fn request_review(&mut self, draft: ReviewDraft, done: impl FnOnce(String) -> WriteDone, cx: &mut Context<Self>) {
         let (r, w) = edit::request_review(draft, &self.cowork.me.email, &self.cowork.snapshot, Date::now());
         let id = r.id.clone();

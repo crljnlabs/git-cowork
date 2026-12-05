@@ -67,6 +67,8 @@ pub enum SidebarRow {
     Note(&'static str),
     /// `key` says where it goes: "board", "reviews".
     Link { title: &'static str, icon: &'static str, key: &'static str },
+    /// A team member; `me` marks my own row.
+    Person { member: crate::cowork::models::TeamMember, me: bool },
     /// One of my open tasks.
     Task(crate::cowork::models::CoworkTask),
     /// `waiting`: I'm a reviewer and haven't answered yet.
@@ -344,6 +346,10 @@ impl Repo {
             for t in &self.tags {
                 out.push(SidebarRow::Tag { name: t.clone() });
             }
+        }
+        if section(&mut out, "team", "Team", "users", cowork.people.len()) {
+            out.extend(cowork.people.iter().map(|m| SidebarRow::Person { member: m.clone(), me: m.id() == cowork.me }));
+            out.push(SidebarRow::Link { title: "Edit Team…", icon: "pencil", key: "team" });
         }
         out
     }

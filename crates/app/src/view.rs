@@ -276,7 +276,7 @@ impl HistoryView {
             details: None,
             details_task: None,
             hovered: None,
-            collapsed: HashSet::from(["stashes", "tags"]),
+            collapsed: HashSet::from(["stashes", "tags", "team"]),
             scroll,
             force_dark,
             graph_width,
@@ -395,6 +395,7 @@ impl HistoryView {
                     view.cowork_selection = Some(cowork::CoworkSelection::Task(id.to_string()));
                 }
             }
+            Some("team") => view.open_sheet(sheets::SheetKind::Team, window, cx),
             Some("inbox") => {
                 let w = f32::from(window.viewport_size().width);
                 view.inbox.open_at = Some(point(px(w - 690.), px(m::TOOLBAR - 2.)));
@@ -969,7 +970,8 @@ impl HistoryView {
     // ------------------------------------------------------------ sidebar
 
     fn sidebar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mine = git_cowork_core::cowork::sidebar::SidebarCowork::new(&self.cowork.snapshot, &self.cowork.me.email);
+        let mut mine = git_cowork_core::cowork::sidebar::SidebarCowork::new(&self.cowork.snapshot, &self.cowork.me.email);
+        mine.people = self.cowork.people();
         let rows = self.repo.sidebar(&self.collapsed, &mine);
         let on_board = self.center != CenterMode::History;
         let filter = div()
@@ -1191,12 +1193,30 @@ impl HistoryView {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let mode = if key == "reviews" { CenterMode::Reviews } else { CenterMode::Board };
-                        this.set_center(mode, window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| match key {
+                        "team" => this.open_sheet(sheets::SheetKind::Team, window, cx),
+                        "reviews" => this.set_center(CenterMode::Reviews, window, cx),
+                        _ => this.set_center(CenterMode::Board, window, cx),
                     }))
                     .child(icon(ic, 13., p.secondary))
                     .child(text(title, 13., p.secondary))
+                    .into_any_element(),
+                // SidebarPersonRow: [avatar] Name @handle ……… you.
+                SidebarRow::Person { member, me } => div()
+                    .id(SharedString::from(format!("side-person-{}", member.email)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(m::ROW))
+                    .mx(px(6.))
+                    .pl(px(22.))
+                    .pr(px(6.))
+                    .rounded(px(5.))
+                    .child(cowork_parts::avatar(Some(&member), 16., &p))
+                    .child(text(cowork::display_name(&member), 13., p.text).flex_none().max_w(px(150.)).truncate())
+                    .when(!member.handle.is_empty(), |d| d.child(text(format!("@{}", member.handle), 11., p.secondary).min_w_0().truncate()))
+                    .child(div().flex_1())
+                    .when(me, |d| d.child(text("you", 11., p.tertiary)))
                     .into_any_element(),
                 // SidebarTaskRow: [status icon] CW-a3f9 Title.
                 SidebarRow::Task(t) => {
