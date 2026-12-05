@@ -22,6 +22,13 @@ pub fn recent_repos() -> Vec<PathBuf> {
     recent_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()
 }
 
+/// Prefs.visibleRecents: still on disk and not in the temporary folder
+/// (throwaway repositories from scripts and test runs).
+pub fn visible_recents() -> Vec<PathBuf> {
+    let temp = std::env::temp_dir();
+    recent_repos().into_iter().filter(|p| p.is_dir() && !p.starts_with(&temp)).collect()
+}
+
 /// "Remove from Recents".
 pub fn remove_recent(path: &Path) {
     let Some(file) = recent_file() else { return };

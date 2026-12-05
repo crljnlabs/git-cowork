@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use git_cowork_core::git::Repo;
 
-use super::pickers::{recent_repos, remove_recent};
+use super::pickers::{remove_recent, visible_recents};
 use super::sheets::{field, push_button};
 use super::{Start, icon, text};
 use crate::theme::{self, Palette, alpha};
@@ -36,6 +36,8 @@ pub struct WelcomeView {
     opening: bool,
     /// A folder to open once the window is at hand (from a file dialog or a clone).
     pending_open: Option<PathBuf>,
+    /// A recent repository's menu (Open, Show in Files, Remove from Recents) and where.
+    menu: Option<(PathBuf, Point<Pixels>)>,
     focus: FocusHandle,
     _task: Option<Task<()>>,
 }
@@ -63,7 +65,7 @@ impl WelcomeView {
     pub fn new(force_dark: Option<bool>, window_size: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { force_dark, window_size, recents: recent_repos(), clone: None, note: None, opening: false, pending_open: None, focus, _task: None }
+        Self { force_dark, window_size, recents: visible_recents(), clone: None, note: None, opening: false, pending_open: None, menu: None, focus, _task: None }
     }
 
     fn palette(&self, window: &Window) -> Palette {
@@ -211,6 +213,71 @@ impl WelcomeView {
         .detach();
     }
 
+    /// The recent row's context menu (WelcomeView: Open, Reveal, Remove from Recents).
+    fn recent_menu(&self, path: PathBuf, at: Point<Pixels>, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let accent = p.accent;
+        let item = |id: &'static str, title: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(px(5.))
+                .whitespace_nowrap()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
+                .child(div().text_size(px(13.)).child(title))
+        };
+        let (a, b, c) = (path.clone(), path.clone(), path);
+        let card = div()
+            .flex()
+            .flex_col()
+            .min_w(px(160.))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(p.menu)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(item("recent-open", "Open").on_click(cx.listener(move |this, _, window, cx| {
+                this.menu = None;
+                this.open(a.clone(), window, cx);
+            })))
+            .child(item("recent-reveal", "Show in Files").on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                let _ = crate::external::open(&b.to_string_lossy());
+                cx.notify();
+            })))
+            .child(div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(p.separator))
+            .child(item("recent-remove", "Remove from Recents").on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                remove_recent(&c);
+                this.recents = visible_recents();
+                cx.notify();
+            })));
+        // A click anywhere else closes it.
+        div()
+            .id("recent-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(deferred(anchored().position(at).child(card)))
+            .into_any_element()
+    }
+
     fn tile(&self, id: &'static str, title: &'static str, subtitle: &'static str, ic: &'static str, shortcut: &'static str, p: &Palette) -> Stateful<Div> {
         div()
             .id(id)
@@ -356,10 +423,8 @@ impl Render for WelcomeView {
                     .child(text(name, 13., p.text).font_weight(FontWeight::MEDIUM).flex_none())
                     .child(text(tilde(path), 11., p.secondary).min_w_0().truncate())
                     .on_click(cx.listener(move |this, _, window, cx| this.open(open.clone(), window, cx)))
-                    // "Remove from Recents" (the Mac's context menu), on right-click.
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
-                        remove_recent(&forget);
-                        this.recents = recent_repos();
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.menu = Some((forget.clone(), ev.position));
                         cx.notify();
                     })),
             );
@@ -392,6 +457,7 @@ impl Render for WelcomeView {
             .when(self.opening, |d| d.child(div().px(px(8.)).flex().items_center().gap(px(6.)).child(icon("loader-circle", 12., p.secondary)).child(text("Opening…", 11., p.secondary))))
             .child(div().px(px(8.)).child(text("Tip: drop a folder anywhere in this window", 11., p.tertiary)));
         let clone = self.clone.as_ref().map(|c| self.clone_sheet(c, &p, cx));
+        let menu = self.menu.clone().map(|(path, at)| self.recent_menu(path, at, &p, cx));
         div()
             .id("welcome")
             .track_focus(&self.focus)
@@ -420,6 +486,7 @@ impl Render for WelcomeView {
             }))
             .child(div().pt(px(72.)).px(px(32.)).pb(px(32.)).child(content))
             .children(clone)
+            .children(menu)
     }
 }
 
