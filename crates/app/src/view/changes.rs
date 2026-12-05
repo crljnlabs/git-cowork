@@ -142,6 +142,40 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) {
         let label = label.into();
+        // RepoModel.waitForAutoFetch: up to 15 s for a background fetch to
+        // finish, then go ahead anyway (two fetches at once fight over locks).
+        if self.auto_fetch.running {
+            let mut job = Some(job);
+            let mut after = Some(after);
+            cx.spawn_in(window, async move |this, cx| {
+                for _ in 0..150 {
+                    if !this.update(cx, |this, _| this.auto_fetch.running).unwrap_or(false) {
+                        break;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                }
+                this.update_in(cx, |this, window, cx| {
+                    if let (Some(job), Some(after)) = (job.take(), after.take()) {
+                        this.start_git(label, refresh, job, after, window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        self.start_git(label, refresh, job, after, window, cx);
+    }
+
+    fn start_git<T: Send + 'static>(
+        &mut self,
+        label: String,
+        refresh: Refresh,
+        job: impl FnOnce(&std::path::Path) -> Result<T, GitError> + Send + 'static,
+        after: impl FnOnce(&mut HistoryView, Result<T, GitError>, &mut Window, &mut Context<HistoryView>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             // One git action at a time (RepoModel.beginBusy).
             let running = self.busy_label.clone().unwrap_or_default();

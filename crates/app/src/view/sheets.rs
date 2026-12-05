@@ -658,6 +658,13 @@ impl HistoryView {
         let root = self.repo.path.clone();
         cx.notify();
         self.action_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // RepoModel.waitForAutoFetch: up to 15 s, then go ahead anyway.
+            for _ in 0..150 {
+                if !this.update(cx, |this, _| this.auto_fetch.running).unwrap_or(false) {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            }
             let r = cx.background_executor().spawn(async move { job(&root) }).await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
