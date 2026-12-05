@@ -67,8 +67,6 @@ pub struct Sheet {
     reviewers: Vec<String>,
     task: String,
     _subs: Vec<Subscription>,
-    /// Pushing and creating (Create Pull Request); closing the sheet stops it.
-    _task: Option<Task<()>>,
 }
 
 impl Sheet {
@@ -210,7 +208,6 @@ impl HistoryView {
             reviewers: Vec::new(),
             task,
             _subs: subs,
-            _task: None,
         });
         self.update_worktree_path(window, cx);
         cx.notify();
@@ -375,60 +372,40 @@ impl HistoryView {
                 cx.notify();
             }
             SheetKind::CreatePull { branch } => {
-                let Some(status) = self.host.clone() else { return };
-                let title = v0.trim().to_string();
-                let details = s.area.as_ref().map(|a| a.read(cx).value()).unwrap_or_default();
-                let base = s.pick.clone();
-                let draft = check;
-                // CreatePullSheet.create: push first when the branch needs it.
+                let draft = PullDraft {
+                    title: v0.trim().to_string(),
+                    details: s.area.as_ref().map(|a| a.read(cx).value()).unwrap_or_default().to_string(),
+                    branch: branch.clone(),
+                    base: s.pick.clone(),
+                    draft: check,
+                };
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = true;
+                    s.error = None;
+                }
+                // CreatePullSheet.create: push first when the branch needs it,
+                // as the toolbar's Push does (one action at a time, its alert).
                 let push = self.push_problem(&branch).and_then(|_| {
                     let up = self.repo.branches.get(&branch).and_then(|b| b.upstream.clone());
                     branch::push_arguments(&branch, up.as_deref(), &self.repo.remote_names, self.default_remote().as_deref())
                 });
-                let root = self.repo.path.clone();
-                let task = cx.spawn_in(window, async move |this, cx| {
-                    if let Some(args) = push {
-                        let r = cx.background_executor().spawn({
-                            let root = root.clone();
-                            async move { branch::push_args(&root, &args) }
-                        });
-                        if let Err(e) = r.await {
-                            let b = branch.clone();
-                            this.update(cx, |this, cx| {
-                                if let Some(s) = this.sheet.as_mut() {
-                                    s.running = false;
-                                    s.error = Some(format!("Couldn't push {b}.\n{e}"));
-                                }
-                                this.refresh(Refresh::All, cx);
-                            })
-                            .ok();
-                            return;
-                        }
-                    }
-                    let created = this.update(cx, |_, cx| status.read(cx).create_pull(&title, &details, &branch, &base, draft)).ok();
-                    this.update_in(cx, |this, window, cx| {
-                        match created {
-                            Some(Ok(pull)) => {
-                                this.close_sheet(window, cx);
-                                this.center = super::CenterMode::History;
-                                this.show_in_history(pull.head_sha, cx);
+                match push {
+                    Some(args) => self.run_git(
+                        "Push",
+                        Refresh::All,
+                        move |root| branch::push_args(root, &args),
+                        move |this, pushed, window, cx| {
+                            if pushed.is_some() {
+                                this.create_pull(draft, window, cx);
+                            } else if let Some(s) = this.sheet.as_mut() {
+                                s.running = false;
+                                s.error = Some(format!("Couldn't push {}.", draft.branch));
                             }
-                            Some(Err(e)) => {
-                                if let Some(s) = this.sheet.as_mut() {
-                                    s.running = false;
-                                    s.error = Some(e);
-                                }
-                            }
-                            None => {}
-                        }
-                        this.refresh(Refresh::All, cx);
-                    })
-                    .ok();
-                });
-                if let Some(s) = self.sheet.as_mut() {
-                    s.running = true;
-                    s.error = None;
-                    s._task = Some(task);
+                        },
+                        window,
+                        cx,
+                    ),
+                    None => self.create_pull(draft, window, cx),
                 }
                 cx.notify();
             }
@@ -1285,6 +1262,40 @@ impl HistoryView {
                 .child(card)
                 .into_any_element(),
         )
+    }
+}
+
+/// What the Create Pull Request sheet sends.
+pub(super) struct PullDraft {
+    title: String,
+    details: String,
+    branch: String,
+    base: String,
+    draft: bool,
+}
+
+impl HistoryView {
+    /// HostStatus.createPull, then the new pull request's head commit.
+    fn create_pull(&mut self, d: PullDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = self.host.clone() else { return };
+        let created = status.read(cx).create_pull(&d.title, &d.details, &d.branch, &d.base, d.draft);
+        match created {
+            Ok(pull) => {
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = false;
+                }
+                self.close_sheet(window, cx);
+                self.center = super::CenterMode::History;
+                self.show_in_history(pull.head_sha, cx);
+            }
+            Err(e) => {
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = false;
+                    s.error = Some(e);
+                }
+            }
+        }
+        cx.notify();
     }
 }
 

@@ -865,7 +865,15 @@ impl HistoryView {
     fn row_marks(&self, commit: &git::Commit, p: &Palette, cx: &App) -> RowMarks {
         use git_cowork_core::cowork::models::ReviewStatus;
         let mut marks = RowMarks::default();
-        let branches: Vec<&str> = commit.badges.iter().filter(|b| !b.tag).map(|b| b.name.as_str()).collect();
+        // A branch only on the server counts by its name without the remote,
+        // as the Mac's badge names it.
+        let remotes = &self.repo.remote_names;
+        let branches: Vec<&str> = commit
+            .badges
+            .iter()
+            .filter(|b| !b.tag)
+            .map(|b| if b.local { b.name.as_str() } else { git_cowork_core::names::split_remote(&b.name, remotes).map(|(_, n)| n).unwrap_or(&b.name) })
+            .collect();
         if branches.is_empty() && self.host.is_none() {
             return marks;
         }
