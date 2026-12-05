@@ -164,7 +164,7 @@ actions!(
     [
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
-        ShowReviews, NewTask
+        ShowReviews, NewTask, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight
     ]
 );
 
@@ -553,11 +553,17 @@ impl HistoryView {
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
+        if self.cowork_arrow(0, -1, cx) {
+            return;
+        }
         let ix = self.selected.map_or(0, |i| i.saturating_sub(1));
         self.select(ix, cx);
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if self.cowork_arrow(0, 1, cx) {
+            return;
+        }
         let last = self.rows.len().saturating_sub(1);
         let ix = self.selected.map_or(0, |i| (i + 1).min(last));
         self.select(ix, cx);
@@ -566,6 +572,10 @@ impl HistoryView {
     fn close_diff_action(&mut self, _: &CloseDiff, window: &mut Window, cx: &mut Context<Self>) {
         // Esc closes an open alert first.
         if self.close_menu(cx) {
+            return;
+        }
+        if self.inbox.open_at.take().is_some() {
+            cx.notify();
             return;
         }
         if self.close_sheet(window, cx) {
@@ -602,6 +612,10 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", SelectPrev, Some("History")),
         KeyBinding::new("down", SelectNext, Some("History")),
+        KeyBinding::new("left", SelectLeft, Some("History")),
+        KeyBinding::new("right", SelectRight, Some("History")),
+        KeyBinding::new("ctrl-left", MoveTaskLeft, Some("History")),
+        KeyBinding::new("ctrl-right", MoveTaskRight, Some("History")),
         KeyBinding::new("ctrl-shift-d", ToggleAppearance, Some("History")),
         KeyBinding::new("escape", CloseDiff, Some("History")),
         KeyBinding::new("ctrl-z", Undo, Some("History")),
@@ -665,6 +679,14 @@ impl Render for HistoryView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                this.cowork_arrow(-1, 0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                this.cowork_arrow(1, 0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveTaskLeft, _, cx| this.board_move_task(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveTaskRight, _, cx| this.board_move_task(1, cx)))
             .on_action(cx.listener(Self::toggle_appearance))
             .on_action(cx.listener(Self::close_diff_action))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.shortcut(window, cx, |this, window, cx| this.undo(window, cx))))

@@ -42,6 +42,8 @@ def main():
         env = dict(os.environ, DISPLAY=display, GIT_COWORK_NO_RECENT="1", GIT_COWORK_NO_SYNC="1")
         if os.environ.get("DRIVE_SYNC") == "1":  # only for repos whose remote is a throwaway
             env.pop("GIT_COWORK_NO_SYNC")
+        if os.environ.get("DRIVE_PERSIST") == "1":  # set XDG_CONFIG_HOME / XDG_STATE_HOME to a scratch folder too
+            env.pop("GIT_COWORK_NO_RECENT")
         env.pop("WAYLAND_DISPLAY", None)
         log = open(os.path.join(out, "app.log"), "w")
         app = subprocess.Popen([APP] + app_args, env=env, stdout=log, stderr=log)

@@ -79,7 +79,13 @@ fn notify(title: &str, body: &str, repo_name: &str) {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+        .map(|mut child| {
+            // Reaped off the UI thread, so no zombie stays behind.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            })
+        });
 }
 
 impl HistoryView {

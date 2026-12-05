@@ -119,7 +119,8 @@ impl HistoryView {
     }
 }
 
+/// Through the Command Log, like every action the user starts.
 fn run_args(root: &Path, args: &[String]) -> Result<(), git_cowork_core::run::GitError> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    git_cowork_core::run::run(root, &a, None).map(|_| ())
+    git_cowork_core::remote::perform(root, &a)
 }

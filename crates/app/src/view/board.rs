@@ -15,7 +15,7 @@ use super::changes::{empty_state, primary_button};
 use super::cowork::{CoworkSelection, display_name};
 use super::cowork_parts::{avatar, label_chip, status_style, verdict_style};
 use super::menu::{MenuItem, sections};
-use super::{HistoryView, icon, text};
+use super::{CenterMode, HistoryView, icon, text};
 use crate::theme::{self, Palette, alpha, metrics as m};
 
 /// Done shows this many until "Show all".
@@ -117,6 +117,84 @@ impl HistoryView {
     fn board_data(&self, cx: &App) -> BoardData {
         let q = self.search.task_input.read(cx).value().to_string();
         BoardData::new(&self.cowork.snapshot, &self.cowork.me.id(), &self.board, &q)
+    }
+
+    /// Arrow keys on the board (BoardView.moveSelection) and in the review
+    /// list. Returns false in History, where the arrows move the commit selection.
+    pub(super) fn cowork_arrow(&mut self, dx: i32, dy: i32, cx: &mut Context<Self>) -> bool {
+        match self.center {
+            CenterMode::History => false,
+            CenterMode::Reviews => {
+                if dy != 0 {
+                    let ids: Vec<String> = self.reviews(self.review_filter, cx).into_iter().map(|r| r.id).collect();
+                    let cur = match &self.cowork_selection {
+                        Some(CoworkSelection::Review(id)) => ids.iter().position(|i| i == id),
+                        _ => None,
+                    };
+                    let next = match cur {
+                        None => ids.first().cloned(),
+                        Some(i) => ids.get((i as i32 + dy).max(0) as usize).cloned(),
+                    };
+                    if let Some(id) = next {
+                        self.cowork_selection = Some(CoworkSelection::Review(id));
+                        cx.notify();
+                    }
+                }
+                true
+            }
+            CenterMode::Board => {
+                let data = self.board_data(cx);
+                let visible: Vec<Vec<String>> = data
+                    .columns
+                    .iter()
+                    .map(|(s, l)| {
+                        let n = if *s == TaskStatus::Done && !self.board.show_all_done { DONE_LIMIT } else { usize::MAX };
+                        l.iter().take(n).map(|t| t.id.clone()).collect()
+                    })
+                    .collect();
+                let at = match &self.cowork_selection {
+                    Some(CoworkSelection::Task(id)) => visible
+                        .iter()
+                        .enumerate()
+                        .find_map(|(c, col)| col.iter().position(|i| i == id).map(|r| (c, r))),
+                    _ => None,
+                };
+                let pick = match at {
+                    None => visible.iter().find(|c| !c.is_empty()).and_then(|c| c.first().cloned()),
+                    Some((col, row)) if dy != 0 => {
+                        let r = row as i32 + dy;
+                        if r < 0 { None } else { visible[col].get(r as usize).cloned() }
+                    }
+                    Some((col, row)) => {
+                        let mut c = col as i32 + dx;
+                        while c >= 0 && (c as usize) < visible.len() && visible[c as usize].is_empty() {
+                            c += dx;
+                        }
+                        (c >= 0 && (c as usize) < visible.len()).then(|| visible[c as usize][row.min(visible[c as usize].len() - 1)].clone())
+                    }
+                };
+                if let Some(id) = pick {
+                    self.cowork_selection = Some(CoworkSelection::Task(id));
+                    cx.notify();
+                }
+                true
+            }
+        }
+    }
+
+    /// Ctrl+← / Ctrl+→: the selected task to the previous / next column (BoardView.moveTask).
+    pub(super) fn board_move_task(&mut self, step: i32, cx: &mut Context<Self>) {
+        if self.center != CenterMode::Board {
+            return;
+        }
+        let Some(CoworkSelection::Task(id)) = self.cowork_selection.clone() else { return };
+        let Some(t) = self.cowork.task(&id) else { return };
+        let all = TaskStatus::ALL;
+        let Some(i) = all.iter().position(|s| *s == t.status) else { return };
+        let j = i as i32 + step;
+        if j >= 0 && (j as usize) < all.len() {
+            self.move_task(&id, all[j as usize], cx);
+        }
     }
 
     /// The center in Board mode. `width` is the room the center has.
