@@ -315,6 +315,45 @@ impl HistoryView {
         );
     }
 
+    /// RepoActions.removeWorktreeAndDeleteBranch: asks once, removes the
+    /// worktree that has `name` checked out and, only once its folder is
+    /// gone, deletes the branch. Not for this tab's worktree or the main one.
+    fn remove_worktree_and_delete(&mut self, path: PathBuf, name: String, cx: &mut Context<Self>) {
+        let Some(wt) = self.repo.worktrees.iter().find(|w| w.path == path).cloned() else { return };
+        let Some(info) = self.repo.branches.get(&name).cloned() else { return };
+        if wt.is_main || wt.path == self.repo.path || wt.branch.as_deref() != Some(name.as_str()) {
+            return;
+        }
+        let dirty = wt.changes > 0;
+        let mut message = if dirty {
+            format!("Deletes the folder {}. It has uncommitted changes, they will be lost for good.", wt.path.display())
+        } else {
+            format!("Deletes the folder {}.", wt.path.display())
+        };
+        message.push(' ');
+        message.push_str(&branch::only_on_branch_message(&self.repo.path, &name));
+        message.push_str(" Undo (Ctrl+Z) brings the branch back, but not the worktree's folder.");
+        let main = self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
+        let folder = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.ask(
+            format!("Remove worktree {folder} and delete {name}?"),
+            message,
+            "Remove and Delete",
+            move |this, window, cx| {
+                this.undoable(
+                    "Delete branch",
+                    move |_| {
+                        branch::remove_worktree(&main, &wt.path, dirty)?;
+                        branch::delete_local(&main, &name, &info)
+                    },
+                    window,
+                    cx,
+                )
+            },
+            cx,
+        );
+    }
+
     fn branch_sections(&self, c: &Commit, badge_name: &str, local: bool, remote: bool) -> BranchSections {
         let mut s = BranchSections::default();
         let current = self.current();
@@ -347,6 +386,8 @@ impl HistoryView {
                 if !self.repo.worktrees.iter().any(|w| w.path == *path && w.is_main) {
                     let p4 = path.clone();
                     s.remove.push(MenuItem::new(format!("Remove Worktree for {name}…"), move |this, _, cx| this.remove_worktree(p4, cx)));
+                    let (p5, n5) = (path.clone(), name.clone());
+                    s.remove.push(MenuItem::new(format!("Remove Worktree and Delete {name}…"), move |this, _, cx| this.remove_worktree_and_delete(p5, n5, cx)));
                 }
             } else if !is_head {
                 let n = name.clone();
@@ -620,7 +661,9 @@ impl HistoryView {
             if main {
                 remove.push(MenuItem::disabled("Delete… (checked out in a worktree)"));
             } else {
+                let (p2, n2) = (path.clone(), n());
                 remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(path, cx)));
+                remove.push(MenuItem::new(format!("Remove Worktree and Delete {name}…"), move |this, _, cx| this.remove_worktree_and_delete(p2, n2, cx)));
             }
         } else if !is_head {
             let n5 = n();
@@ -684,6 +727,10 @@ impl HistoryView {
             if !current {
                 let r = p();
                 remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(r, cx)));
+                if let Some(b) = wt.branch.clone().filter(|b| self.repo.branches.contains_key(b)) {
+                    let r2 = p();
+                    remove.push(MenuItem::new(format!("Remove Worktree and Delete {b}…"), move |this, _, cx| this.remove_worktree_and_delete(r2, b.clone(), cx)));
+                }
             }
         }
         sections(vec![
