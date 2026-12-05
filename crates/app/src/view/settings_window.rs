@@ -68,6 +68,10 @@ pub struct SettingsView {
     token_sheet: Option<TokenSheet>,
     /// Sign In to GitHub/GitLab, while open.
     browser_sheet: Option<BrowserSheet>,
+    /// Use gh Login, while open.
+    gh_sheet: Option<GhSheet>,
+    /// Whether `gh` is on PATH (looked up when the window opens).
+    gh_installed: bool,
     /// Create SSH Key, while open.
     key_sheet: Option<KeySheet>,
     /// A key being made, by account id. Kept here, not in the sheet, so
@@ -113,6 +117,15 @@ struct KeySheet {
     error: Option<crate::ssh_keys::KeyError>,
 }
 
+/// Use gh Login (Linux addition): the GitHub CLI's accounts, to add.
+struct GhSheet {
+    logins: Option<Vec<host::gh_cli::GhLogin>>,
+    /// The login being added (host, login).
+    adding: Option<(String, String)>,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+}
+
 const KINDS: [HostKind; 3] = [HostKind::Github, HostKind::Gitlab, HostKind::Gitea];
 
 /// Saves a change and redraws every window (appearance, link labels).
@@ -152,7 +165,7 @@ impl SettingsView {
             }),
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
-        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), _subs: subs }
+        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), _subs: subs }
     }
 
     fn open_browser_sheet(&mut self, kind: HostKind, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -420,6 +433,52 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn open_gh_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { accounts::gh::logins() }).await;
+            this.update(cx, |this, cx| {
+                if let Some(g) = this.gh_sheet.as_mut() {
+                    match r {
+                        Ok(l) => g.logins = Some(l),
+                        Err(e) => {
+                            g.logins = Some(Vec::new());
+                            g.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.gh_sheet = Some(GhSheet { logins: None, adding: None, error: None, _task: Some(task) });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Adds one of gh's accounts once the host confirms its token; kept only
+    /// if the sheet is still open (Cancel drops the task).
+    fn add_gh(&mut self, login: host::gh_cli::GhLogin, cx: &mut Context<Self>) {
+        let Some(g) = self.gh_sheet.as_mut() else { return };
+        if g.adding.is_some() {
+            return;
+        }
+        g.adding = Some((login.host.clone(), login.login.clone()));
+        g.error = None;
+        g._task = Some(cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { accounts::gh::add(&login) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(g) = this.gh_sheet.as_mut() {
+                    g.adding = None;
+                    g.error = r.err();
+                }
+                cx.refresh_windows();
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
     fn sign_out(&mut self, account: HostAccount, cx: &mut Context<Self>) {
         self.account_error = accounts::sign_out(&account).err();
         cx.refresh_windows();
@@ -434,7 +493,11 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .child(text(a.username.clone(), 13., p.text))
-                .child(text(format!("{} · {}{}", accounts::kind_title(a.kind), a.host, if a.ssh_key.is_some() { " · SSH key" } else { "" }), 11., p.secondary));
+                .child(text(
+                    format!("{} · {}{}{}", accounts::kind_title(a.kind), a.host, if a.method == host::AuthMethod::GhCli { " · from gh" } else { "" }, if a.ssh_key.is_some() { " · SSH key" } else { "" }),
+                    11.,
+                    p.secondary,
+                ));
             c = c
                 .child(
                     div()
@@ -467,6 +530,19 @@ impl SettingsView {
                 .child(div().flex_1())
                 .child(super::sheets::push_button("add-token", "Add Token…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(window, cx)))),
         )
+        .when(self.gh_installed, |c| {
+            c.child(separator(f)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_h(px(40.))
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .child(text("The GitHub CLI (gh) is installed.", 13., p.text))
+                    .child(div().flex_1())
+                    .child(super::sheets::push_button("use-gh", "Use gh Login…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_gh_sheet(window, cx)))),
+            )
+        })
         .children(self.account_error.clone().map(|e| div().px(px(10.)).pb(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
         .child(separator(f))
         .child(note(
@@ -480,6 +556,86 @@ impl SettingsView {
         ))
     }
 
+    /// Use gh Login over the Settings window.
+    fn gh_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let g = self.gh_sheet.as_ref()?;
+        let small = |t: String, c| text(t, 11., c).line_height(px(14.));
+        let mut list = div().flex().flex_col().gap(px(2.));
+        match &g.logins {
+            None => list = list.child(div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small("Asking gh for its sign-ins…".into(), p.secondary))),
+            Some(l) if l.is_empty() && g.error.is_none() => list = list.child(small("gh isn't signed in anywhere. Run gh auth login in a terminal first.".into(), p.secondary)),
+            Some(l) => {
+                let have = accounts::all();
+                for (i, login) in l.iter().enumerate() {
+                    let id = HostAccount::new(&login.host, HostKind::Github, &login.login, host::AuthMethod::GhCli, None).id();
+                    let added = have.iter().any(|a| a.id().eq_ignore_ascii_case(&id) && a.method == host::AuthMethod::GhCli);
+                    let busy = g.adding.as_ref().is_some_and(|(h, n)| *h == login.host && *n == login.login);
+                    let ok = login.problem.is_none() && !added && g.adding.is_none();
+                    let label = if added { "Added" } else if busy { "Adding…" } else { "Add" };
+                    let l2 = login.clone();
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_h(px(38.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(text(login.login.clone(), 13., p.text))
+                                    .child(match &login.problem {
+                                        Some(e) => small(e.clone(), p.deleted),
+                                        None => small(format!("GitHub · {}{}", login.host, if login.active { " · active in gh" } else { "" }), p.secondary),
+                                    }),
+                            )
+                            .child(div().flex_1())
+                            .child(super::sheets::push_button("gh-add", label, false, ok, p).id(("gh-add", i)).when(ok, |b| b.on_click(cx.listener(move |this, _, _, cx| this.add_gh(l2.clone(), cx))))),
+                    );
+                }
+            }
+        }
+        let card = div()
+            .id("gh-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text("Use gh Login", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(list)
+            .child(small("git-cowork keeps no copy of the token: it asks gh for the current one each time. If you sign out of gh, sign out here too.".into(), p.secondary))
+            .children(g.error.clone().map(|e| small(e, p.deleted)))
+            .child(
+                div().flex().child(div().flex_1()).child(super::sheets::push_button("gh-done", "Done", true, true, p).on_click(cx.listener(|this, _, _, cx| {
+                    this.gh_sheet = None;
+                    cx.notify();
+                }))),
+            );
+        Some(
+            div()
+                .id("gh-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
     /// CreateSSHKeySheet over the Settings window.
     fn key_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let k = self.key_sheet.as_ref()?;
@@ -488,7 +644,7 @@ impl SettingsView {
         let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
         let ssh_host = git_cowork_core::host::ssh_key::ssh_host(&a.host).to_string();
         let needs = k.error.as_ref().is_some_and(|e| e.needs_sign_in);
-        let page = (needs && a.method != git_cowork_core::host::AuthMethod::Oauth).then(|| host::new_token_page(a.kind, &a.host)).flatten();
+        let page = (needs && a.method == git_cowork_core::host::AuthMethod::Token).then(|| host::new_token_page(a.kind, &a.host)).flatten();
         let (kind, h) = (a.kind, a.host.clone());
         let buttons = div()
             .flex()
@@ -818,7 +974,7 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row("Reopen repositories at launch", switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p));
         let accounts_card = self.accounts_card(&f, &p, cx);
-        let sheet = self.token_sheet_view(&f, &p, cx).or_else(|| self.browser_sheet_view(&p, cx)).or_else(|| self.key_sheet_view(&p, cx));
+        let sheet = self.token_sheet_view(&f, &p, cx).or_else(|| self.browser_sheet_view(&p, cx)).or_else(|| self.key_sheet_view(&p, cx)).or_else(|| self.gh_sheet_view(&p, cx));
         let apps = card(&f)
             .child(row("Editor", field(&self.editor), &p))
             .child(separator(&f))
@@ -871,7 +1027,7 @@ impl Render for SettingsView {
             .track_focus(&self.focus)
             // Esc closes an open sheet (SheetScaffold's Cancel).
             .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
-                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() {
+                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || this.gh_sheet.take().is_some() {
                     cx.notify();
                 }
             }))

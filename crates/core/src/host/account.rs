@@ -76,6 +76,9 @@ pub enum AuthMethod {
     Oauth,
     /// Pasted personal access token.
     Token,
+    /// The GitHub CLI's sign-in (Linux only): no token of its own, `gh`
+    /// hands out its current one on every use (see `gh_cli`).
+    GhCli,
 }
 
 impl AuthMethod {
@@ -83,6 +86,7 @@ impl AuthMethod {
         match self {
             AuthMethod::Oauth => "oauth",
             AuthMethod::Token => "token",
+            AuthMethod::GhCli => "gh-cli",
         }
     }
 
@@ -90,6 +94,7 @@ impl AuthMethod {
         match s {
             "oauth" => Some(AuthMethod::Oauth),
             "token" => Some(AuthMethod::Token),
+            "gh-cli" => Some(AuthMethod::GhCli),
             _ => None,
         }
     }
@@ -323,6 +328,7 @@ mod tests {
         let list = vec![
             account("a", "github.com", Some("/k")),
             HostAccount::new("gitlab.com", HostKind::Gitlab, "b", AuthMethod::Oauth, None),
+            HostAccount::new("github.com", HostKind::Github, "c", AuthMethod::GhCli, None),
         ];
         assert_eq!(accounts_from_json(&accounts_to_json(&list)), list);
         let mixed = r#"[{"host":"x.org","kind":"svn","username":"a","method":"token"},

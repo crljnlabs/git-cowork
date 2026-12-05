@@ -4,7 +4,9 @@
 //! The account list (no secrets) is `$XDG_CONFIG_HOME/git-cowork/accounts.json`,
 //! in the Mac's JSON form. Tokens live only in the desktop keyring (the
 //! Secret Service, through libsecret's `secret-tool`). Without a keyring
-//! nothing is saved: there is no file fallback.
+//! nothing is saved: there is no file fallback. Accounts taken over from the
+//! GitHub CLI (Linux addition) keep no token here: `gh` hands out its
+//! current one on every use.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -111,6 +113,9 @@ pub fn sign_out(account: &HostAccount) -> Result<(), String> {
 /// keyring is read again inside the lock, so a caller that waited gets what
 /// the first one stored.
 pub fn tokens(account: &HostAccount) -> Result<Option<TokenSet>, String> {
+    if account.method == AuthMethod::GhCli {
+        return gh::token(&account.host, &account.username).map(|t| Some(TokenSet::new(&t)));
+    }
     static LOCKS: Mutex<Option<HashMap<String, Arc<Mutex<()>>>>> = Mutex::new(None);
     let read = || -> Result<Option<TokenSet>, String> { Ok(keyring::lookup(account)?.and_then(|t| TokenSet::from_json(&t))) };
     let Some(t) = read()? else { return Ok(None) };
@@ -277,6 +282,92 @@ pub fn repos(account: &HostAccount) -> Result<Vec<host::HostRepo>, String> {
         request = host::next_page_request(resp.header("link"), account.kind, h, &token);
     }
     Ok(found)
+}
+
+/// The GitHub CLI (`gh`), for accounts taken over from it.
+pub mod gh {
+    use super::*;
+    use git_cowork_core::host::gh_cli::{self, GhLogin};
+    use std::time::{Duration, Instant};
+
+    pub fn installed() -> bool {
+        std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("gh").is_file()))
+    }
+
+    /// Runs gh without prompts; stdout, or its error. Gives up after
+    /// `secs` (a keyring that waits for an unlock dialog).
+    fn run(args: &[&str], secs: u64) -> Result<String, String> {
+        let mut child = Command::new("gh")
+            .args(args)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("NO_COLOR", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "The GitHub CLI (gh) isn't installed.".to_string() } else { format!("Couldn't start gh: {e}") })?;
+        let read = |mut r: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut t = String::new();
+                let _ = r.read_to_string(&mut t);
+                t
+            })
+        };
+        let out = read(Box::new(child.stdout.take().expect("piped")));
+        let reader = read(Box::new(child.stderr.take().expect("piped")));
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("gh didn't answer in time.".into());
+                }
+            }
+        };
+        let text = out.join().unwrap_or_default();
+        let err = reader.join().unwrap_or_default();
+        if status.success() { Ok(text) } else { Err(err.trim().to_string()) }
+    }
+
+    /// gh's accounts, from `gh auth status --json hosts` (asks each host).
+    pub fn logins() -> Result<Vec<GhLogin>, String> {
+        run(&["auth", "status", "--json", "hosts"], 30).map(|j| gh_cli::parse_status(&j)).map_err(|e| if e.is_empty() { "gh couldn't list its sign-ins.".into() } else { e })
+    }
+
+    /// The current token of `login` on `host`; gh renews it if needed.
+    pub fn token(host: &str, login: &str) -> Result<String, String> {
+        let t = run(&gh_cli::token_args(host, login), 15).map_err(|e| {
+            let why = if e.is_empty() { String::new() } else { format!(" ({e})") };
+            format!("The GitHub CLI has no sign-in for {login} on {host}{why}. Run gh auth login, or sign out here.")
+        })?;
+        let t = t.trim().to_string();
+        if t.is_empty() || t.contains(char::is_whitespace) {
+            return Err(format!("The GitHub CLI gave no token for {login} on {host}."));
+        }
+        Ok(t)
+    }
+
+    /// Adds gh's `login` as an account: the host must confirm the token is
+    /// that user's. Nothing goes to the keyring; an older token of the same
+    /// account there is removed.
+    pub fn add(l: &GhLogin) -> Result<(), String> {
+        let token = token(&l.host, &l.login)?;
+        let name = username(HostKind::Github, &l.host, &token)?;
+        if !name.eq_ignore_ascii_case(&l.login) {
+            return Err(format!("{} says the GitHub CLI's token belongs to {name}, not {}.", l.host, l.login));
+        }
+        let mut account = HostAccount::new(&l.host, HostKind::Github, &name, AuthMethod::GhCli, None);
+        let list = all();
+        if let Some(old) = list.iter().find(|a| a.id() == account.id()) {
+            account.ssh_key = old.ssh_key.clone();
+        }
+        let _ = keyring::clear(&account);
+        save(host::adding(&list, account))
+    }
 }
 
 /// AccountError.noToken.

@@ -14,6 +14,7 @@ pub mod api;
 pub mod ci;
 pub mod credentials;
 pub mod device_flow;
+pub mod gh_cli;
 pub mod pulls;
 pub mod releases;
 pub mod repo_accounts;

@@ -180,10 +180,14 @@ impl HostStatus {
             let token = match token {
                 Ok(Some(t)) => t.access,
                 Ok(None) | Err(_) => {
-                    let host = account.host.clone();
+                    // The keyring's or gh's own reason when there is one.
+                    let message = match token {
+                        Err(e) if !e.is_empty() => e,
+                        _ => accounts::no_token(&account.host),
+                    };
                     this.update(cx, |s, cx| {
                         s.running = false;
-                        s.fail(Problem(accounts::no_token(&host), true), false, cx);
+                        s.fail(Problem(message, true), false, cx);
                     });
                     return;
                 }

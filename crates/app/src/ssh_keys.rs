@@ -165,6 +165,8 @@ fn upload(public_key: &str, account: &HostAccount, token: &str) -> Result<(), Ke
         AddKeyResult::MissingScope => {
             let fix = if account.method == AuthMethod::Oauth {
                 "Sign in again to allow it.".to_string()
+            } else if account.method == AuthMethod::GhCli {
+                format!("Run gh auth refresh --hostname {} --scopes admin:public_key in a terminal, then try again.", account.host)
             } else {
                 format!("Make a new token with the scopes {} and add it with Add Token.", accounts::scopes_hint(account.kind))
             };
