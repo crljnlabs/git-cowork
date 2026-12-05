@@ -52,6 +52,46 @@ pub struct HistoryView {
     stash_contents: Option<(String, git_cowork_core::stash::StashContents)>,
     /// An open "Are you sure?" alert.
     confirm: Option<parts::Confirm>,
+    /// What Ctrl+Z takes back (RepoModel.lastUndo).
+    last_undo: Option<git_cowork_core::undo::UndoRecord>,
+    /// Column widths the user chose (RepoView's @AppStorage), and whether
+    /// the sidebar shows. The drawn widths come from `fitted`.
+    sidebar_ideal: f32,
+    inspector_ideal: f32,
+    sidebar_visible: bool,
+    /// Width the inspector got in the last layout (for ViewThatFits-like choices).
+    inspector_w: f32,
+}
+
+/// RepoView.Layout: column widths, close to GitKraken's defaults.
+mod layout {
+    pub const SIDEBAR_MIN: f32 = 220.;
+    pub const SIDEBAR_IDEAL: f32 = 300.;
+    pub const SIDEBAR_MAX: f32 = 440.;
+    pub const CENTER_MIN: f32 = 480.;
+    pub const INSPECTOR_MIN: f32 = 320.;
+    pub const INSPECTOR_IDEAL: f32 = 440.;
+    pub const INSPECTOR_MAX: f32 = 680.;
+}
+
+/// RepoView.fitted: the center keeps its minimum; sidebar and inspector give
+/// up room in proportion, down to their own minimums.
+fn fitted(total: f32, sidebar: f32, inspector: f32, sidebar_visible: bool) -> (f32, f32) {
+    use layout::*;
+    let dividers = if sidebar_visible { 2. } else { 1. };
+    let room = (total - CENTER_MIN - dividers).max(0.);
+    let mut s = if sidebar_visible { sidebar.clamp(SIDEBAR_MIN, SIDEBAR_MAX) } else { 0. };
+    let mut i = inspector.clamp(INSPECTOR_MIN, INSPECTOR_MAX);
+    let excess = s + i - room;
+    let give = if sidebar_visible { s - SIDEBAR_MIN } else { 0. } + (i - INSPECTOR_MIN);
+    if excess > 0. && give > 0. {
+        let share = (excess / give).min(1.);
+        if sidebar_visible {
+            s -= (s - SIDEBAR_MIN) * share;
+        }
+        i -= (i - INSPECTOR_MIN) * share;
+    }
+    (s, i)
 }
 
 /// What to show at start (for snapshots): --select N|wip, --diff PATH[:staged].
@@ -63,10 +103,12 @@ pub struct Start {
     pub select_worktree: bool,
     /// Select the newest stash's row.
     pub select_stash: bool,
+    /// Open the "Discard All" alert (snapshots of the overlay).
+    pub ask_discard: bool,
     pub diff: Option<(String, bool)>,
 }
 
-actions!(history, [SelectPrev, SelectNext, ToggleAppearance, CloseDiff]);
+actions!(history, [SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm]);
 
 /// Rows for `repo`: its commits plus the WIP rows of this and other worktrees.
 fn build_rows(repo: &Repo) -> HistoryRows {
@@ -185,9 +227,18 @@ impl HistoryView {
             wt_task: None,
             stash_contents: None,
             confirm: None,
+            last_undo: None,
+            sidebar_ideal: layout::SIDEBAR_IDEAL,
+            inspector_ideal: layout::INSPECTOR_IDEAL,
+            sidebar_visible: true,
+            inspector_w: layout::INSPECTOR_IDEAL,
         };
         if let Some(h) = first {
             view.select(h, cx);
+        }
+        if start.ask_discard {
+            let files = view.repo.status.unstaged_and_untracked();
+            view.discard(files, cx);
         }
         if let Some((path, staged)) = start.diff {
             let st = &view.repo.status;
@@ -334,6 +385,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNext, Some("History")),
         KeyBinding::new("ctrl-shift-d", ToggleAppearance, Some("History")),
         KeyBinding::new("escape", CloseDiff, Some("History")),
+        KeyBinding::new("ctrl-z", Undo, Some("History")),
+        KeyBinding::new("enter", Confirm, Some("History")),
     ]);
 }
 
@@ -356,6 +409,9 @@ fn text(s: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
+        let total = f32::from(window.viewport_size().width);
+        let (sidebar_w, inspector_w) = fitted(total, self.sidebar_ideal, self.inspector_ideal, self.sidebar_visible);
+        self.inspector_w = inspector_w;
         div()
             .id("history-root")
             .key_context("History")
@@ -364,6 +420,8 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::toggle_appearance))
             .on_action(cx.listener(Self::close_diff_action))
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_yes(window, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -371,18 +429,19 @@ impl Render for HistoryView {
             .text_size(px(13.))
             .text_color(p.text)
             .bg(p.content)
-            .child(self.toolbar(&p))
+            .child(self.toolbar(&p, cx))
             .child(self.tabbar(&p))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.sidebar(&p, cx))
-                    .child(hairline_v(&p))
+                    .when(self.sidebar_visible, |d| {
+                        d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, cx))).child(hairline_v(&p))
+                    })
                     .child(if self.open_diff.is_some() { self.diff_pane(&p, cx) } else { self.table(&p, cx).into_any_element() })
                     .child(hairline_v(&p))
-                    .child(self.inspector(&p, window, cx)),
+                    .child(div().w(px(inspector_w)).flex_none().h_full().child(self.inspector(&p, window, cx))),
             )
             .child(self.statusbar(&p))
             .relative()
@@ -393,7 +452,7 @@ impl Render for HistoryView {
 impl HistoryView {
     // ------------------------------------------------------------ toolbar
 
-    fn toolbar(&self, p: &Palette) -> impl IntoElement {
+    fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let picker = |label: &'static str, value: String| {
             div()
                 .flex()
@@ -463,7 +522,19 @@ impl HistoryView {
             .bg(p.toolbar)
             .border_b_1()
             .border_color(p.separator)
-            .child(div().p(px(5.)).rounded(px(6.)).hover(|s| s.bg(p.hover)).child(icon("panel-left", 17., p.secondary)))
+            .child(
+                div()
+                    .id("toggle-sidebar")
+                    .p(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sidebar_visible = !this.sidebar_visible;
+                        cx.notify();
+                    }))
+                    .child(icon("panel-left", 17., p.secondary)),
+            )
             .child(picker("repository", self.repo.name.clone()))
             .child(icon("chevron-right", 12., p.tertiary))
             .child(picker("branch", self.repo.head_branch.clone()))
@@ -713,7 +784,7 @@ impl HistoryView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(m::SIDEBAR))
+            .w_full()
             .h_full()
             .bg(p.sidebar)
             .child(filter)
@@ -1287,7 +1358,7 @@ impl HistoryView {
             Some(HistoryRow::Stash(i)) => return self.stash_panel(i, p, cx),
             None => {
                 return div()
-                    .w(px(m::INSPECTOR))
+                    .w_full()
                     .flex_none()
                     .flex()
                     .child(changes::empty_state("git-commit-horizontal", "Select a commit", None, p))
@@ -1344,7 +1415,7 @@ impl HistoryView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(m::INSPECTOR))
+            .w_full()
             .h_full()
             .bg(p.content)
             .child(header)

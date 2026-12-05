@@ -14,6 +14,7 @@ use gpui_kit::*;
 use git_cowork_core::diff::{DiffDocument, Kind};
 use git_cowork_core::run::GitError;
 use git_cowork_core::status::{self, Area, FileChange, HunkAction, WorkingStatus};
+use git_cowork_core::undo;
 
 use super::{HistoryView, icon, text};
 use crate::theme::{self, Palette, alpha, blend, metrics as m};
@@ -99,11 +100,11 @@ impl HistoryView {
     // ------------------------------------------------------------ actions
 
     /// Runs `job` on a background thread, then reloads and reports a failure.
-    pub(super) fn run_git(
+    pub(super) fn run_git<T: Send + 'static>(
         &mut self,
         refresh: Refresh,
-        job: impl FnOnce(&std::path::Path) -> Result<(), GitError> + Send + 'static,
-        after: impl FnOnce(&mut HistoryView, bool, &mut Window, &mut Context<HistoryView>) + 'static,
+        job: impl FnOnce(&std::path::Path) -> Result<T, GitError> + Send + 'static,
+        after: impl FnOnce(&mut HistoryView, Option<T>, &mut Window, &mut Context<HistoryView>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -118,11 +119,14 @@ impl HistoryView {
             let r = cx.background_executor().spawn(async move { job(&root) }).await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                let ok = r.is_ok();
-                if let Err(e) = r {
-                    this.error = Some(e.message);
-                }
-                after(this, ok, window, cx);
+                let value = match r {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        this.error = Some(e.message);
+                        None
+                    }
+                };
+                after(this, value, window, cx);
                 this.refresh(refresh, cx);
             })
             .ok();
@@ -147,6 +151,66 @@ impl HistoryView {
         self.run_git(Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
     }
 
+    /// RepoActions.discard: asks, saves the files in a snapshot commit, then
+    /// restores / cleans them. Undo brings them back.
+    pub(super) fn discard(&mut self, files: Vec<FileChange>, cx: &mut Context<Self>) {
+        if !files.iter().any(|f| f.area != Area::Conflicted) {
+            return;
+        }
+        let names = if files.len() == 1 { files[0].path.clone() } else { format!("{} files", files.len()) };
+        self.ask(
+            format!("Discard changes to {names}?"),
+            "Undo (Ctrl+Z) brings them back until you edit them again, commit or switch branches.".into(),
+            "Discard",
+            move |this, window, cx| {
+                let st = this.repo.status.clone();
+                this.run_git(
+                    Refresh::Status,
+                    move |root| undo::discard_with_undo(root, &files, &st),
+                    |this, record, _, _| {
+                        if let Some(r) = record.flatten() {
+                            this.last_undo = Some(r);
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            },
+            cx,
+        );
+    }
+
+    /// HunkStaging.confirmDiscard: no snapshot for a single hunk.
+    fn confirm_discard_hunk(&mut self, hunk: usize, cx: &mut Context<Self>) {
+        let Some(open) = self.open_diff.as_ref() else { return };
+        let Some(doc) = open.doc.clone() else { return };
+        let name = open.target.file().file_name().to_string();
+        let lines = doc.new_range_of_hunk(hunk).map(|(a, b)| format!(" (lines {a}–{b})")).unwrap_or_default();
+        self.ask(
+            "Discard this hunk?".into(),
+            format!("Removes the change in {name}{lines} from the working copy. This can't be undone."),
+            "Discard Hunk",
+            move |this, window, cx| this.hunk_action(hunk, HunkAction::Discard, window, cx),
+            cx,
+        );
+    }
+
+    /// Edit > Undo: checks the last record against the repo now, then runs it.
+    pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(record) = self.last_undo.clone() else { return };
+        self.run_git(
+            Refresh::All,
+            move |root| undo::undo(root, &record),
+            |this, done, _, _| {
+                if done.is_some() {
+                    this.last_undo = None;
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     fn hunk_action(&mut self, hunk: usize, action: HunkAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.open_diff.as_ref().and_then(|d| d.doc.clone()) else { return };
         self.run_git(Refresh::Status, move |root| status::apply_hunk(root, &doc, hunk, action), |_, _, _, _| {}, window, cx);
@@ -166,10 +230,11 @@ impl HistoryView {
                 if all {
                     status::stage_all(root)?;
                 }
-                status::commit(root, &msg, amend)
+                undo::commit_with_undo(root, &msg, amend)
             },
-            |this, ok, window, cx| {
-                if ok {
+            |this, record, window, cx| {
+                if let Some(record) = record {
+                    this.last_undo = record;
                     this.composer.summary.update(cx, |s, cx| s.clean(window, cx));
                     this.composer.description.update(cx, |s, cx| s.clean(window, cx));
                     this.composer.amend = false;
@@ -412,8 +477,7 @@ impl HistoryView {
                 let actions: Vec<HunkAction> = match (&open.target, d.supports_hunk_actions()) {
                     (DiffTarget::Working(f), true) if f.old_path.is_none() && f.status != status::FileStatus::TypeChanged => {
                         match f.area {
-                            // Discard Hunk needs the Mac's confirmation and undo snapshot; not yet.
-                            Area::Unstaged => vec![HunkAction::Stage],
+                            Area::Unstaged => vec![HunkAction::Discard, HunkAction::Stage],
                             Area::Staged => vec![HunkAction::Unstage],
                             _ => vec![],
                         }
@@ -494,7 +558,7 @@ impl HistoryView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(m::INSPECTOR))
+            .w_full()
             .h_full()
             .bg(p.content)
             .child(header)
@@ -511,11 +575,21 @@ impl HistoryView {
             DiffTarget::Working(f) => Some(f.clone()),
             _ => None,
         });
-        let stage_all = (!unstaged.is_empty()).then(|| {
-            action_button("stage-all", "Stage All Changes", Some("plus"), p.added, p)
-                .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx)))
-                .into_any_element()
-        });
+        let discard_files = unstaged.clone();
+        let wide = self.inspector_w >= 400.;
+        let stage_all: Vec<AnyElement> = if unstaged.is_empty() {
+            vec![]
+        } else {
+            vec![
+                // ViewThatFits: shorter titles when the panel is narrow.
+                action_button("discard-all", if wide { "Discard All" } else { "Discard" }, Some("trash-2"), p.deleted, p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.discard(discard_files.clone(), cx)))
+                    .into_any_element(),
+                action_button("stage-all", if wide { "Stage All Changes" } else { "Stage All" }, Some("plus"), p.added, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx)))
+                    .into_any_element(),
+            ]
+        };
         let unstage_all = (!st.staged.is_empty()).then(|| {
             action_button("unstage-all", "Unstage All", Some("minus"), p.deleted, p)
                 .on_click(cx.listener(|this, _, window, cx| this.unstage_all(window, cx)))
@@ -565,7 +639,7 @@ impl HistoryView {
         if !st.conflicted.is_empty() {
             list = section("conflicts", "Conflicted files", st.conflicted.clone(), vec![], list);
         }
-        list = section("unstaged", "Unstaged files", unstaged, stage_all.into_iter().collect(), list);
+        list = section("unstaged", "Unstaged files", unstaged, stage_all, list);
         list = section("staged", "Staged files", st.staged.clone(), unstage_all.into_iter().collect(), list);
         list
     }
@@ -774,6 +848,8 @@ impl HistoryView {
     /// "Open Here": this window switches to the worktree.
     fn open_worktree_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.open_diff = None;
+        // Another repository: the undo belongs to this one.
+        self.last_undo = None;
         self.busy = true;
         cx.notify();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
@@ -890,7 +966,7 @@ impl HistoryView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(m::INSPECTOR))
+            .w_full()
             .h_full()
             .bg(p.content)
             .child(header)
@@ -1009,7 +1085,13 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
                         .when(!busy, |d| {
                             d.cursor_pointer()
                                 .hover(|s| s.bg(blend(p.content, tint, 0.18)))
-                                .on_click(cx.listener(move |this, _, window, cx| this.hunk_action(hunk, a, window, cx)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if a == HunkAction::Discard {
+                                        this.confirm_discard_hunk(hunk, cx);
+                                    } else {
+                                        this.hunk_action(hunk, a, window, cx);
+                                    }
+                                }))
                         })
                         .child(
                             text(title, 11., if busy { p.tertiary } else { p.readable_tint(tint) }).font_weight(FontWeight::MEDIUM),

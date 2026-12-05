@@ -15,8 +15,6 @@ pub mod metrics {
     pub const TOOLBAR: f32 = 52.0;
     pub const TABBAR: f32 = 32.0;
     pub const STATUSBAR: f32 = 24.0;
-    pub const SIDEBAR: f32 = 230.0;
-    pub const INSPECTOR: f32 = 330.0;
     /// Gap between blocks of a panel (Theme.Metrics.sectionGap).
     pub const SECTION_GAP: f32 = 16.0;
 }

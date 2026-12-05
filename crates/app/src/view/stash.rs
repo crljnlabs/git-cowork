@@ -125,7 +125,7 @@ impl HistoryView {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(m::INSPECTOR))
+            .w_full()
             .h_full()
             .bg(p.content)
             .child(header)

@@ -39,6 +39,7 @@ fn main() {
         select_wip: select.as_deref() == Some("wip"),
         select_worktree: select.as_deref() == Some("worktree"),
         select_stash: select.as_deref() == Some("stash"),
+        ask_discard: args.iter().any(|a| a == "--ask-discard"),
         diff: arg("--diff").map(|d| match d.strip_suffix(":staged") {
             Some(p) => (p.to_string(), true),
             None => (d, false),
