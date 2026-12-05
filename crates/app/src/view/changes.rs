@@ -805,6 +805,7 @@ impl HistoryView {
         let toggled = f.clone();
         let menu_file = f.clone();
         let hover_id = id.clone();
+        let menu_target = target.clone();
         div()
             .id(id)
             .flex()
@@ -826,15 +827,17 @@ impl HistoryView {
                 }
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.open_diff(target.clone(), cx)))
-            .when(editable, |d| {
-                d.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        let items = this.file_menu(std::slice::from_ref(&menu_file), None);
-                        this.open_menu(ev.position, items, cx);
-                    }),
-                )
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let items = match &menu_target {
+                        _ if editable => this.file_menu(std::slice::from_ref(&menu_file), None),
+                        DiffTarget::Worktree { path, file } => worktree_file_menu(path, file, menu_target.clone()),
+                        _ => vec![],
+                    };
+                    this.open_menu(ev.position, items, cx);
+                }),
+            )
             .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 11., col)))
             .child(
                 div()
@@ -1064,6 +1067,7 @@ impl HistoryView {
 
         let here = path.clone();
         let new_window = path.clone();
+        let more = path.clone();
         let info = div()
             .flex()
             .flex_col()
@@ -1086,7 +1090,16 @@ impl HistoryView {
                     .child(
                         neutral_button("wt-open-here", "Open Here", p)
                             .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    // WorktreePanel: the "More" menu (ellipsis.circle).
+                    .child(chrome_button("wt-more", "circle-ellipsis", true, p).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_menu(ev.position, worktree_more_menu(&more), cx);
+                        }),
+                    )),
             );
 
         let body: AnyElement = match status {
@@ -1340,6 +1353,45 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
                 .into_any_element()
         }
     }
+}
+
+/// WorktreePanel's "More" menu for the worktree at `path`.
+fn worktree_more_menu(path: &std::path::Path) -> Vec<super::menu::MenuItem> {
+    use super::menu::MenuItem;
+    let (t, e, f, c) = (path.to_path_buf(), path.to_path_buf(), path.to_path_buf(), path.to_string_lossy().into_owned());
+    vec![
+        MenuItem::new("Open in Terminal", move |this, _, cx| {
+            if let Err(err) = crate::external::open_terminal(&t) {
+                this.inform("Couldn't open a terminal".into(), err, cx);
+            }
+        }),
+        MenuItem::new("Open in Editor", move |this, _, cx| {
+            if let Err(err) = crate::external::open_editor(&e, &e) {
+                this.inform("Couldn't open the editor".into(), err, cx);
+            }
+        }),
+        MenuItem::new("Show in Files", move |_, _, _| {
+            let _ = crate::external::open(&f.to_string_lossy());
+        }),
+        MenuItem::Divider,
+        MenuItem::new("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(c.clone()))),
+    ]
+}
+
+/// WorktreePanel.fileList's context menu: a file of another worktree.
+fn worktree_file_menu(root: &std::path::Path, file: &FileChange, target: DiffTarget) -> Vec<super::menu::MenuItem> {
+    use super::menu::MenuItem;
+    let (dir, full, copy) = (root.to_path_buf(), root.join(&file.path), file.path.clone());
+    vec![
+        MenuItem::new("Show Diff", move |this, _, cx| this.open_diff(target.clone(), cx)),
+        MenuItem::new("Open in Editor", move |this, _, cx| {
+            if let Err(err) = crate::external::open_editor(&dir, &full) {
+                this.inform("Couldn't open the editor".into(), err, cx);
+            }
+        }),
+        MenuItem::Divider,
+        MenuItem::new("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+    ]
 }
 
 /// DiffCanvasInput: a row that takes part in the selection (click,
