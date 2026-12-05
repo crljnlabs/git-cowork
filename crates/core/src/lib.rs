@@ -5,5 +5,6 @@
 pub mod diff;
 pub mod git;
 pub mod graph;
+pub mod history;
 pub mod run;
 pub mod status;

@@ -76,8 +76,55 @@ pub struct Repo {
     pub remote_names: Vec<String>,
     pub tags: usize,
     pub stashes: usize,
-    /// Path, branch and number of uncommitted files.
-    pub worktrees: Vec<(PathBuf, String, usize)>,
+    pub worktrees: Vec<Worktree>,
+}
+
+/// One entry of `git worktree list --porcelain` (Parsers.parseWorktrees),
+/// plus its number of changed files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub is_bare: bool,
+    pub is_locked: bool,
+    pub is_prunable: bool,
+    /// The first entry.
+    pub is_main: bool,
+    pub changes: usize,
+}
+
+pub fn parse_worktrees(output: &str) -> Vec<Worktree> {
+    let mut out: Vec<Worktree> = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    let flush = |cur: &mut Option<Worktree>, out: &mut Vec<Worktree>| {
+        if let Some(mut w) = cur.take() {
+            w.is_main = out.is_empty();
+            out.push(w);
+        }
+    };
+    for line in output.split('\n') {
+        if line.is_empty() {
+            flush(&mut cur, &mut out);
+        } else if let Some(p) = line.strip_prefix("worktree ") {
+            flush(&mut cur, &mut out);
+            cur = Some(Worktree { path: PathBuf::from(p), ..Default::default() });
+        } else if let Some(w) = cur.as_mut() {
+            if let Some(h) = line.strip_prefix("HEAD ") {
+                w.head = Some(h.to_string());
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                w.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+            } else if line == "bare" {
+                w.is_bare = true;
+            } else if line.starts_with("locked") {
+                w.is_locked = true;
+            } else if line.starts_with("prunable") {
+                w.is_prunable = true;
+            }
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -160,24 +207,15 @@ impl Repo {
         let tags = git(&path, &["for-each-ref", "--format=x", "refs/tags"]).lines().count();
         let stashes = git(&path, &["stash", "list"]).lines().count();
 
-        let mut worktrees = Vec::new();
-        let mut current_path: Option<PathBuf> = None;
-        for line in git(&path, &["worktree", "list", "--porcelain"]).lines() {
-            if let Some(p) = line.strip_prefix("worktree ") {
-                current_path = Some(PathBuf::from(p));
-            } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
-                if let Some(p) = current_path.take() {
-                    worktrees.push((p, b.to_string(), 0));
-                }
-            } else if line == "detached" {
-                if let Some(p) = current_path.take() {
-                    worktrees.push((p, "(detached)".into(), 0));
-                }
-            }
-        }
-
+        let mut worktrees = parse_worktrees(&git(&path, &["worktree", "list", "--porcelain"]));
         for wt in &mut worktrees {
-            wt.2 = git(&wt.0, &["status", "--porcelain"]).lines().count();
+            wt.changes = if wt.path == path {
+                status.change_count()
+            } else if wt.is_bare || wt.is_prunable {
+                0
+            } else {
+                WorkingStatus::load(&wt.path).change_count()
+            };
         }
 
         Repo {
@@ -236,16 +274,16 @@ impl Repo {
                 });
             }
         }
-        if section(&mut out, "worktrees", "Worktrees", "layers", self.worktrees.len()) {
-            for (i, (path, branch, dirty)) in self.worktrees.iter().enumerate() {
+        if section(&mut out, "worktrees", "Worktrees", "layers", self.worktrees.iter().filter(|w| !w.is_bare).count()) {
+            for wt in self.worktrees.iter().filter(|w| !w.is_bare) {
                 let folder =
-                    (i > 0).then(|| path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-                let current = path == &self.path;
+                    (!wt.is_main).then(|| wt.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+                let current = wt.path == self.path;
                 out.push(SidebarRow::Worktree {
-                    branch: branch.clone(),
+                    branch: wt.branch.clone().unwrap_or_else(|| "(detached)".into()),
                     folder,
                     current,
-                    dirty: *dirty,
+                    dirty: wt.changes,
                     ahead: if current { self.status.ahead } else { 0 },
                 });
             }

@@ -73,6 +73,20 @@ impl Graph {
     pub fn len(&self) -> usize {
         self.rows.len()
     }
+
+    /// Lanes (with colors) entering `row` from the top, by lane: the lines a
+    /// WIP row above this commit draws straight through. Covers both lines
+    /// that end at the commit and spans passing it.
+    pub fn top_lanes(&self, row: usize) -> Vec<(u16, u32)> {
+        let mut out: Vec<(u16, u32)> =
+            self.lines(row).iter().filter(|l| l.from == Anchor::Top).map(|l| (l.from_lane, l.color)).collect();
+        let r = row as u32;
+        let open = self.spans.partition_point(|s| s.start <= r);
+        out.extend(self.spans[..open].iter().filter(|s| s.end >= r).map(|s| (s.lane, s.color)));
+        out.sort_by_key(|x| x.0);
+        out.dedup_by_key(|x| x.0);
+        out
+    }
 }
 
 pub fn layout(commits: &[Commit]) -> Graph {
@@ -291,6 +305,14 @@ mod tests {
             got.sort();
             want.sort();
             assert_eq!(got, want, "row {ix}");
+        }
+        // top_lanes is the reference's top-anchored lines, one per lane
+        // (HistoryTable.wipRowInfo).
+        for (ix, (_, lines)) in want.iter().enumerate() {
+            let mut top: Vec<(u16, u32)> = lines.iter().filter(|l| l.from == Anchor::Top).map(|l| (l.from_lane, l.color)).collect();
+            top.sort_by_key(|x| x.0);
+            top.dedup_by_key(|x| x.0);
+            assert_eq!(g.top_lanes(ix), top, "top lanes of row {ix}");
         }
         // spans_in over a window returns every span that touches it.
         let mid = g.len() / 2;
