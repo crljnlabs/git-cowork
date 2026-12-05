@@ -19,6 +19,17 @@ pub struct LocalBranch {
     pub upstream: Option<String>,
     /// The upstream was deleted on the server.
     pub upstream_gone: bool,
+    /// Commits not on the upstream yet, and the other way round.
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+/// "[ahead 2, behind 1]" → (2, 1); "[gone]" or "" → (0, 0).
+fn track_counts(track: &str) -> (usize, usize) {
+    let count = |word: &str| {
+        track.split([',', '[', ']']).map(str::trim).find_map(|p| p.strip_prefix(word)).and_then(|n| n.trim().parse().ok()).unwrap_or(0)
+    };
+    (count("ahead "), count("behind "))
 }
 
 /// name -> LocalBranch, from one for-each-ref.
@@ -34,6 +45,8 @@ pub fn local_branches(root: &Path) -> HashMap<String, LocalBranch> {
                         target: f[1].to_string(),
                         upstream: (!f[2].is_empty()).then(|| f[2].to_string()),
                         upstream_gone: f[3].contains("gone"),
+                        ahead: track_counts(f[3]).0,
+                        behind: track_counts(f[3]).1,
                     },
                 )
             })
@@ -175,6 +188,14 @@ pub fn remove_worktree(main: &Path, path: &Path, force: bool) -> Result<(), GitE
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tracking_counts() {
+        assert_eq!(super::track_counts("[ahead 2, behind 1]"), (2, 1));
+        assert_eq!(super::track_counts("[behind 3]"), (0, 3));
+        assert_eq!(super::track_counts("[gone]"), (0, 0));
+        assert_eq!(super::track_counts(""), (0, 0));
+    }
+
     use super::*;
 
     #[test]

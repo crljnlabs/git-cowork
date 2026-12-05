@@ -122,6 +122,8 @@ impl HistoryView {
                 v
             }
             SheetKind::RequestReview { branch } => {
+                // "Also open a Pull Request page" starts off.
+                check = false;
                 let base = self.base_branch_name();
                 pick = if base == *branch { String::new() } else { base };
                 let tip = self.repo.branches.get(branch).map(|b| b.target.clone());
@@ -347,6 +349,7 @@ impl HistoryView {
                     body: s.area.as_ref().map(|a| a.read(cx).value().trim().to_string()).unwrap_or_default(),
                     task_id: (!s.task.is_empty()).then(|| s.task.clone()),
                 };
+                let pr_url = if s.check { self.links(None).map(|l| l.new_pull_request_url(&draft.branch, Some(&draft.base))) } else { None };
                 if let Some(s) = self.sheet.as_mut() {
                     s.running = true;
                     s.error = None;
@@ -367,6 +370,9 @@ impl HistoryView {
                                 Ok(()) => {
                                     this.close_sheet(window, cx);
                                     this.show_review(&id, cx);
+                                    if let Some(url) = pr_url.clone() {
+                                        let _ = crate::external::open(&url);
+                                    }
                                 }
                             }
                             cx.notify();
@@ -582,7 +588,14 @@ impl HistoryView {
     fn push_problem(&self, branch: &str) -> Option<String> {
         let local = self.repo.branches.get(branch);
         let on_remote = local.is_some_and(|b| b.upstream.is_some()) || self.repo.remote_names.iter().any(|r| self.repo.remotes.contains(&format!("{r}/{branch}")));
-        (!on_remote).then(|| format!("{branch} isn't on the remote yet. Push it so others can fetch it."))
+        if !on_remote {
+            return Some(format!("{branch} isn't on the remote yet. Push it so others can fetch it."));
+        }
+        match local.map(|b| b.ahead).unwrap_or(0) {
+            0 => None,
+            1 => Some(format!("1 commit on {branch} not pushed yet.")),
+            n => Some(format!("{n} commits on {branch} not pushed yet.")),
+        }
     }
 
     /// New Task (N on the board, + of a column, Ctrl+Shift+T).
@@ -980,6 +993,10 @@ impl HistoryView {
                             ),
                     );
                 }
+                // "Also open a Pull Request page on github.com" (off at first).
+                if let Some(l) = self.links(None) {
+                    body = body.child(checkbox("sheet-open-pr", format!("Also open a {} page on {}", l.pull_request_term(), l.host), s.check, p, cx));
+                }
                 ("Request Review".into(), "Request Review")
             }
             SheetKind::AddWorktree { .. } => {
@@ -1237,7 +1254,7 @@ fn check_box(on: bool, p: &Palette) -> Div {
         .when(on, |d| d.child(icon("check", 11., theme::white(1., 1.))))
 }
 
-fn checkbox(id: &'static str, label: &'static str, on: bool, p: &Palette, cx: &mut Context<HistoryView>) -> Stateful<Div> {
+fn checkbox(id: &'static str, label: impl Into<SharedString>, on: bool, p: &Palette, cx: &mut Context<HistoryView>) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
