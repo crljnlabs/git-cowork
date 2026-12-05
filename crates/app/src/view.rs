@@ -3,6 +3,7 @@
 
 mod board;
 mod changes;
+mod file_list;
 mod cowork;
 mod cowork_parts;
 mod log_panel;
@@ -61,6 +62,8 @@ pub struct HistoryView {
     /// git's message from the last failed action.
     error: Option<String>,
     collapsed_files: HashSet<&'static str>,
+    /// Folder rows closed in tree mode (FileTree ids, "dir:<scope>:<path>").
+    collapsed_folders: HashSet<String>,
     hovered_file: Option<SharedString>,
     action_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
@@ -295,6 +298,7 @@ impl HistoryView {
             busy: false,
             error: None,
             collapsed_files: HashSet::new(),
+            collapsed_folders: HashSet::new(),
             hovered_file: None,
             action_task: None,
             refresh_task: None,
@@ -2083,7 +2087,7 @@ impl HistoryView {
         }));
 
         let files = details.map(|d| d.files.clone()).unwrap_or_default();
-        let files_header = parts::files_header(&files, p);
+        let files_header = parts::files_header(&files, self.file_view_controls(p, cx), p);
         let (id, parent) = (c.id.clone(), c.parents.first().cloned());
         let file_list = self.file_list(
             "files",

@@ -107,7 +107,7 @@ impl HistoryView {
                     .flex_1()
                     .min_h_0()
                     .child(top)
-                    .child(files_header(&c.files, p))
+                    .child(files_header(&c.files, self.file_view_controls(p, cx), p))
                     .child(self.file_list(
                         "stash-files",
                         c.files.clone(),

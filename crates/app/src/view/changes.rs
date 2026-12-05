@@ -581,7 +581,7 @@ impl HistoryView {
             .border_color(p.separator)
             .child(title)
             .child(div().flex_1())
-            .when(n > 0, |d| d.child(segmented(&[("Path", true), ("Tree", false)], p)));
+            .when(n > 0, |d| d.child(self.file_view_controls(p, cx)));
 
         let body: AnyElement = if st.is_clean() {
             empty_state(
@@ -612,10 +612,6 @@ impl HistoryView {
     fn file_lists(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let st = &self.repo.status;
         let unstaged: Vec<FileChange> = st.unstaged_and_untracked();
-        let open = self.open_diff.as_ref().and_then(|d| match &d.target {
-            DiffTarget::Working(f) => Some(f.clone()),
-            _ => None,
-        });
         let discard_files = unstaged.clone();
         let wide = self.inspector_w >= 400.;
         let stage_all: Vec<AnyElement> = if unstaged.is_empty() {
@@ -669,10 +665,7 @@ impl HistoryView {
                     .children(trailing),
             );
             if !collapsed {
-                for f in files {
-                    let target = DiffTarget::Working(f.clone());
-                    list = list.child(self.file_row(f.clone(), target, open.as_ref() == Some(&f), true, p, cx));
-                }
+                list = list.children(self.file_rows(&files, key, true, |f| DiffTarget::Working(f.clone()), p, cx));
             }
             list
         };
@@ -687,6 +680,13 @@ impl HistoryView {
 
     /// FileRow: status icon, grey folder + file name, a hover button.
     pub(super) fn file_row(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.file_row_at(f, target, open, editable, 0, true, p, cx)
+    }
+
+    /// FileRow at a tree `depth`; without `show_directory` only the name
+    /// (tree mode). `editable` rows have the hover button and the file menu.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn file_row_at(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, depth: usize, show_directory: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let (ic, col) = p.status(f.status);
         let id = SharedString::from(format!("file-{:?}-{}", f.area, f.path));
         let hovered = editable && self.hovered_file.as_ref() == Some(&id);
@@ -696,6 +696,7 @@ impl HistoryView {
             _ => ("Stage", p.added, true),
         };
         let toggled = f.clone();
+        let menu_file = f.clone();
         let hover_id = id.clone();
         div()
             .id(id)
@@ -705,6 +706,7 @@ impl HistoryView {
             .h(px(m::ROW))
             .mx(px(-6.))
             .px(px(6.))
+            .pl(px(6. + depth as f32 * 14.))
             .rounded(px(5.))
             .cursor_pointer()
             .when(open, |d| d.bg(p.selection))
@@ -717,6 +719,15 @@ impl HistoryView {
                 }
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.open_diff(target.clone(), cx)))
+            .when(editable, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let items = this.file_menu(std::slice::from_ref(&menu_file), None);
+                        this.open_menu(ev.position, items, cx);
+                    }),
+                )
+            })
             .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 11., col)))
             .child(
                 div()
@@ -725,9 +736,12 @@ impl HistoryView {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .when(!f.directory().is_empty(), |d| d.child(text(format!("{}/", f.directory()), 13., p.secondary).flex_shrink(1.).min_w_0().text_ellipsis_start()))
+                    .when(show_directory && !f.directory().is_empty(), |d| d.child(text(format!("{}/", f.directory()), 13., p.secondary).flex_shrink(1.).min_w_0().text_ellipsis_start()))
                     .child(text(f.file_name().to_string(), 13., p.text).flex_none())
-                    .when_some(f.old_path.clone(), |d, old| d.child(text(format!(" ← {old}"), 13., p.tertiary).truncate())),
+                    .when_some(f.old_path.clone(), |d, old| {
+                        let old = if show_directory { old } else { old.rsplit('/').next().unwrap_or(&old).to_string() };
+                        d.child(text(format!(" ← {old}"), 13., p.tertiary).truncate())
+                    }),
             )
             .when(hovered, |d| {
                 d.child(action_button("row-action", title, None, tint, p).on_click(cx.listener(move |this, _, window, cx| {
@@ -943,7 +957,7 @@ impl HistoryView {
             .child(text("Worktree", 15., p.text).font_weight(FontWeight::SEMIBOLD).flex_none())
             .child(text(name, 13., p.secondary).font_family(theme::MONO).min_w_0().truncate())
             .child(div().flex_1())
-            .when(dirty, |d| d.child(segmented(&[("Path", true), ("Tree", false)], p)));
+            .when(dirty, |d| d.child(self.file_view_controls(p, cx)));
 
         let here = path.clone();
         let new_window = path.clone();
@@ -978,10 +992,6 @@ impl HistoryView {
                 empty_state("circle-check", "No uncommitted changes", Some("Everything in this worktree is committed."), p).into_any_element()
             }
             Some(st) => {
-                let open = self.open_diff.as_ref().and_then(|d| match &d.target {
-                    DiffTarget::Worktree { path: op, file } if *op == path => Some(file.clone()),
-                    _ => None,
-                });
                 let mut list = div().id("wt-files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
                 let unstaged = st.unstaged_and_untracked();
                 for (key, title, files) in [
@@ -995,10 +1005,7 @@ impl HistoryView {
                     let collapsed = self.collapsed_files.contains(key);
                     list = list.child(section_header(key, title, files.len(), collapsed, p, cx));
                     if !collapsed {
-                        for f in files {
-                            let target = DiffTarget::Worktree { path: path.clone(), file: f.clone() };
-                            list = list.child(self.file_row(f.clone(), target, open.as_ref() == Some(&f), false, p, cx));
-                        }
+                        list = list.children(self.file_rows(&files, key, false, |f| DiffTarget::Worktree { path: path.clone(), file: f.clone() }, p, cx));
                     }
                 }
                 list.into_any_element()
@@ -1425,23 +1432,6 @@ fn segment_button(id: &'static str, title: &'static str, on: bool, p: &Palette) 
         .cursor_pointer()
         .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
         .child(text(title, 12., if on { p.text } else { p.secondary }))
-}
-
-pub(super) fn segmented(items: &[(&'static str, bool)], p: &Palette) -> Div {
-    let mut d = div().flex().flex_none().p(px(2.)).rounded(px(7.)).bg(p.control);
-    for &(s, on) in items {
-        d = d.child(
-            div()
-                .px(px(8.))
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .rounded(px(5.))
-                .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
-                .child(text(s, 12., if on { p.text } else { p.secondary })),
-        );
-    }
-    d
 }
 
 pub(super) fn empty_state(ic: &'static str, title: &'static str, message: Option<&'static str>, p: &Palette) -> Div {

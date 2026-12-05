@@ -90,8 +90,8 @@ pub fn change_summary(files: &[FileChange], p: &Palette) -> Div {
     row
 }
 
-/// The bar above a file list: summary left, Path | Tree right (subheaderHeight 34).
-pub fn files_header(files: &[FileChange], p: &Palette) -> Div {
+/// The bar above a file list: summary left, sort and Path | Tree right (subheaderHeight 34).
+pub fn files_header(files: &[FileChange], controls: Div, p: &Palette) -> Div {
     div()
         .flex()
         .flex_none()
@@ -102,7 +102,7 @@ pub fn files_header(files: &[FileChange], p: &Palette) -> Div {
         .border_b_1()
         .border_color(p.separator)
         .child(change_summary(files, p))
-        .child(super::changes::segmented(&[("Path", true), ("Tree", false)], p))
+        .child(controls)
 }
 
 impl HistoryView {
@@ -115,14 +115,8 @@ impl HistoryView {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let open = self.open_diff.as_ref().map(|d| d.target.clone());
-        let mut list = div().id(id).flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).py(px(4.));
-        for f in files {
-            let t = target(&f);
-            let is_open = open.as_ref() == Some(&t);
-            list = list.child(self.file_row(f, t, is_open, false, p, cx));
-        }
-        list
+        let rows = self.file_rows(&files, id, false, target, p, cx);
+        div().id(id).flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).py(px(4.)).children(rows)
     }
 }
 

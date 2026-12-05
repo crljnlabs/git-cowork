@@ -5,6 +5,8 @@
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+use crate::file_tree::{FileSortMode, FileViewMode};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Appearance {
     /// Follow the desktop.
@@ -26,11 +28,15 @@ pub struct Settings {
     pub cowork_auto_sync: bool,
     /// `git fetch --all --prune` every 5 minutes while the app is in front.
     pub auto_fetch: bool,
+    /// Changed files as paths or a tree, and their order (FileViewControls;
+    /// shared by every file list, like the Mac's inspector.fileView/fileSort).
+    pub file_view: FileViewMode,
+    pub file_sort: FileSortMode,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path }
     }
 }
 
@@ -80,6 +86,14 @@ impl Settings {
                 "host_overrides" => s.host_overrides = v,
                 "cowork_auto_sync" => s.cowork_auto_sync = flag(&v).unwrap_or(true),
                 "auto_fetch" => s.auto_fetch = flag(&v).unwrap_or(true),
+                "file_view" => s.file_view = if v == "tree" { FileViewMode::Tree } else { FileViewMode::Path },
+                "file_sort" => {
+                    s.file_sort = match v.as_str() {
+                        "name" => FileSortMode::Name,
+                        "status" => FileSortMode::Status,
+                        _ => FileSortMode::Path,
+                    }
+                }
                 _ => {}
             }
         }
@@ -92,8 +106,17 @@ impl Settings {
             Appearance::Light => "light",
             Appearance::Dark => "dark",
         };
+        let view = match self.file_view {
+            FileViewMode::Path => "path",
+            FileViewMode::Tree => "tree",
+        };
+        let sort = match self.file_sort {
+            FileSortMode::Path => "path",
+            FileSortMode::Name => "name",
+            FileSortMode::Status => "status",
+        };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -150,6 +173,8 @@ mod tests {
             host_overrides: "git.a.com = gitlab\nforge.b = forgejo\\x".into(),
             cowork_auto_sync: false,
             auto_fetch: true,
+            file_view: FileViewMode::Tree,
+            file_sort: FileSortMode::Status,
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
