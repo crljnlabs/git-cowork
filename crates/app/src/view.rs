@@ -86,11 +86,13 @@ pub struct HistoryView {
     confirm: Option<parts::Confirm>,
     /// What Ctrl+Z takes back (RepoModel.lastUndo).
     last_undo: Option<git_cowork_core::undo::UndoRecord>,
-    /// Column widths the user chose (RepoView's @AppStorage), and whether
-    /// the sidebar shows. The drawn widths come from `fitted`.
-    sidebar_ideal: f32,
-    inspector_ideal: f32,
+    /// Whether the sidebar shows. The widths the user chose are in the
+    /// settings (RepoView's @AppStorage); the drawn ones come from `fitted`.
     sidebar_visible: bool,
+    /// Where the dividers sit in the last layout, for dragging them.
+    divider_frame: DividerFrame,
+    /// Saves dragged widths once the divider rests.
+    _save_widths: Option<Task<()>>,
     /// Width the inspector got in the last layout (for ViewThatFits-like choices).
     inspector_w: f32,
     /// What's running, for the status bar ("Fetch…").
@@ -136,12 +138,56 @@ pub enum CenterMode {
 /// RepoView.Layout: column widths, close to GitKraken's defaults.
 mod layout {
     pub const SIDEBAR_MIN: f32 = 220.;
-    pub const SIDEBAR_IDEAL: f32 = 300.;
     pub const SIDEBAR_MAX: f32 = 440.;
     pub const CENTER_MIN: f32 = 480.;
     pub const INSPECTOR_MIN: f32 = 320.;
     pub const INSPECTOR_IDEAL: f32 = 440.;
     pub const INSPECTOR_MAX: f32 = 680.;
+}
+
+/// Which panel a divider sizes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Panel {
+    Workspace,
+    Sidebar,
+    Inspector,
+}
+
+/// What is dragged while a divider moves (ResizeDivider); draws nothing.
+#[derive(Clone)]
+pub struct DraggedDivider(Panel);
+
+impl Render for DraggedDivider {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The last layout: where the sidebar starts, the window's width, and the
+/// range each divider may move in now (RepoView.fitted's ranges).
+#[derive(Default, Clone, Copy)]
+struct DividerFrame {
+    sidebar_left: f32,
+    window_w: f32,
+    sidebar: (f32, f32),
+    inspector: (f32, f32),
+}
+
+/// ResizeDivider: the one-point line, with a wider invisible grip that
+/// takes the drag.
+fn divider(id: &'static str, panel: Panel, p: &Palette) -> Div {
+    div().relative().w(px(1.)).h_full().flex_none().bg(p.separator).child(
+        div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .left(px(-3.))
+            .w(px(7.))
+            .h_full()
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_drag(DraggedDivider(panel), |d: &DraggedDivider, _, _, cx| cx.new(|_| d.clone())),
+    )
 }
 
 /// RepoView.fitted: the center keeps its minimum; sidebar and inspector give
@@ -316,8 +362,8 @@ impl HistoryView {
             stash_contents: None,
             confirm: None,
             last_undo: None,
-            sidebar_ideal: layout::SIDEBAR_IDEAL,
-            inspector_ideal: layout::INSPECTOR_IDEAL,
+            divider_frame: DividerFrame::default(),
+            _save_widths: None,
             sidebar_visible: true,
             inspector_w: layout::INSPECTOR_IDEAL,
             busy_label: None,
@@ -714,6 +760,41 @@ fn text(s: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
 // ---------------------------------------------------------------- render
 
 impl HistoryView {
+    /// ResizeDivider.onChanged: the panel follows the mouse within its range;
+    /// the width is saved once the divider rests.
+    fn drag_divider(&mut self, panel: Panel, x: f32, cx: &mut Context<Self>) {
+        let f = self.divider_frame;
+        let clamp = |w: f32, (lo, hi): (f32, f32)| w.clamp(lo, hi).round();
+        let width = match panel {
+            Panel::Workspace => clamp(x, (workspace::MIN_WIDTH, workspace::MAX_WIDTH)),
+            Panel::Sidebar => clamp(x - f.sidebar_left, f.sidebar),
+            Panel::Inspector => clamp(f.window_w - x, f.inspector),
+        };
+        let current = git_cowork_core::settings::current();
+        let before = match panel {
+            Panel::Workspace => current.workspace_width,
+            Panel::Sidebar => current.sidebar_width,
+            Panel::Inspector => current.inspector_width,
+        };
+        if width == before {
+            return;
+        }
+        let set = move |s: &mut git_cowork_core::settings::Settings| match panel {
+            Panel::Workspace => s.workspace_width = width,
+            Panel::Sidebar => s.sidebar_width = width,
+            Panel::Inspector => s.inspector_width = width,
+        };
+        git_cowork_core::settings::preview(set);
+        // Every tab and window shows the new width (shared, like @AppStorage).
+        cx.refresh_windows();
+        self._save_widths = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            if let Err(e) = git_cowork_core::settings::update(set) {
+                eprintln!("could not save the settings: {e}");
+            }
+        }));
+    }
+
     /// Shown in a workspace tab: the tree on the left.
     pub fn set_workspace(&mut self, state: Option<Entity<workspace::WorkspaceState>>, cx: &mut Context<Self>) {
         self._workspace_sub = state.as_ref().map(|s| cx.observe(s, |_, _, cx| cx.notify()));
@@ -752,8 +833,20 @@ impl Render for HistoryView {
         let repo_min = layout::CENTER_MIN + layout::INSPECTOR_MIN + 1. + if self.sidebar_visible { layout::SIDEBAR_MIN + 1. } else { 0. };
         let column_w = workspace::width().min((window_w - repo_min - 1.).max(workspace::MIN_WIDTH));
         let total = window_w - if column { column_w + 1. } else { 0. };
-        let (sidebar_w, inspector_w) = fitted(total, self.sidebar_ideal, self.inspector_ideal, self.sidebar_visible);
+        let saved = git_cowork_core::settings::current();
+        let (sidebar_w, inspector_w) = fitted(total, saved.sidebar_width, saved.inspector_width, self.sidebar_visible);
         self.inspector_w = inspector_w;
+        {
+            use layout::*;
+            let room = (total - CENTER_MIN - if self.sidebar_visible { 2. } else { 1. }).max(0.);
+            let range = |min: f32, max: f32, other: f32| (min, min.max(max.min(room - other)));
+            self.divider_frame = DividerFrame {
+                sidebar_left: if column { column_w + 1. } else { 0. },
+                window_w,
+                sidebar: range(SIDEBAR_MIN, SIDEBAR_MAX, inspector_w),
+                inspector: range(INSPECTOR_MIN, INSPECTOR_MAX, if self.sidebar_visible { sidebar_w } else { 0. }),
+            };
+        }
         self.watch.active = window.is_window_active();
         self.sync_task_editor(window, cx);
         self.sync_review_editor(window, cx);
@@ -768,6 +861,7 @@ impl Render for HistoryView {
         };
         div()
             .id("history-root")
+            .on_drag_move::<DraggedDivider>(cx.listener(|this, e: &DragMoveEvent<DraggedDivider>, _, cx| this.drag_divider(e.drag(cx).0, f32::from(e.event.position.x), cx)))
             .key_context("History")
             .track_focus(&self.focus)
             // BoardView: "n" makes a new task while the board has the focus
@@ -861,7 +955,7 @@ impl Render for HistoryView {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(&p, cx))).child(hairline_v(&p)))
+                    .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(&p, cx))).child(divider("divider-workspace", Panel::Workspace, &p)))
                     .child(
                         div()
                             .flex()
@@ -875,10 +969,10 @@ impl Render for HistoryView {
                                     .flex_1()
                                     .min_h_0()
                                     .when(self.sidebar_visible, |d| {
-                                        d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, cx))).child(hairline_v(&p))
+                                        d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, cx))).child(divider("divider-sidebar", Panel::Sidebar, &p))
                                     })
                                     .child(center)
-                                    .child(hairline_v(&p))
+                                    .child(divider("divider-inspector", Panel::Inspector, &p))
                                     .child(div().w(px(inspector_w)).flex_none().h_full().child(inspector)),
                             )
                             .when(self.show_log, |d| d.child(div().h(px(1.)).bg(p.separator)).child(self.log_panel(&p, cx)))

@@ -40,11 +40,15 @@ pub struct Settings {
     pub workspace_width: f32,
     /// How deep Scan Folder and Add Repository look (Prefs.scanDepth).
     pub scan_depth: usize,
+    /// The widths the dividers were dragged to (Prefs.sidebarWidth /
+    /// inspectorWidth; shared by every tab).
+    pub sidebar_width: f32,
+    pub inspector_width: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1 }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, sidebar_width: 300., inspector_width: 440. }
     }
 }
 
@@ -97,6 +101,8 @@ impl Settings {
                 "reopen_repos" => s.reopen_repos = flag(&v).unwrap_or(true),
                 "workspace_visible" => s.workspace_visible = flag(&v).unwrap_or(true),
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
+                "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
+                "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
                 "scan_depth" => s.scan_depth = v.parse::<usize>().map(|d| d.clamp(1, 5)).unwrap_or(1),
                 "file_view" => s.file_view = if v == "tree" { FileViewMode::Tree } else { FileViewMode::Path },
                 "file_sort" => {
@@ -128,7 +134,7 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nsidebar_width = {}\ninspector_width = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -137,7 +143,9 @@ impl Settings {
             self.reopen_repos,
             self.workspace_visible,
             self.workspace_width,
-            self.scan_depth
+            self.scan_depth,
+            self.sidebar_width,
+            self.inspector_width
         )
     }
 }
@@ -176,6 +184,18 @@ pub fn update(change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
     std::fs::write(p, s.serialize())
 }
 
+/// Changes the settings in effect without saving (while a divider moves);
+/// `update` saves them later.
+pub fn preview(change: impl FnOnce(&mut Settings)) {
+    if let Ok(mut g) = CURRENT.write() {
+        let mut s = g.clone().unwrap_or_else(|| {
+            path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Settings::parse(&t)).unwrap_or_default()
+        });
+        change(&mut s);
+        *g = Some(s);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +215,8 @@ mod tests {
             workspace_visible: false,
             workspace_width: 312.5,
             scan_depth: 3,
+            sidebar_width: 250.5,
+            inspector_width: 600.,
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
     }
