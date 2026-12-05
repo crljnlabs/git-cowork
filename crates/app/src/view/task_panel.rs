@@ -801,7 +801,7 @@ impl HistoryView {
         let any_worktree = self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(branch.as_str()));
         if let Some(path) = worktree {
             buttons = buttons.child(
-                neutral_button("task-open-wt", "Open Worktree", p).on_click(cx.listener(move |this, _, _, cx| this.open_worktree_window(path.clone(), cx))),
+                neutral_button("task-open-wt", "Open Worktree", p).on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(path.clone(), cx))),
             );
         } else if found && !any_worktree {
             let wt_id = task.id.clone();

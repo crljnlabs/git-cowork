@@ -13,7 +13,8 @@ pub mod metrics {
     pub const ROW: f32 = 26.0;
     pub const CHIP: f32 = 20.0;
     pub const TOOLBAR: f32 = 52.0;
-    pub const TABBAR: f32 = 32.0;
+    /// The tab strip above the toolbar (view::tabs::STRIP).
+    pub const TABBAR: f32 = 28.0;
     pub const STATUSBAR: f32 = 26.0; // Theme.Metrics.rowHeight
     /// Gap between blocks of a panel (Theme.Metrics.sectionGap).
     pub const SECTION_GAP: f32 = 16.0;
@@ -122,7 +123,6 @@ pub struct Palette {
     pub panel_header: Rgba,
     pub content: Rgba,
     pub sidebar: Rgba,
-    pub tabbar: Rgba,
     pub text: Rgba,
     pub secondary: Rgba,
     pub tertiary: Rgba,
@@ -153,7 +153,6 @@ impl Palette {
             panel_header: white(0.965, 1.0),
             content: white(1.0, 1.0),
             sidebar: white(0.93, 1.0),
-            tabbar: white(0.895, 1.0),
             text: white(0.0, 0.85),
             secondary: white(0.0, 0.50),
             tertiary: white(0.0, 0.26),
@@ -182,7 +181,6 @@ impl Palette {
             panel_header: white(0.15, 1.0),
             content: white(0.118, 1.0),
             sidebar: white(0.20, 1.0),
-            tabbar: white(0.145, 1.0),
             text: white(1.0, 0.86),
             secondary: white(1.0, 0.55),
             tertiary: white(1.0, 0.28),

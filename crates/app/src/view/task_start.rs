@@ -90,7 +90,7 @@ impl HistoryView {
             && let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(b))
         {
             let path = wt.path.clone();
-            self.open_worktree_window(path, cx);
+            self.open_in_tab(path, cx);
             return;
         }
         let Some(name) = self.start_branch(&id, cx) else { return };
@@ -110,7 +110,7 @@ impl HistoryView {
             move |this, ok, _, cx| {
                 if ok.is_some() {
                     this.mark_started(&id, &name, cx);
-                    this.open_worktree_window(PathBuf::from(path), cx);
+                    this.open_in_tab(PathBuf::from(path), cx);
                 }
             },
             window,

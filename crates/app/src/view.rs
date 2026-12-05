@@ -13,6 +13,7 @@ mod task_start;
 mod watch;
 mod auto_fetch;
 pub mod welcome;
+pub mod tabs;
 pub mod settings_window;
 mod reviews;
 mod task_panel;
@@ -205,23 +206,17 @@ fn build_rows(repo: &Repo, search: Option<&search::Search>) -> HistoryRows {
     HistoryRows::build(&repo.graph, &src)
 }
 
-/// A window showing `repo`.
+/// A window with one tab showing `repo`.
 pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    tabs::open_repo_window(repo, force_dark, start, window_size, cx);
+}
+
+/// Puts the repository's main checkout first in the recent list.
+pub fn remember(repo: &Repo) {
     // Snapshots and tests set GIT_COWORK_NO_RECENT so throwaway repos stay out of the list.
     if std::env::var_os("GIT_COWORK_NO_RECENT").is_none() {
         let main = repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| repo.path.clone());
         pickers::remember_repo(&main);
-    }
-    let title = format!("{} — git-cowork", repo.name);
-    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
-        app_id: Some("git-cowork".into()),
-        ..Default::default()
-    };
-    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| HistoryView::new(repo, force_dark, start, window, cx))) {
-        eprintln!("could not open a window: {e}");
     }
 }
 
@@ -349,15 +344,15 @@ impl HistoryView {
             }
             Some("branch-picker") => {
                 let items = view.branch_menu();
-                view.open_menu(point(px(300.), px(m::TOOLBAR - 4.)), items, cx);
+                view.open_menu(point(px(300.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
             Some("worktree-picker") => {
                 let items = view.worktree_menu();
-                view.open_menu(point(px(150.), px(m::TOOLBAR - 4.)), items, cx);
+                view.open_menu(point(px(150.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
             Some("repo-picker") => {
                 let items = view.repository_menu();
-                view.open_menu(point(px(40.), px(m::TOOLBAR - 4.)), items, cx);
+                view.open_menu(point(px(40.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
             Some(d) if d.starts_with("side-menu:") => {
                 let name = d["side-menu:".len()..].to_string();
@@ -379,11 +374,11 @@ impl HistoryView {
             }
             Some("pull-menu") => {
                 let items = view.pull_menu();
-                view.open_menu(point(px(620.), px(m::TOOLBAR - 4.)), items, cx);
+                view.open_menu(point(px(620.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
             Some("push-menu") => {
                 let items = view.push_menu();
-                view.open_menu(point(px(668.), px(m::TOOLBAR - 4.)), items, cx);
+                view.open_menu(point(px(668.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
             Some("problem-push") => {
                 let e = git_cowork_core::run::GitError {
@@ -687,6 +682,28 @@ fn text(s: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
 
 // ---------------------------------------------------------------- render
 
+impl HistoryView {
+    pub fn repo_path(&self) -> std::path::PathBuf {
+        self.repo.path.clone()
+    }
+
+    /// RepoTabLabel: the repository, and a linked worktree's folder.
+    pub fn tab_label(&self) -> (String, Option<String>) {
+        let linked = self.repo.worktrees.iter().find(|w| w.path == self.repo.path).is_some_and(|w| !w.is_main);
+        let folder = linked.then(|| self.repo.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        (self.repo.name.clone(), folder)
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// Kept current for tabs in the background too, which don't render.
+    pub fn set_shown(&mut self, _shown: bool, window_active: bool) {
+        self.watch.active = window_active;
+    }
+}
+
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
@@ -793,7 +810,6 @@ impl Render for HistoryView {
             .text_color(p.text)
             .bg(p.content)
             .child(self.toolbar(&p, cx))
-            .child(self.tabbar(&p))
             .child(
                 div()
                     .flex()
@@ -914,7 +930,7 @@ impl HistoryView {
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
                 .child(icon("chevron-down", 11., if enabled { p.secondary } else { p.tertiary }))
         };
-        let below = |ev: &ClickEvent| point(ev.position().x - px(16.), px(m::TOOLBAR - 4.));
+        let below = |ev: &ClickEvent| point(ev.position().x - px(16.), px(m::TABBAR + m::TOOLBAR - 4.));
         let st = &self.repo.status;
         let (ahead, behind) = (st.ahead, st.behind);
 
@@ -943,20 +959,20 @@ impl HistoryView {
             )
             .child(picker("repository", self.repo.name.clone()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.repository_menu();
-                this.open_menu(point(ev.position().x - px(30.), px(m::TOOLBAR - 4.)), items, cx);
+                this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             })))
             .when(self.repo.worktrees.iter().filter(|w| !w.is_bare).count() > 1, |d| {
                 d.child(icon("chevron-right", 12., p.tertiary)).child(picker("worktree", self.worktree_title()).on_click(cx.listener(
                     move |this, ev: &ClickEvent, _, cx| {
                         let items = this.worktree_menu();
-                        this.open_menu(point(ev.position().x - px(30.), px(m::TOOLBAR - 4.)), items, cx);
+                        this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
                     },
                 )))
             })
             .child(icon("chevron-right", 12., p.tertiary))
             .child(picker("branch", self.branch_title()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.branch_menu();
-                this.open_menu(point(ev.position().x - px(30.), px(m::TOOLBAR - 4.)), items, cx);
+                this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             })))
             .child(
                 div()
@@ -1014,26 +1030,6 @@ impl HistoryView {
             .child(div().flex_1())
             .child(self.inbox_bell(p, cx))
             .child(self.search_field(p, cx))
-    }
-
-    fn tabbar(&self, p: &Palette) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_none()
-            .h(px(m::TABBAR))
-            .bg(p.tabbar)
-            .border_b_1()
-            .border_color(p.separator)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(text(self.repo.name.clone(), 12., p.secondary)),
-            )
-            .child(hairline_v(p))
-            .child(div().w(px(34.)).flex().items_center().justify_center().child(icon("plus", 14., p.secondary)))
     }
 
     // ------------------------------------------------------------ sidebar

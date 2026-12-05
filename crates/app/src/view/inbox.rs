@@ -178,7 +178,7 @@ impl HistoryView {
                 )
             })
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                this.inbox.open_at = if this.inbox.open_at.is_some() { None } else { Some(point(ev.position().x - px(330.), px(m::TOOLBAR - 2.))) };
+                this.inbox.open_at = if this.inbox.open_at.is_some() { None } else { Some(point(ev.position().x - px(330.), px(m::TABBAR + m::TOOLBAR - 2.))) };
                 cx.notify();
             }))
     }

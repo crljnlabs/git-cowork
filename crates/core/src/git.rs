@@ -235,6 +235,8 @@ impl Repo {
         let branches = crate::branch::local_branches(&path);
 
         let mut worktrees = parse_worktrees(&git(&path, &["worktree", "list", "--porcelain"]));
+        // RepoModel.name: the main checkout's folder, in a linked worktree too.
+        let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
         for wt in &mut worktrees {
             wt.changes = if wt.path == path {
                 status.change_count()

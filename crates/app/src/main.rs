@@ -107,10 +107,11 @@ fn main() {
             .expect("fonts");
         view::bind_keys(cx);
         view::welcome::bind_welcome_keys(cx);
+        view::tabs::bind_tab_keys(cx);
 
         match repo.take() {
             Some(repo) => view::open_repo_window(repo, force_dark, start.clone(), window_size, cx),
-            None => view::welcome::open_welcome_window(force_dark, window_size, false, cx),
+            None => view::tabs::open_welcome_window(force_dark, window_size, cx),
         }
     });
 }

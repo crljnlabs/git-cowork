@@ -926,14 +926,10 @@ impl HistoryView {
         }));
     }
 
-    /// "Open in New Window" (the Mac opens a tab; tabs aren't ported yet).
-    pub(super) fn open_worktree_window(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let force_dark = self.force_dark;
-        cx.spawn(async move |_, cx| {
-            let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&path, 20_000) }).await;
-            cx.update(|cx| super::open_repo_window(repo, force_dark, super::Start { select_wip: true, ..Default::default() }, (1360., 820.), cx));
-        })
-        .detach();
+    /// "Open in New Tab": the window's tab showing `path` comes to the
+    /// front, or a new tab opens it (RepoWindow.openTab).
+    pub(super) fn open_in_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(super::tabs::TabEvent::OpenInTab(path));
     }
 
     /// WorktreePanel: another worktree's "// WIP" row. Its files (click for
@@ -977,8 +973,8 @@ impl HistoryView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        primary_button("wt-new-window", "Open in New Window", Some("copy-plus"), p.accent, p)
-                            .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_window(new_window.clone(), cx)))),
+                        primary_button("wt-new-tab", "Open in New Tab", Some("copy-plus"), p.accent, p)
+                            .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(new_window.clone(), cx)))),
                     )
                     .child(
                         neutral_button("wt-open-here", "Open Here", p)

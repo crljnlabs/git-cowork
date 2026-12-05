@@ -1,0 +1,537 @@
+//! Repo tabs (RepoTabBar.swift, RepoWindow.swift): every window holds tabs,
+//! each showing a repository or the welcome screen. The strip sits on top,
+//! above the toolbar, like the Mac's title row: one tab per repository, ×
+//! on the selected or hovered tab, middle-click closes, "+" opens a new tab,
+//! drag a tab onto another to move it there.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::git::Repo;
+
+use super::welcome::WelcomeView;
+use super::{HistoryView, Start, icon, text};
+use crate::theme::{self, Palette, alpha};
+
+/// What a tab asks of its window.
+pub enum TabEvent {
+    /// Open this folder in a tab (the one showing it comes to the front).
+    OpenInTab(PathBuf),
+    /// A welcome tab loaded a repository: show it here (a clone sheet: in a new tab).
+    Loaded(RefCell<Option<Repo>>),
+    /// The clone sheet over a repository was cancelled.
+    Dismiss,
+    /// "Clone Repository…" from a repository's menu: the sheet over this tab.
+    ShowClone,
+}
+
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab]);
+
+pub fn bind_tab_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-t", NewTab, Some("Tabs")),
+        KeyBinding::new("ctrl-w", CloseTab, Some("Tabs")),
+        KeyBinding::new("ctrl-tab", NextTab, Some("Tabs")),
+        KeyBinding::new("ctrl-pagedown", NextTab, Some("Tabs")),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Tabs")),
+        KeyBinding::new("ctrl-pageup", PreviousTab, Some("Tabs")),
+    ]);
+}
+
+/// The strip's height and a tab's (RepoTabStrip.height / tabHeight), measured on 01.
+pub const STRIP: f32 = 28.;
+const TAB_HEIGHT: f32 = 24.;
+const TAB_MIN: f32 = 72.;
+const TAB_MAX: f32 = 220.;
+const SPACING: f32 = 2.;
+
+enum Content {
+    Welcome(Entity<WelcomeView>),
+    Repo(Entity<HistoryView>),
+}
+
+struct Tab {
+    content: Content,
+    _subs: Vec<Subscription>,
+}
+
+/// A tab being dragged (its index), with what the pointer shows.
+#[derive(Clone)]
+struct DraggedTab {
+    from: usize,
+    label: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px(px(10.)).h(px(TAB_HEIGHT)).flex().items_center().rounded(px(6.)).bg(theme::white(0.5, 0.25)).font_family(theme::FONT).text_size(px(13.)).child(self.label.clone())
+    }
+}
+
+pub struct TabsView {
+    tabs: Vec<Tab>,
+    active: usize,
+    force_dark: Option<bool>,
+    hovered: Option<usize>,
+    /// "Clone Repository…" from a repository tab: the sheet over the window.
+    clone: Option<(Entity<WelcomeView>, Subscription)>,
+    /// Close Tab / Close Other Tabs, for the tab at this index.
+    menu: Option<(usize, Point<Pixels>)>,
+    title: String,
+}
+
+impl TabsView {
+    pub fn with_repo(repo: Repo, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(force_dark);
+        let tab = v.repo_tab(repo, start, window, cx);
+        v.tabs.push(tab);
+        v
+    }
+
+    pub fn with_welcome(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(force_dark);
+        let tab = v.welcome_tab(window, cx);
+        v.tabs.push(tab);
+        v
+    }
+
+    fn empty(force_dark: Option<bool>) -> Self {
+        Self { tabs: vec![], active: 0, force_dark, hovered: None, clone: None, menu: None, title: String::new() }
+    }
+
+    fn repo_tab(&mut self, repo: Repo, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        super::remember(&repo);
+        let force_dark = self.force_dark;
+        let view = cx.new(|cx| HistoryView::new(repo, force_dark, start, window, cx));
+        let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event), cx.observe(&view, |_, _, cx| cx.notify())];
+        Tab { content: Content::Repo(view), _subs: subs }
+    }
+
+    fn welcome_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let force_dark = self.force_dark;
+        let view = cx.new(|cx| WelcomeView::new(force_dark, window, cx));
+        let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event)];
+        Tab { content: Content::Welcome(view), _subs: subs }
+    }
+
+    fn index_of(&self, id: EntityId) -> Option<usize> {
+        self.tabs.iter().position(|t| match &t.content {
+            Content::Welcome(v) => v.entity_id() == id,
+            Content::Repo(v) => v.entity_id() == id,
+        })
+    }
+
+    fn on_tab_event<V: 'static>(&mut self, source: &Entity<V>, e: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.index_of(source.entity_id());
+        match e {
+            TabEvent::OpenInTab(path) => self.open_in_tab(path.clone(), window, cx),
+            TabEvent::Loaded(repo) => {
+                let Some(repo) = repo.borrow_mut().take() else { return };
+                let from_clone = self.clone.as_ref().is_some_and(|(c, _)| c.entity_id() == source.entity_id());
+                if from_clone {
+                    self.clone = None;
+                }
+                match from {
+                    // A welcome tab becomes the repository.
+                    Some(ix) if !from_clone => {
+                        let tab = self.repo_tab(repo, Start::default(), window, cx);
+                        self.tabs[ix] = tab;
+                        self.select(ix, window, cx);
+                    }
+                    _ => self.add_repo_tab(repo, window, cx),
+                }
+            }
+            TabEvent::Dismiss => {
+                self.clone = None;
+                self.focus_active(window, cx);
+                cx.notify();
+            }
+            TabEvent::ShowClone => self.show_clone(window, cx),
+        }
+    }
+
+    /// RepoWindow.openTab: a tab already showing `path` comes to the front,
+    /// otherwise a new one next to this opens it.
+    fn open_in_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tab_showing(&path, cx) {
+            self.select(ix, window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let repo = cx.background_executor().spawn(async move { Repo::load(&path, 20_000) }).await;
+            this.update_in(cx, |this, window, cx| this.add_repo_tab(repo, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn tab_showing(&self, path: &std::path::Path, cx: &App) -> Option<usize> {
+        let want = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.tabs.iter().position(|t| match &t.content {
+            Content::Repo(v) => {
+                let p = &v.read(cx).repo_path();
+                std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == want
+            }
+            Content::Welcome(_) => false,
+        })
+    }
+
+    fn add_repo_tab(&mut self, repo: Repo, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tab_showing(&repo.path.clone(), cx) {
+            self.select(ix, window, cx);
+            return;
+        }
+        let tab = self.repo_tab(repo, Start { select_wip: true, ..Default::default() }, window, cx);
+        let at = (self.active + 1).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.select(at, window, cx);
+    }
+
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.welcome_tab(window, cx);
+        let at = (self.active + 1).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.select(at, window, cx);
+    }
+
+    fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let force_dark = self.force_dark;
+        let view = cx.new(|cx| {
+            let mut v = WelcomeView::new(force_dark, window, cx);
+            v.only_clone(window, cx);
+            v
+        });
+        let sub = cx.subscribe_in(&view, window, Self::on_tab_event);
+        self.clone = Some((view, sub));
+        cx.notify();
+    }
+
+    fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        self.active = ix;
+        self.menu = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// The selected tab takes the keyboard, so its shortcuts work at once.
+    fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Repo(v)) => {
+                let f = v.read(cx).focus_handle();
+                window.focus(&f, cx);
+            }
+            Some(Content::Welcome(v)) => {
+                let f = v.read(cx).focus_handle();
+                window.focus(&f, cx);
+            }
+            None => {}
+        }
+    }
+
+    fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        self.menu = None;
+        self.hovered = None;
+        // Dropping the view ends its watcher, timers and syncs.
+        self.tabs.remove(ix);
+        if self.tabs.is_empty() {
+            window.remove_window();
+            return;
+        }
+        if self.active > ix || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn close_others(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if keep >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(keep);
+        self.tabs = vec![tab];
+        self.active = 0;
+        self.menu = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// TabReorder.moved: the tab at `from` now sits at `to`, still selected if it was.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let selected = self.active;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = git_cowork_core::tab_reorder::moved_index(selected, from, to);
+        cx.notify();
+    }
+
+    /// (name, detail, icon) like RepoTabLabel: the repository, then the linked worktree's folder.
+    fn label(&self, tab: &Tab, cx: &App) -> (String, Option<String>, &'static str) {
+        match &tab.content {
+            Content::Welcome(_) => ("New Tab".into(), None, "square-dashed"),
+            Content::Repo(v) => {
+                let (name, worktree) = v.read(cx).tab_label();
+                let ic = if worktree.is_some() { "git-branch" } else { "folder" };
+                (name, worktree, ic)
+            }
+        }
+    }
+
+    fn palette(&self, window: &Window) -> Palette {
+        super::palette_for(self.force_dark, window)
+    }
+
+    fn strip(&self, p: &Palette, width: f32, cx: &mut Context<Self>) -> Div {
+        let (fill, hover_fill, selected_fill, border) = if p.dark {
+            (theme::white(1., 0.04), theme::white(1., 0.07), theme::white(1., 0.10), theme::white(1., 0.16))
+        } else {
+            (theme::white(0., 0.04), theme::white(0., 0.07), theme::white(0., 0.10), theme::white(0., 0.155))
+        };
+        let n = self.tabs.len().max(1) as f32;
+        // TabRowLayout: equal widths between 72 and 220, room kept for "+" and dragging.
+        let free = width - 16. - TAB_HEIGHT - 40. - SPACING * (n + 1.);
+        let tab_w = (free / n).clamp(TAB_MIN, TAB_MAX);
+        let accent = p.accent;
+        let mut row = div().flex().items_center().gap(px(SPACING)).h_full().px(px(8.));
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let (name, detail, ic) = self.label(tab, cx);
+            let selected = ix == self.active;
+            let hovered = self.hovered == Some(ix);
+            let drag = DraggedTab { from: ix, label: name.clone().into() };
+            row = row.child(
+                div()
+                    .id(("tab", ix))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .w(px(tab_w))
+                    .h(px(TAB_HEIGHT))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if selected { border } else { alpha(border, 0.) })
+                    .bg(if selected { selected_fill } else if hovered { hover_fill } else { fill })
+                    .cursor_pointer()
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        let next = if *h { Some(ix) } else if this.hovered == Some(ix) { None } else { this.hovered };
+                        if next != this.hovered {
+                            this.hovered = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.select(ix, window, cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(ix, window, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.menu = Some((ix, ev.position));
+                            cx.notify();
+                        }),
+                    )
+                    .on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<DraggedTab>(move |s, _, _, _| s.border_color(accent))
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, _, cx| this.move_tab(d.from, ix, cx)))
+                    .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 12., if selected { p.accent } else { p.secondary })))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(4.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(
+                                text(name, 13., if selected { p.text } else { p.secondary })
+                                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .flex_shrink_0()
+                                    .max_w_full()
+                                    .truncate(),
+                            )
+                            .when_some(detail, |d, s| d.child(text(s, 11., p.tertiary).min_w_0().truncate())),
+                    )
+                    .child(
+                        div()
+                            .id(("tab-close", ix))
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .when(!(selected || hovered), |d| d.invisible())
+                            .hover(|s| s.bg(if p.dark { theme::white(1., 0.10) } else { theme::white(0., 0.10) }))
+                            .child(icon("x", 11., p.text))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close(ix, window, cx);
+                            })),
+                    ),
+            );
+        }
+        row.child(
+            div()
+                .id("new-tab")
+                .flex_none()
+                .size(px(TAB_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(hover_fill))
+                .child(icon("plus", 14., p.text))
+                .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+        )
+    }
+
+    fn tab_menu(&self, ix: usize, at: Point<Pixels>, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let accent = p.accent;
+        let item = |id: &'static str, title: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(px(5.))
+                .whitespace_nowrap()
+                .text_color(if enabled { p.text } else { p.tertiary })
+                .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(accent).text_color(theme::white(1., 1.))))
+                .child(div().text_size(px(13.)).child(title))
+        };
+        let others = self.tabs.len() > 1;
+        let card = div()
+            .flex()
+            .flex_col()
+            .min_w(px(160.))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(p.menu)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .font_family(theme::FONT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(item("tab-menu-close", "Close Tab", true).on_click(cx.listener(move |this, _, window, cx| this.close(ix, window, cx))))
+            .child(item("tab-menu-others", "Close Other Tabs", others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)))));
+        div()
+            .id("tab-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(deferred(anchored().position(at).child(card)))
+            .into_any_element()
+    }
+}
+
+impl EventEmitter<TabEvent> for HistoryView {}
+impl EventEmitter<TabEvent> for WelcomeView {}
+
+impl Render for TabsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette(window);
+        let width = f32::from(window.viewport_size().width);
+        // The window title follows the selected tab (RepoTabLabel.title).
+        if let Some(tab) = self.tabs.get(self.active) {
+            let (name, detail, _) = self.label(tab, cx);
+            let title = match detail {
+                Some(d) => format!("{name} · {d} — git-cowork"),
+                None if matches!(tab.content, Content::Welcome(_)) => "git-cowork".into(),
+                None => format!("{name} — git-cowork"),
+            };
+            if title != self.title {
+                window.set_window_title(&title);
+                self.title = title;
+            }
+        }
+        let active = window.is_window_active();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            if let Content::Repo(v) = &tab.content {
+                v.update(cx, |v, _| v.set_shown(ix == self.active, active));
+            }
+        }
+        let content: AnyElement = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Repo(v)) => v.clone().into_any_element(),
+            Some(Content::Welcome(v)) => v.clone().into_any_element(),
+            None => div().into_any_element(),
+        };
+        let menu = self.menu.map(|(ix, at)| self.tab_menu(ix, at, &p, cx));
+        let clone = self.clone.as_ref().map(|(v, _)| v.clone());
+        div()
+            .id("tabs")
+            .key_context("Tabs")
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                let n = this.tabs.len();
+                this.select((this.active + 1) % n, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                let n = this.tabs.len();
+                this.select((this.active + n - 1) % n, window, cx)
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(theme::FONT)
+            .bg(p.toolbar)
+            .child(div().flex_none().h(px(STRIP)).bg(p.toolbar).child(self.strip(&p, width, cx)))
+            .child(div().flex_1().min_h_0().child(content))
+            .children(clone.map(|v| div().absolute().top_0().left_0().size_full().child(v)))
+            .children(menu)
+    }
+}
+
+/// A window with one tab showing `repo`.
+pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    let title = format!("{} — git-cowork", repo.name);
+    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        ..Default::default()
+    };
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, force_dark, start, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}
+
+/// A window with one welcome tab.
+pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        ..Default::default()
+    };
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_welcome(force_dark, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}

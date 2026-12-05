@@ -505,7 +505,7 @@ impl HistoryView {
                     move |root| refs::add_worktree(root, &p2, new_branch.as_deref(), &base, track),
                     move |this, _, cx| {
                         if open {
-                            this.open_worktree_window(PathBuf::from(&path), cx);
+                            this.open_in_tab(PathBuf::from(&path), cx);
                         }
                     },
                     window,

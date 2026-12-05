@@ -13,7 +13,7 @@ use git_cowork_core::git::Repo;
 
 use super::pickers::{remove_recent, visible_recents};
 use super::sheets::{field, push_button};
-use super::{Start, icon, text};
+use super::{icon, text};
 use crate::theme::{self, Palette, alpha};
 
 struct Clone {
@@ -28,7 +28,6 @@ struct Clone {
 
 pub struct WelcomeView {
     force_dark: Option<bool>,
-    window_size: (f32, f32),
     recents: Vec<PathBuf>,
     clone: Option<Clone>,
     /// Opening a folder that isn't a repository, or a load in progress.
@@ -64,10 +63,10 @@ fn tilde(p: &Path) -> String {
 }
 
 impl WelcomeView {
-    pub fn new(force_dark: Option<bool>, window_size: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { force_dark, window_size, recents: visible_recents(), clone: None, note: None, opening: false, pending_open: None, menu: None, only_clone: false, focus, _task: None }
+        Self { force_dark, recents: visible_recents(), clone: None, note: None, opening: false, pending_open: None, menu: None, only_clone: false, focus, _task: None }
     }
 
     fn palette(&self, window: &Window) -> Palette {
@@ -75,14 +74,12 @@ impl WelcomeView {
     }
 
     /// Loads `path` and opens it in a window of its own, closing this one.
-    fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
         if self.opening {
             return;
         }
         self.opening = true;
         self.note = None;
-        let (force_dark, size) = (self.force_dark, self.window_size);
-        let handle = window.window_handle();
         self._task = Some(cx.spawn(async move |this, cx| {
             let p = path.clone();
             let repo = cx
@@ -101,10 +98,12 @@ impl WelcomeView {
                 .ok();
                 return;
             };
-            cx.update(|cx| {
-                super::open_repo_window(repo, force_dark, Start::default(), size, cx);
-                handle.update(cx, |_, window, _| window.remove_window()).ok();
-            });
+            // The tab shows it from now on (a clone sheet's: a new tab).
+            this.update(cx, |this, cx| {
+                this.opening = false;
+                cx.emit(super::tabs::TabEvent::Loaded(std::cell::RefCell::new(Some(repo))));
+            })
+            .ok();
         }));
         cx.notify();
     }
@@ -127,11 +126,21 @@ impl WelcomeView {
     fn cancel_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clone = None;
         if self.only_clone {
-            window.remove_window();
+            cx.emit(super::tabs::TabEvent::Dismiss);
             return;
         }
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// Just the clone sheet, over a repository tab (RepositoryPicker's "Clone Repository…").
+    pub fn only_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.only_clone = true;
+        self.show_clone(window, cx);
     }
 
     fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -390,8 +399,7 @@ impl WelcomeView {
             .pt(px(60.))
             .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
             // A window of its own (from a repository window): the sheet is the window.
-            .when(self.only_clone, |d| d.pt_0().bg(p.content))
-            .child(card.when(self.only_clone, |d| d.w_full().rounded_none().border_0().shadow_none()))
+            .child(card)
             .into_any_element()
     }
 }
@@ -483,7 +491,8 @@ impl Render for WelcomeView {
             .relative()
             .size_full()
             .font_family(theme::FONT)
-            .bg(p.content)
+            // Only the clone sheet: over the repository tab, which stays visible.
+            .when(!self.only_clone, |d| d.bg(p.content))
             .flex()
             .justify_center()
             .overflow_y_scroll()
@@ -507,34 +516,6 @@ pub fn bind_welcome_keys(cx: &mut App) {
         KeyBinding::new("escape", WelcomeCancel, Some("Welcome")),
         KeyBinding::new("ctrl-,", WelcomeSettings, Some("Welcome")),
     ]);
-}
-
-/// A window with the welcome screen.
-/// The welcome window; with `clone`, showing only the clone sheet
-/// (RepositoryPicker's "Clone Repository…").
-pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), clone: bool, cx: &mut App) {
-    // `window_size` is also what the repository opened from here gets.
-    let own = if clone { (480., 210.) } else { window_size };
-    let bounds = Bounds::centered(None, size(px(own.0), px(own.1)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some(if clone { "Clone Repository" } else { "git-cowork" }.into()), ..Default::default() }),
-        app_id: Some("git-cowork".into()),
-        ..Default::default()
-    };
-    let build = move |window: &mut Window, cx: &mut App| {
-        cx.new(|cx| {
-            let mut v = WelcomeView::new(force_dark, window_size, window, cx);
-            if clone {
-                v.only_clone = true;
-                v.show_clone(window, cx);
-            }
-            v
-        })
-    };
-    if let Err(e) = cx.open_window(options, build) {
-        eprintln!("could not open a window: {e}");
-    }
 }
 
 #[cfg(test)]

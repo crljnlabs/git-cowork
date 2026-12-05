@@ -343,7 +343,7 @@ impl HistoryView {
                 let p2 = path.clone();
                 s.branch.push(MenuItem::new(format!("Open Worktree for {name}"), move |this, _, cx| this.open_worktree_here(p2, cx)));
                 let p3 = path.clone();
-                s.branch.push(MenuItem::new(format!("Open Worktree for {name} in New Window"), move |this, _, cx| this.open_worktree_window(p3, cx)));
+                s.branch.push(MenuItem::new(format!("Open Worktree for {name} in New Tab"), move |this, _, cx| this.open_in_tab(p3, cx)));
                 if !self.repo.worktrees.iter().any(|w| w.path == *path && w.is_main) {
                     let p4 = path.clone();
                     s.remove.push(MenuItem::new(format!("Remove Worktree for {name}…"), move |this, _, cx| this.remove_worktree(p4, cx)));
@@ -518,7 +518,7 @@ impl HistoryView {
         sections(vec![
             vec![
                 MenuItem::new("Open Worktree", move |this, _, cx| this.open_worktree_here(p1, cx)),
-                MenuItem::new("Open Worktree in New Window", move |this, _, cx| this.open_worktree_window(p2, cx)),
+                MenuItem::new("Open Worktree in New Tab", move |this, _, cx| this.open_in_tab(p2, cx)),
             ],
             vec![
                 MenuItem::new("Open in Terminal", move |_, _, _| {
@@ -574,7 +574,7 @@ impl HistoryView {
         if let Some(path) = &other {
             let (p1, p2) = (path.clone(), path.clone());
             first.push(MenuItem::new("Open Worktree", move |this, _, cx| this.open_worktree_here(p1, cx)));
-            first.push(MenuItem::new("Open Worktree in New Window", move |this, _, cx| this.open_worktree_window(p2, cx)));
+            first.push(MenuItem::new("Open Worktree in New Tab", move |this, _, cx| this.open_in_tab(p2, cx)));
             let n1 = n();
             first.push(MenuItem::new("Push", move |this, window, cx| this.push_branch(n1, window, cx)));
         } else if !is_head {
@@ -673,7 +673,7 @@ impl HistoryView {
         if !current {
             let (a, b) = (p(), p());
             open.push(MenuItem::new("Open Here", move |this, _, cx| this.open_worktree_here(a, cx)));
-            open.push(MenuItem::new("Open in New Window", move |this, _, cx| this.open_worktree_window(b, cx)));
+            open.push(MenuItem::new("Open in New Tab", move |this, _, cx| this.open_in_tab(b, cx)));
         }
         let (t, e, f) = (p(), p(), p());
         let mut remove = vec![];

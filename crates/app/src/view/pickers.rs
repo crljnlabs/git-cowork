@@ -63,7 +63,7 @@ impl HistoryView {
             .take(10)
             .map(|p| {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                MenuItem::new(name, move |this, _, cx| this.open_worktree_window(p, cx))
+                MenuItem::new(name, move |this, _, cx| this.open_in_tab(p, cx))
             })
             .collect();
         let mut top = vec![MenuItem::new(self.repo.name.clone(), |_, _, _| {}).checked(true)];
@@ -76,10 +76,7 @@ impl HistoryView {
             top,
             vec![
                 MenuItem::new("Open Repository…", |this, _, cx| this.choose_repository(cx)),
-                MenuItem::new("Clone Repository…", |this, window, cx| {
-                    let size = window.bounds().size;
-                    super::welcome::open_welcome_window(this.force_dark, (size.width.into(), size.height.into()), true, cx)
-                }),
+                MenuItem::new("Clone Repository…", |_, _, cx| cx.emit(super::tabs::TabEvent::ShowClone)),
                 MenuItem::new("Settings…", |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
             ],
             vec![MenuItem::new("Show in Files", move |_, _, _| {
@@ -93,7 +90,7 @@ impl HistoryView {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            this.update(cx, |this, cx| this.open_worktree_window(path, cx)).ok();
+            this.update(cx, |this, cx| this.open_in_tab(path, cx)).ok();
         })
         .detach();
     }
@@ -134,11 +131,11 @@ impl HistoryView {
             .filter(|w| w.path != self.repo.path)
             .map(|w| {
                 let p = w.path.clone();
-                MenuItem::new(self.worktree_label(w), move |this, _, cx| this.open_worktree_window(p, cx))
+                MenuItem::new(self.worktree_label(w), move |this, _, cx| this.open_in_tab(p, cx))
             })
             .collect();
         if !others.is_empty() {
-            top.push(MenuItem::Submenu { title: "Open in New Window".into(), items: others });
+            top.push(MenuItem::Submenu { title: "Open in New Tab".into(), items: others });
         }
         let base = self.repo.status.branch.clone();
         sections(vec![top, vec![MenuItem::new("Add Worktree…", move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base }, window, cx))]])
