@@ -41,6 +41,8 @@ pub enum SheetKind {
     Team,
     /// RenameWorkspaceSheet.
     RenameWorkspace { old: String },
+    /// CreatePullSheet: title, description, base, draft; pushes first if needed.
+    CreatePull { branch: String },
 }
 
 pub struct Sheet {
@@ -65,6 +67,8 @@ pub struct Sheet {
     reviewers: Vec<String>,
     task: String,
     _subs: Vec<Subscription>,
+    /// Pushing and creating (Create Pull Request); closing the sheet stops it.
+    _task: Option<Task<()>>,
 }
 
 impl Sheet {
@@ -127,6 +131,15 @@ impl HistoryView {
                 }
                 v
             }
+            SheetKind::CreatePull { branch } => {
+                // "Draft" starts off.
+                check = false;
+                let base = self.base_branch_name();
+                pick = if base == *branch { String::new() } else { base };
+                let tip = self.repo.branches.get(branch).map(|b| b.target.clone());
+                let subject = tip.and_then(|t| self.repo.commits.iter().find(|c| c.id == t).map(|c| c.subject.clone())).unwrap_or_else(|| branch.clone());
+                vec![field("Title", &subject, window, cx)]
+            }
             SheetKind::RequestReview { branch } => {
                 // "Also open a Pull Request page" starts off.
                 check = false;
@@ -175,6 +188,7 @@ impl HistoryView {
         let area = match &kind {
             SheetKind::NewTask { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(4))),
             SheetKind::RequestReview { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("What should reviewers look at? (optional)").rows(3))),
+            SheetKind::CreatePull { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(5))),
             _ => None,
         };
         let task = match &kind {
@@ -196,6 +210,7 @@ impl HistoryView {
             reviewers: Vec::new(),
             task,
             _subs: subs,
+            _task: None,
         });
         self.update_worktree_path(window, cx);
         cx.notify();
@@ -277,6 +292,7 @@ impl HistoryView {
             SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::RequestReview { .. } => (!v0.trim().is_empty() && !s.pick.is_empty() && !s.reviewers.is_empty(), None),
+            SheetKind::CreatePull { .. } => (!s.running && !v0.trim().is_empty() && !s.pick.is_empty() && !self.busy, None),
             SheetKind::Team => {
                 let problem = team_problem(&team_rows(s, cx));
                 (problem.is_none(), problem)
@@ -356,6 +372,64 @@ impl HistoryView {
                     }),
                     cx,
                 );
+                cx.notify();
+            }
+            SheetKind::CreatePull { branch } => {
+                let Some(status) = self.host.clone() else { return };
+                let title = v0.trim().to_string();
+                let details = s.area.as_ref().map(|a| a.read(cx).value()).unwrap_or_default();
+                let base = s.pick.clone();
+                let draft = check;
+                // CreatePullSheet.create: push first when the branch needs it.
+                let push = self.push_problem(&branch).and_then(|_| {
+                    let up = self.repo.branches.get(&branch).and_then(|b| b.upstream.clone());
+                    branch::push_arguments(&branch, up.as_deref(), &self.repo.remote_names, self.default_remote().as_deref())
+                });
+                let root = self.repo.path.clone();
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    if let Some(args) = push {
+                        let r = cx.background_executor().spawn({
+                            let root = root.clone();
+                            async move { branch::push_args(&root, &args) }
+                        });
+                        if let Err(e) = r.await {
+                            let b = branch.clone();
+                            this.update(cx, |this, cx| {
+                                if let Some(s) = this.sheet.as_mut() {
+                                    s.running = false;
+                                    s.error = Some(format!("Couldn't push {b}.\n{e}"));
+                                }
+                                this.refresh(Refresh::All, cx);
+                            })
+                            .ok();
+                            return;
+                        }
+                    }
+                    let created = this.update(cx, |_, cx| status.read(cx).create_pull(&title, &details, &branch, &base, draft)).ok();
+                    this.update_in(cx, |this, window, cx| {
+                        match created {
+                            Some(Ok(pull)) => {
+                                this.close_sheet(window, cx);
+                                this.center = super::CenterMode::History;
+                                this.show_in_history(pull.head_sha, cx);
+                            }
+                            Some(Err(e)) => {
+                                if let Some(s) = this.sheet.as_mut() {
+                                    s.running = false;
+                                    s.error = Some(e);
+                                }
+                            }
+                            None => {}
+                        }
+                        this.refresh(Refresh::All, cx);
+                    })
+                    .ok();
+                });
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = true;
+                    s.error = None;
+                    s._task = Some(task);
+                }
                 cx.notify();
             }
             SheetKind::RequestReview { branch } => {
@@ -894,6 +968,55 @@ impl HistoryView {
                     );
                 ("Team".into(), "Save Team")
             }
+            SheetKind::CreatePull { branch } => {
+                let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
+                let base = if s.pick.is_empty() { "Choose…".to_string() } else { s.pick.clone() };
+                let b1 = branch.clone();
+                body = body
+                    .child(text(format!("{branch} → {}", s.pick), 13., p.secondary).font_family(theme::MONO).whitespace_nowrap().text_ellipsis())
+                    .child(field(&s.inputs[0], p))
+                    .children(s.area.as_ref().map(|a| super::task_panel::editor_box(area_focused, p).h(px(96.)).px(px(7.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(a))))
+                    .child(
+                        div().flex().items_center().gap(px(8.)).child(text("Base", 13., p.text)).child(
+                            div().flex_1().min_w_0().child(popup("sheet-base", base, p).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                let cur = this.sheet.as_ref().map(|s| s.pick.clone()).unwrap_or_default();
+                                let items = this
+                                    .base_options(&b1, &cur)
+                                    .into_iter()
+                                    .map(|b| {
+                                        let on = b == cur;
+                                        MenuItem::new(b.clone(), move |this, _, cx| {
+                                            if let Some(s) = this.sheet.as_mut() {
+                                                s.pick = b;
+                                            }
+                                            cx.notify();
+                                        })
+                                        .checked(on)
+                                    })
+                                    .collect();
+                                this.open_menu(ev.position(), items, cx);
+                            }))),
+                        ),
+                    )
+                    .child(checkbox("sheet-draft", "Draft", s.check, p, cx));
+                let problem = self.push_problem(branch);
+                if let Some(problem) = &problem {
+                    let orange = p.modified;
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .p(px(10.))
+                            .rounded(px(8.))
+                            .bg(alpha(orange, 0.12))
+                            .child(icon("triangle-alert", 14., orange))
+                            .child(div().flex_1().min_w_0().child(text(problem.clone(), 11., p.text).line_height(px(14.)))),
+                    );
+                }
+                let term = self.links(None).map(|l| l.pull_request_term()).unwrap_or("Pull Request");
+                (format!("Create {term}"), if problem.is_none() { "Create" } else { "Push and Create" })
+            }
             SheetKind::RequestReview { branch } => {
                 let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
                 let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
@@ -1118,7 +1241,10 @@ impl HistoryView {
             .flex()
             .items_center()
             .gap(px(10.))
-            .when(s.running, |d| d.child(icon("loader-circle", 12., p.secondary)).child(text("Working…", 11., p.secondary)))
+            .when(s.running, |d| {
+                let busy = if matches!(s.kind, SheetKind::CreatePull { .. }) { "Creating…" } else { "Working…" };
+                d.child(icon("loader-circle", 12., p.secondary)).child(text(busy, 11., p.secondary))
+            })
             .child(div().flex_1())
             .child(push_button("sheet-cancel", "Cancel", false, !s.running, p).when(!s.running, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| {
@@ -1128,7 +1254,7 @@ impl HistoryView {
             .child(push_button("sheet-confirm", confirm, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.submit_sheet(window, cx)))));
         let card = div()
             .id("sheet-card")
-            .w(px(440.))
+            .w(px(if matches!(s.kind, SheetKind::CreatePull { .. }) { 520. } else { 440. }))
             .flex()
             .flex_col()
             .gap(px(12.))

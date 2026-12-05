@@ -478,6 +478,7 @@ impl HistoryView {
                 this.simple("Rebase", move |root| branch::rebase(root, &t2), window, cx)
             }));
         }
+        s.collaborate.extend(self.history_pull_items(&short_name));
         s.collaborate.extend(self.branch_cowork_items(&short_name, &format!("Request Review of {short_name}…")));
         s.copy.push(copy_item("Copy Branch Name", short_name.clone()));
         // Only for a branch the server has.
@@ -486,6 +487,7 @@ impl HistoryView {
         if on_server && let Some(l) = self.links(None) {
             s.copy.push(super::links::copy_link_item("Copy Link to Branch".into(), l.branch_url(&short_name)));
         }
+        s.copy.extend(self.copy_pull_items(&short_name));
         let local_head_or_elsewhere = local && (is_head || self.other_worktree(badge_name).is_some());
         if local && !local_head_or_elsewhere {
             let n = badge_name.to_string();

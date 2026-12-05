@@ -58,6 +58,13 @@ impl HostStatus {
         self.ci.get(sha).and_then(|r| r.state())
     }
 
+    /// HostStatus.createPull. Talking to the host comes with signing in;
+    /// until then there is never an account, as in the Mac's demo.
+    pub fn create_pull(&self, _title: &str, _description: &str, _branch: &str, _base: &str, _draft: bool) -> Result<HostPull, String> {
+        let Some(account) = &self.account else { return Err(no_token(&self.links.host)) };
+        Err(no_token(&account.host))
+    }
+
     pub fn can_create_pulls(&self) -> bool {
         self.demo || self.account.is_some()
     }
@@ -290,4 +297,9 @@ impl HistoryView {
         }
         (!rows.is_empty()).then(|| div().flex().flex_col().children(rows))
     }
+}
+
+/// AccountError.noToken.
+pub fn no_token(host: &str) -> String {
+    format!("No token for {host} in the keyring. Sign in again in Settings › Accounts.")
 }

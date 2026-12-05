@@ -130,6 +130,9 @@ pub struct HistoryView {
     /// Pull requests and CI of the default remote's host (RepoModel.hostStatus).
     host: Option<Entity<host::HostStatus>>,
     _host_sub: Option<Subscription>,
+    /// The host's open pull requests and whether the app can create one,
+    /// kept here for the menus, which are built without a context.
+    host_menu: HostMenu,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -155,6 +158,19 @@ fn toggle_workspace_column(cx: &mut App) {
         eprintln!("could not save the settings: {e}");
     }
     cx.refresh_windows();
+}
+
+/// What the menus need from the host status.
+#[derive(Default)]
+struct HostMenu {
+    pulls: Vec<git_cowork_core::host::HostPull>,
+    can_create: bool,
+}
+
+impl HostMenu {
+    fn of(s: &host::HostStatus) -> Self {
+        HostMenu { pulls: s.pulls.clone(), can_create: s.can_create_pulls() }
+    }
 }
 
 /// HistoryCoworkInfo: what the message cell shows before the subject.
@@ -435,6 +451,7 @@ impl HistoryView {
             _workspace_sub: None,
             host: None,
             _host_sub: None,
+            host_menu: HostMenu::default(),
         };
         view.start_cowork(window, cx);
         view.sync_host(cx);
@@ -818,7 +835,13 @@ impl HistoryView {
     fn sync_host(&mut self, cx: &mut Context<Self>) {
         let status = self.links(None).and_then(|l| host::HostStatus::of(&l, cx));
         if status.as_ref().map(|s| s.entity_id()) != self.host.as_ref().map(|s| s.entity_id()) {
-            self._host_sub = status.as_ref().map(|s| cx.observe(s, |_, _, cx| cx.notify()));
+            self._host_sub = status.as_ref().map(|s| {
+                cx.observe(s, |this: &mut Self, s, cx| {
+                    this.host_menu = HostMenu::of(s.read(cx));
+                    cx.notify();
+                })
+            });
+            self.host_menu = status.as_ref().map(|s| HostMenu::of(s.read(cx))).unwrap_or_default();
             self.host = status;
         }
         let Some(status) = self.host.clone() else { return };
@@ -1736,6 +1759,13 @@ impl HistoryView {
                     let help = format!("#{} {}\n{} → {} · {}", pull.number, pull.title, pull.branch, pull.base, pull.author);
                     div()
                         .id(SharedString::from(format!("side-pull-{}", pull.number)))
+                        .on_mouse_down(MouseButton::Right, {
+                            let n = pull.number;
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                let items = this.sidebar_pull_menu(n);
+                                this.open_menu(ev.position, items, cx);
+                            })
+                        })
                         .flex()
                         .items_center()
                         .gap(px(6.))

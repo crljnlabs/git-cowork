@@ -5,6 +5,7 @@
 
 use gpui_kit::*;
 
+use git_cowork_core::host::HostPull;
 use git_cowork_core::remote_links::RemoteLinks;
 
 use super::HistoryView;
@@ -31,14 +32,90 @@ impl HistoryView {
         RemoteLinks::new(url, &overrides)
     }
 
-    /// pullLink: "Create Pull Request on github.com" for a branch other than the base.
+    /// RepoModel.pull(forBranch:): the branch's open pull request, not one from a fork.
+    pub(super) fn menu_pull(&self, branch: &str) -> Option<&HostPull> {
+        self.host_menu.pulls.iter().find(|p| !p.is_from_fork && p.branch == branch)
+    }
+
+    /// RepoModel.canCreatePull(remote:): signed in, and the remote the pull
+    /// requests are read from.
+    fn can_create_pull(&self, remote: Option<&str>) -> bool {
+        self.host_menu.can_create && (remote.is_none() || remote.map(str::to_string) == self.default_remote())
+    }
+
+    /// pullLink: the branch's pull request, creating one in the app when
+    /// signed in, else on the host's page. Nothing for the base branch.
     pub(super) fn pull_link_items(&self, branch: &str, remote: Option<&str>) -> Vec<MenuItem> {
         let Some(l) = self.links(remote) else { return Vec::new() };
+        let term = l.pull_request_term();
+        let on_default = remote.is_none() || remote.map(str::to_string) == self.default_remote();
+        if on_default && let Some(pull) = self.menu_pull(branch) {
+            return pull.web_url.clone().map(|u| vec![browse_item(format!("Open {term} #{} on {}", pull.number, l.host), u)]).unwrap_or_default();
+        }
         let base = self.base_branch_name();
         if branch == base {
             return Vec::new();
         }
-        vec![browse_item(format!("Create {} on {}", l.pull_request_term(), l.host), l.new_pull_request_url(branch, Some(&base)))]
+        if self.can_create_pull(remote) {
+            return vec![self.create_pull_item(branch, term)];
+        }
+        vec![browse_item(format!("Create {term} on {}", l.host), l.new_pull_request_url(branch, Some(&base)))]
+    }
+
+    fn create_pull_item(&self, branch: &str, term: &str) -> MenuItem {
+        let b = branch.to_string();
+        MenuItem::new(format!("Create {term}…"), move |this, window, cx| this.open_sheet(SheetKind::CreatePull { branch: b.clone() }, window, cx))
+    }
+
+    /// The history menu's pull request item: open it, or create one in the app.
+    pub(super) fn history_pull_items(&self, branch: &str) -> Vec<MenuItem> {
+        let Some(l) = self.links(None) else { return Vec::new() };
+        let term = l.pull_request_term();
+        if let Some(pull) = self.menu_pull(branch) {
+            return pull.web_url.clone().map(|u| vec![browse_item(format!("Open {term} #{} on {}", pull.number, l.host), u)]).unwrap_or_default();
+        }
+        if branch != self.base_branch_name() && self.can_create_pull(None) {
+            return vec![self.create_pull_item(branch, term)];
+        }
+        Vec::new()
+    }
+
+    /// "Copy Link to Pull Request #12".
+    pub(super) fn copy_pull_items(&self, branch: &str) -> Vec<MenuItem> {
+        let Some(l) = self.links(None) else { return Vec::new() };
+        let Some(pull) = self.menu_pull(branch) else { return Vec::new() };
+        pull.web_url.clone().map(|u| vec![copy_link_item(format!("Copy Link to {} #{}", l.pull_request_term(), pull.number), u)]).unwrap_or_default()
+    }
+
+    /// SidebarMenu.pullMenu: open it, check out or open its branch, copy its link.
+    pub(super) fn sidebar_pull_menu(&self, number: i64) -> Vec<MenuItem> {
+        let Some(pull) = self.host_menu.pulls.iter().find(|p| p.number == number).cloned() else { return Vec::new() };
+        let Some(l) = self.links(None) else { return Vec::new() };
+        let mut first = Vec::new();
+        if let Some(u) = pull.web_url.clone() {
+            first.push(browse_item(format!("Open on {}", l.host), u));
+        }
+        // Only by a ref that exists: the name comes from the host.
+        if !pull.is_from_fork {
+            let b = pull.branch.clone();
+            if let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(b.as_str()) && w.path != self.repo.path) {
+                let path = wt.path.clone();
+                first.push(MenuItem::new(format!("Open Worktree for {b}"), move |this, _, cx| this.open_worktree_here(path.clone(), cx)));
+            } else if self.repo.locals.contains(&b) {
+                if self.repo.status.branch.as_deref() != Some(b.as_str()) {
+                    let n = b.clone();
+                    first.push(MenuItem::new(format!("Checkout {b}"), move |this, window, cx| this.checkout_local(n.clone(), window, cx)));
+                }
+            } else if let Some(r) = self.repo.remotes.iter().find(|r| git_cowork_core::names::split_remote(r, &self.repo.remote_names).is_some_and(|(_, n)| n == b)) {
+                let r = r.clone();
+                first.push(MenuItem::new(format!("Checkout {b}"), move |this, window, cx| this.checkout_remote(r.clone(), window, cx)));
+            }
+        }
+        let mut copy = Vec::new();
+        if let Some(u) = pull.web_url {
+            copy.push(copy_link_item("Copy Link".into(), u));
+        }
+        super::menu::sections(vec![first, copy])
     }
 
     /// branchLink: "Open Branch on github.com".
