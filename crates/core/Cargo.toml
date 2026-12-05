@@ -1,0 +1,8 @@
+[package]
+name = "git-cowork-core"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "Repository model, git access and graph layout of git-cowork, without UI"
+
+[dependencies]

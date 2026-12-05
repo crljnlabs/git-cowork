@@ -229,17 +229,7 @@ impl Repo {
     }
 
     pub fn details(&self, id: &str) -> Details {
-        let body = git(&self.path, &["show", "-s", "--format=%b", id]).trim().to_string();
-        let files = git(&self.path, &["show", "--format=", "--name-status", "--first-parent", "-M", id])
-            .lines()
-            .filter_map(|l| {
-                let mut parts = l.split('\t');
-                let st = parts.next()?.chars().next()?;
-                let path = parts.last()?.to_string();
-                Some(FileChange { status: st, path })
-            })
-            .collect();
-        Details { body, files }
+        details(&self.path, id)
     }
 
     /// The sidebar as flat rows. `collapsed` holds section keys.
@@ -392,6 +382,22 @@ fn badges(refs: &[RefLabel], head: &str, remotes: &[String]) -> Vec<Badge> {
     // The checked-out branch first.
     out.sort_by_key(|b| !b.head);
     out
+}
+
+/// Message body and changed files of one commit. Runs git; call it off the
+/// UI thread.
+pub fn details(path: &Path, id: &str) -> Details {
+    let body = git(path, &["show", "-s", "--format=%b", id]).trim().to_string();
+    let files = git(path, &["show", "--format=", "--name-status", "--first-parent", "-M", id])
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.split('\t');
+            let st = parts.next()?.chars().next()?;
+            let path = parts.last()?.to_string();
+            Some(FileChange { status: st, path })
+        })
+        .collect();
+    Details { body, files }
 }
 
 /// "now", "5m ago", "3h ago", "2d ago", then a short date.

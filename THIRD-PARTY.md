@@ -1,0 +1,14 @@
+# Third-party material
+
+| What | Where | License |
+|---|---|---|
+| git-cowork (Mac app): ported code, design values, app icon | `git-cowork/` submodule, ports in `crates/` | MIT, © smao GmbH |
+| Inter typeface | `crates/app/assets/fonts/` | SIL Open Font License 1.1 (`Inter-LICENSE.txt`) |
+| GPUI | via `gpui-kit` | Apache-2.0, © Zed Industries |
+| GPUI Kit / gpui-component, Lucide icons (embedded by `gpui-kit-assets`) | Cargo dependencies | Apache-2.0 (GPUI Kit), ISC (Lucide) |
+
+The Lucide icons are placeholders until git-cowork-linux has its own SVG
+icons. Apple's SF Symbols and SF fonts are not used: their license only
+allows them on Apple platforms.
+
+Run `cargo tree` for all Rust dependencies.

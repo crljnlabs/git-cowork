@@ -7,14 +7,15 @@ use std::ops::Range;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::git::{self, Badge, Details, Repo, SidebarRow};
-use crate::graph::{Anchor, GraphLine, Span};
+use git_cowork_core::git::{self, Badge, Details, Repo, SidebarRow};
+use git_cowork_core::graph::{Anchor, GraphLine, Span};
 use crate::theme::{self, Palette, alpha, blend, graph as g, metrics as m};
 
 pub struct HistoryView {
     repo: Repo,
     selected: Option<usize>,
     details: Option<Details>,
+    details_task: Option<Task<()>>,
     hovered: Option<usize>,
     collapsed: HashSet<&'static str>,
     scroll: UniformListScrollHandle,
@@ -30,7 +31,6 @@ impl HistoryView {
         let lanes = repo.graph.max_lanes.max(1);
         let graph_width = (g::INSET + lanes as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH);
         let head = select.filter(|&i| i < repo.commits.len()).or_else(|| repo.commits.iter().position(|c| c.id == repo.head_id));
-        let details = head.map(|i| repo.details(&repo.commits[i].id));
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -38,17 +38,22 @@ impl HistoryView {
         if let Some(h) = head {
             scroll.scroll_to_item(h, ScrollStrategy::Center);
         }
-        HistoryView {
+        let mut view = HistoryView {
             repo,
-            selected: head,
-            details,
+            selected: None,
+            details: None,
+            details_task: None,
             hovered: None,
             collapsed: HashSet::from(["stashes", "tags"]),
             scroll,
             force_dark,
             graph_width,
             focus,
+        };
+        if let Some(h) = head {
+            view.select(h, cx);
         }
+        view
     }
 
     fn palette(&self, window: &Window) -> Palette {
@@ -64,8 +69,21 @@ impl HistoryView {
             return;
         }
         self.selected = Some(ix);
-        self.details = Some(self.repo.details(&self.repo.commits[ix].id));
+        self.details = None;
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        // git show runs in the background; arrow keys never wait for it.
+        let path = self.repo.path.clone();
+        let id = self.repo.commits[ix].id.clone();
+        self.details_task = Some(cx.spawn(async move |this, cx| {
+            let d = cx.background_executor().spawn(async move { git::details(&path, &id) }).await;
+            this.update(cx, |this, cx| {
+                if this.selected == Some(ix) {
+                    this.details = Some(d);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
         cx.notify();
     }
 

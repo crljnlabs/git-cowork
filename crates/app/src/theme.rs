@@ -94,7 +94,7 @@ pub fn lane(i: usize) -> Rgba {
 }
 
 pub fn person(email: &str) -> Rgba {
-    lane(crate::git::stable_hash(&email.to_lowercase()))
+    lane(git_cowork_core::git::stable_hash(&email.to_lowercase()))
 }
 
 /// White or near-black, whichever reads better on `c`.

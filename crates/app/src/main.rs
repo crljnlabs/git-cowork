@@ -4,14 +4,13 @@
 //!
 //! Ctrl+Shift+D switches between light and dark.
 
-mod git;
-mod graph;
 mod theme;
 mod view;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
 
+use git_cowork_core::git;
 use gpui_kit::*;
 
 fn rss_anon_mb() -> usize {

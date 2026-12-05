@@ -5,4 +5,5 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+git-cowork-core = { path = "../core" }
 gpui-kit = "0.12.0"
