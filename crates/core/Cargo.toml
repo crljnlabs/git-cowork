@@ -6,3 +6,5 @@ license = "MIT"
 description = "Repository model, git access and graph layout of git-cowork, without UI"
 
 [dependencies]
+serde_json = "1.0.154"
+sha2 = "0.10.9"
