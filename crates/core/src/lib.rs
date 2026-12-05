@@ -5,6 +5,7 @@
 pub mod cowork;
 pub mod branch;
 pub mod branch_changes;
+pub mod branch_double_click;
 pub mod task_start;
 pub mod ignored_paths;
 pub mod diff;

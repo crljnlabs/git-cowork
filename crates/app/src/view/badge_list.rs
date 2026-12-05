@@ -70,6 +70,19 @@ impl HistoryView {
                 .h(px(m::CHIP))
                 .items_center()
                 .child(super::badge_view(b, lane_c, p))
+                // A double-click acts on this badge alone (PR #53).
+                .on_click({
+                    let name = name.clone();
+                    cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus, cx);
+                        this.select(ix, cx);
+                        if ev.click_count() == 2 {
+                            this.close_badge_list(cx);
+                            this.double_click_badge(ix, Some(&name), window, cx);
+                        }
+                    })
+                })
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.select(ix, cx);
@@ -146,6 +159,11 @@ impl HistoryView {
     /// out (a remote-only tip: its local branch, then pulled; a new tracking
     /// one when there is none).
     pub(super) fn double_click(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.double_click_badge(ix, None, window, cx)
+    }
+
+    /// `badge`: the branch double-clicked in the expanded badge list.
+    pub(super) fn double_click_badge(&mut self, ix: usize, badge: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         match self.rows.rows.get(ix).cloned() {
             Some(HistoryRow::Wip) => self.composer.summary.update(cx, |s, cx| s.focus(window, cx)),
             Some(HistoryRow::OtherWip(w)) => {
@@ -154,17 +172,12 @@ impl HistoryView {
                 }
             }
             Some(HistoryRow::Commit(i)) => {
+                use git_cowork_core::branch_double_click::{DoubleClick, resolve};
                 let Some(c) = self.repo.commits.get(i) else { return };
-                let branches: Vec<_> = c.badges.iter().filter(|b| !b.tag).cloned().collect();
-                if branches.iter().any(|b| b.head) {
-                    return;
-                }
-                if let Some(local) = branches.iter().find(|b| b.local) {
-                    let name = local.name.clone();
-                    self.checkout_local(name, window, cx);
-                } else if let Some(remote) = branches.iter().find(|b| b.remote && !b.name.ends_with("/HEAD")) {
-                    let name = remote.name.clone();
-                    self.checkout_and_pull(name, window, cx);
+                match resolve(&c.badges, badge) {
+                    DoubleClick::None => {}
+                    DoubleClick::Checkout(name) => self.checkout_local(name, window, cx),
+                    DoubleClick::CheckoutAndPull(name) => self.checkout_and_pull(name, window, cx),
                 }
             }
             _ => {}
