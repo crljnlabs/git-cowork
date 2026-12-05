@@ -353,6 +353,109 @@ impl Repo {
         }
         out
     }
+
+    /// SidebarBuilder.totalCount: what "Viewing N" counts.
+    pub fn sidebar_total(&self) -> usize {
+        self.locals.len() + self.remotes.len() + self.tags.len() + self.worktrees.len()
+    }
+
+    /// SidebarBuilder.filtered: flat matches grouped by section, full names,
+    /// no folders; headers can't collapse. Returns the rows and the number
+    /// of matches (headers and notes don't count).
+    pub fn sidebar_filtered(&self, query: &str, cowork: &crate::cowork::sidebar::SidebarCowork) -> (Vec<SidebarRow>, usize) {
+        let q = query.to_lowercase();
+        let m = |s: &str| s.to_lowercase().contains(&q);
+        let by_name = |v: &[String]| {
+            let mut v: Vec<String> = v.iter().filter(|n| m(n)).cloned().collect();
+            v.sort_by_key(|n| n.to_lowercase());
+            v
+        };
+        let branch = |name: &String, remote: bool| SidebarRow::Branch {
+            name: name.clone(),
+            full: name.clone(),
+            depth: 0,
+            current: !remote && *name == self.head_branch,
+            remote,
+            ahead: if !remote && *name == self.head_branch { self.status.ahead } else { 0 },
+        };
+        let repo_name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut groups: Vec<(&'static str, &'static str, &'static str, Vec<SidebarRow>)> = Vec::new();
+        groups.push(("local", "Local", "laptop", by_name(&self.locals).iter().map(|n| branch(n, false)).collect()));
+        groups.push(("remote", "Remote", "cloud", by_name(&self.remotes).iter().map(|n| branch(n, true)).collect()));
+        groups.push((
+            "worktrees",
+            "Worktrees",
+            "layers",
+            self.worktrees
+                .iter()
+                .filter(|w| !w.is_bare)
+                .filter(|w| {
+                    // Only what the row shows: every path shares words like the repo name.
+                    let folder = (!w.is_main).then(|| w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    let short = folder.map(|f| f.strip_prefix(&format!("{repo_name}-")).map(str::to_string).unwrap_or(f));
+                    m(w.branch.as_deref().unwrap_or("")) || short.is_some_and(|f| m(&f))
+                })
+                .map(|wt| {
+                    let current = wt.path == self.path;
+                    SidebarRow::Worktree {
+                        branch: wt.branch.clone().unwrap_or_else(|| "(detached)".into()),
+                        folder: (!wt.is_main).then(|| wt.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+                        current,
+                        dirty: wt.changes,
+                        ahead: if current { self.status.ahead } else { 0 },
+                        path: wt.path.clone(),
+                    }
+                })
+                .collect(),
+        ));
+        groups.push((
+            "tasks",
+            "Tasks",
+            "list-todo",
+            cowork.tasks.iter().filter(|t| m(&t.title) || m(&t.id) || m(t.branch.as_deref().unwrap_or(""))).cloned().map(SidebarRow::Task).collect(),
+        ));
+        let review_rows = cowork
+            .waiting
+            .iter()
+            .map(|r| (r, true))
+            .chain(cowork.requested.iter().map(|r| (r, false)))
+            .filter(|(r, _)| m(&r.branch) || m(&r.title))
+            .map(|(r, waiting)| SidebarRow::Review { review: r.clone(), waiting })
+            .collect();
+        groups.push(("reviews", "Reviews", "message-square-text", review_rows));
+        groups.push((
+            "stashes",
+            "Stashes",
+            "archive",
+            self.stashes.iter().enumerate().filter(|(_, s)| m(&s.message)).map(|(index, s)| SidebarRow::Stash { index, label: s.message.clone() }).collect(),
+        ));
+        groups.push(("tags", "Tags", "tag", self.tags.iter().filter(|t| m(t)).map(|t| SidebarRow::Tag { name: t.clone() }).collect()));
+        groups.push((
+            "team",
+            "Team",
+            "users",
+            cowork
+                .people
+                .iter()
+                .filter(|p| m(&p.name) || m(&p.handle) || m(&p.email))
+                .map(|p| SidebarRow::Person { member: p.clone(), me: p.id() == cowork.me })
+                .collect(),
+        ));
+        let mut out = Vec::new();
+        let mut count = 0;
+        for (key, title, icon, rows) in groups {
+            if rows.is_empty() {
+                continue;
+            }
+            count += rows.len();
+            out.push(SidebarRow::Section { key, title, icon, count: rows.len(), collapsed: false, highlight: false });
+            out.extend(rows);
+        }
+        if out.is_empty() {
+            out.push(SidebarRow::Note("No matches"));
+        }
+        (out, count)
+    }
 }
 
 pub struct TreeName {

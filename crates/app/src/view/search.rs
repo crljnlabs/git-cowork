@@ -20,6 +20,8 @@ pub struct Search {
     pub task_input: Entity<InputState>,
     /// "Search reviews" (RepoModel.reviewQuery).
     pub review_input: Entity<InputState>,
+    /// The sidebar's "Filter (Ctrl+Alt+F)" (SidebarView filter).
+    pub sidebar_input: Entity<InputState>,
     pub query: CommitQuery,
     /// Result of the last history search: its key and the commits found.
     pub found: Option<(String, HashSet<String>)>,
@@ -48,7 +50,23 @@ impl Search {
                 cx.notify();
             }
         });
-        Search { input, task_input, review_input, query: CommitQuery::default(), found: None, running: false, task: None, _subs: vec![sub, task_sub, review_sub] }
+        let sidebar_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter (Ctrl+Alt+F)"));
+        let sidebar_sub = cx.subscribe_in(&sidebar_input, window, |_, _, e: &InputEvent, _, cx| {
+            if let InputEvent::Change = e {
+                cx.notify();
+            }
+        });
+        Search {
+            input,
+            task_input,
+            review_input,
+            sidebar_input,
+            query: CommitQuery::default(),
+            found: None,
+            running: false,
+            task: None,
+            _subs: vec![sub, task_sub, review_sub, sidebar_sub],
+        }
     }
 
     pub fn filtering(&self) -> bool {

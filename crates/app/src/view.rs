@@ -25,6 +25,7 @@ use std::ops::Range;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use gpui_kit::base::input::Input;
 use git_cowork_core::status::ChangeCounts;
 use git_cowork_core::git::{self, Badge, Details, Repo, SidebarRow};
 use git_cowork_core::graph::{Anchor, GraphLine, Span};
@@ -164,7 +165,7 @@ actions!(
     [
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
-        ShowReviews, NewTask, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight
+        ShowReviews, NewTask, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter
     ]
 );
 
@@ -624,6 +625,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Confirm, Some("History")),
         // AppCommands.swift, with Ctrl for ⌘.
         KeyBinding::new("ctrl-f", FocusSearch, Some("History")),
+        KeyBinding::new("ctrl-alt-f", FocusSidebarFilter, Some("History")),
         KeyBinding::new("ctrl-r", Refresh, Some("History")),
         KeyBinding::new("ctrl-shift-l", PullAction, Some("History")),
         KeyBinding::new("ctrl-shift-p", PushAction, Some("History")),
@@ -707,6 +709,9 @@ impl Render for HistoryView {
                     };
                     input.update(cx, |s, cx| s.focus(window, cx))
                 })
+            }))
+            .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| this.search.sidebar_input.update(cx, |s, cx| s.focus(window, cx)))
             }))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| this.shortcut(window, cx, |this, _, cx| this.refresh(changes::Refresh::All, cx))))
             .on_action(cx.listener(|this, _: &PullAction, window, cx| {
@@ -995,7 +1000,17 @@ impl HistoryView {
     fn sidebar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut mine = git_cowork_core::cowork::sidebar::SidebarCowork::new(&self.cowork.snapshot, &self.cowork.me.email);
         mine.people = self.cowork.people();
-        let rows = self.repo.sidebar(&self.collapsed, &mine);
+        let query = self.search.sidebar_input.read(cx).value().trim().to_string();
+        let filtering = !query.is_empty();
+        let (rows, matches) = if filtering { self.repo.sidebar_filtered(&query, &mine) } else { (self.repo.sidebar(&self.collapsed, &mine), 0) };
+        let count_label = if !filtering {
+            format!("Viewing {}", self.repo.sidebar_total())
+        } else if matches == 1 {
+            "1 match".to_string()
+        } else {
+            format!("{matches} matches")
+        };
+        let sidebar_input = self.search.sidebar_input.clone();
         let on_board = self.center != CenterMode::History;
         let filter = div()
             .flex()
@@ -1013,9 +1028,22 @@ impl HistoryView {
                     .px(px(8.))
                     .rounded(px(7.))
                     .bg(p.control)
+                    .text_size(px(13.))
                     .child(icon("list-filter", 13., p.secondary))
-                    .child(text("Filter (Ctrl+Alt+F)", 13., p.secondary).flex_1())
-                    .child(text(format!("Viewing {}", self.repo.commits.len()), 11., p.tertiary)),
+                    .child(div().flex_1().min_w_0().child(Input::new(&sidebar_input)))
+                    .child(text(count_label, 11., p.tertiary).flex_none())
+                    .when(filtering, |d| {
+                        d.child(
+                            div()
+                                .id("sidebar-filter-clear")
+                                .cursor_pointer()
+                                .child(icon("circle-x", 13., p.secondary))
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    sidebar_input.update(cx, |s, cx| s.set_value("", window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             );
 
         let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
@@ -1034,14 +1062,20 @@ impl HistoryView {
                         .h(px(30.))
                         .px(px(12.))
                         .when(top, |d| d.border_t_1().border_color(p.separator).mt(px(4.)))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.collapsed.remove(key) {
-                                this.collapsed.insert(key);
-                            }
-                            cx.notify();
-                        }))
-                        .child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, 11., p.secondary))
+                        // Filter results can't collapse (expanded: nil).
+                        .when(!filtering, |d| {
+                            d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.collapsed.remove(key) {
+                                    this.collapsed.insert(key);
+                                }
+                                cx.notify();
+                            }))
+                        })
+                        .child(if filtering {
+                            div().w(px(11.)).into_any_element()
+                        } else {
+                            icon(if collapsed { "chevron-right" } else { "chevron-down" }, 11., p.secondary).into_any_element()
+                        })
                         .child(icon(ic, 14., p.secondary))
                         // SidebarSectionHeader: Theme.Font.caption (11 semibold), secondary.
                         .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).flex_1())
