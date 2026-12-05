@@ -156,6 +156,48 @@ impl DiffDocument {
         decode(bytes)
     }
 
+    /// Number of rows in the unified (`split` false) or side-by-side view.
+    pub fn row_count(&self, split: bool) -> usize {
+        if split { self.split_rows.len() } else { self.lines.len() }
+    }
+
+    /// DiffCanvas.copy: the selected rows with their original content (tabs
+    /// kept, no signs). Hunk headers and notes are left out unless nothing
+    /// else is selected. In the split view `left` picks the side.
+    pub fn selection_text(&self, split: bool, rows: std::ops::RangeInclusive<usize>, left: bool) -> String {
+        let (mut code, mut other) = (Vec::new(), Vec::new());
+        for r in rows {
+            if !split {
+                let Some(line) = self.lines.get(r) else { break };
+                if matches!(line.kind, Kind::Hunk | Kind::Meta) {
+                    other.push(line.text.clone());
+                } else {
+                    code.push(self.source_text(r));
+                }
+                continue;
+            }
+            let Some(row) = self.split_rows.get(r) else { break };
+            let side = if left { row.left } else { row.right };
+            match row.kind {
+                SplitKind::Code => code.extend(side.map(|i| self.source_text(i))),
+                SplitKind::Hunk | SplitKind::Meta => other.extend(row.left.map(|l| self.lines[l].text.clone())),
+                SplitKind::Note => other.extend(side.map(|i| self.lines[i].text.clone())),
+            }
+        }
+        (if code.is_empty() { other } else { code }).join("\n")
+    }
+
+    /// The hunk a row belongs to (its header or one of its lines).
+    pub fn hunk_of_row(&self, split: bool, row: usize) -> Option<usize> {
+        let line = if split {
+            let r = self.split_rows.get(row)?;
+            r.left.or(r.right)?
+        } else {
+            row
+        };
+        self.lines.get(line)?.hunk
+    }
+
     /// First and last line number of a hunk on the new side, for messages.
     pub fn new_range_of_hunk(&self, index: usize) -> Option<(usize, usize)> {
         let nums = self.lines.iter().filter(|l| l.hunk == Some(index)).filter_map(|l| l.new.or(l.old));
@@ -494,6 +536,24 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn copies_selected_rows_like_the_canvas() {
+        let raw = b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n keep\n-\told\n+\tnew\n same\n".to_vec();
+        let d = DiffDocument::parse(raw);
+        let n = d.lines.len();
+        // Hunk header and code: only the code, tabs kept, no signs.
+        assert_eq!(d.selection_text(false, 0..=n - 1, false), "keep\n\told\n\tnew\nsame");
+        // Only the header: its text.
+        let h = (0..n).find(|&i| d.lines[i].kind == Kind::Hunk).unwrap();
+        assert_eq!(d.selection_text(false, h..=h, false), d.lines[h].text);
+        // Split: one side.
+        let rows = d.row_count(true);
+        assert_eq!(d.selection_text(true, 0..=rows - 1, true), "keep\n\told\nsame");
+        assert_eq!(d.selection_text(true, 0..=rows - 1, false), "keep\n\tnew\nsame");
+        assert_eq!(d.hunk_of_row(false, h), Some(0));
+        assert_eq!(d.hunk_of_row(true, rows - 1), Some(0));
+    }
     use std::process::{Command, Stdio};
 
     fn git(args: &[&str], dir: &Path, input: Option<&[u8]>) -> Vec<u8> {

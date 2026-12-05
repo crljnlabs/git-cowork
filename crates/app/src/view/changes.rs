@@ -59,6 +59,26 @@ pub struct OpenDiff {
     pub target: DiffTarget,
     pub doc: Option<Arc<DiffDocument>>,
     pub list: ListState,
+    /// DiffCanvas.selection: selected rows, for Copy.
+    pub sel: Option<DiffSel>,
+}
+
+/// Rows `start..=end` of the current view, picked from `anchor` (click,
+/// shift-click, drag); `left` is the side in the split view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffSel {
+    pub anchor: usize,
+    pub start: usize,
+    pub end: usize,
+    pub left: bool,
+    /// The mouse went down on a row and hasn't been released.
+    pub dragging: bool,
+}
+
+impl DiffSel {
+    fn contains(&self, row: usize) -> bool {
+        (self.start..=self.end).contains(&row)
+    }
 }
 
 /// What to reload after an action.
@@ -355,9 +375,11 @@ impl HistoryView {
 
     pub(super) fn open_diff(&mut self, target: DiffTarget, cx: &mut Context<Self>) {
         let keep_list = self.open_diff.as_ref().filter(|d| d.target == target).map(|d| d.list.clone());
+        let same = self.open_diff.as_ref().filter(|d| d.target == target);
         self.open_diff = Some(OpenDiff {
             target: target.clone(),
-            doc: self.open_diff.as_ref().filter(|d| d.target == target).and_then(|d| d.doc.clone()),
+            doc: same.and_then(|d| d.doc.clone()),
+            sel: same.and_then(|d| d.sel),
             list: keep_list.unwrap_or_else(|| ListState::new(0, ListAlignment::Top, px(400.))),
         });
         let root = self.repo.path.clone();
@@ -384,6 +406,10 @@ impl HistoryView {
                     } else {
                         d.list.splice(0..n, n);
                     }
+                    // New content: the rows mean something else now.
+                    if d.doc.as_ref().is_none_or(|old| old.raw != doc.raw) {
+                        d.sel = None;
+                    }
                     d.doc = Some(Arc::new(doc));
                     cx.notify();
                 }
@@ -402,6 +428,7 @@ impl HistoryView {
         if let Some(d) = self.open_diff.as_mut()
             && let Some(doc) = d.doc.clone()
         {
+            d.sel = None;
             d.list.reset(if split { doc.split_rows.len() } else { doc.lines.len() });
         }
         cx.notify();
@@ -570,6 +597,17 @@ impl HistoryView {
                     .into_any_element(),
             });
         }
+        // Open in Editor: the file in this repository or the other worktree.
+        let (dir, rel) = match &open.target {
+            DiffTarget::Worktree { path, file } => (path.clone(), file.path.clone()),
+            DiffTarget::Working(f) => (self.repo.path.clone(), f.path.clone()),
+            DiffTarget::Commit { file, .. } => (self.repo.path.clone(), file.path.clone()),
+        };
+        header = header.child(chrome_button("diff-editor", "square-pen", true, p).on_click(cx.listener(move |this, _, _, cx| {
+            if let Err(e) = crate::external::open_editor(&dir, &dir.join(&rel)) {
+                this.inform("Couldn't open the editor".into(), e, cx);
+            }
+        })));
         header = header.child(chrome_button("diff-close", "x", true, p).on_click(cx.listener(|this, _, _, cx| this.close_diff(cx))));
 
         let body: AnyElement = match doc {
@@ -593,7 +631,12 @@ impl HistoryView {
                 list(
                     open.list.clone(),
                     cx.processor(move |this, ix: usize, _, cx| {
-                        if this.diff_split { split_row(&doc, ix, &actions, busy, &pal, cx) } else { diff_row(&doc, ix, &actions, busy, &pal, cx) }
+                        let split = this.diff_split;
+                        let row = if split { split_row(&doc, ix, &actions, busy, &pal, cx) } else { diff_row(&doc, ix, &actions, busy, &pal, cx) };
+                        // Split code rows pick a side; hunk bars and meta rows span both.
+                        let sided = split && matches!(doc.split_rows.get(ix).map(|r| r.kind), Some(SplitKind::Code | SplitKind::Note));
+                        let sel = this.open_diff.as_ref().and_then(|d| d.sel);
+                        selectable_row(row, ix, sided, sel, &pal, cx)
                     }),
                 )
                 .flex_1()
@@ -1192,6 +1235,8 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
                         .border_1()
                         .border_color(alpha(tint, if busy { 0.25 } else { 0.55 }))
                         .font_family(theme::FONT)
+                        // A press on the button isn't a row selection.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .when(!busy, |d| {
                             d.cursor_pointer()
                                 .hover(|s| s.bg(blend(p.content, tint, 0.18)))
@@ -1294,6 +1339,139 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
                 )
                 .into_any_element()
         }
+    }
+}
+
+/// DiffCanvasInput: a row that takes part in the selection (click,
+/// shift-click, drag, right-click menu) and shows it.
+fn selectable_row(row: AnyElement, ix: usize, sided: bool, sel: Option<DiffSel>, p: &Palette, cx: &mut Context<HistoryView>) -> AnyElement {
+    let fill = alpha(p.accent, 0.22);
+    let target = |left: Option<bool>| {
+        div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.diff_press(ix, left, ev.modifiers.shift, window, cx)))
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| this.diff_drag(ix, ev.pressed_button == Some(MouseButton::Left), cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.diff_menu(ix, left, ev.position, window, cx)))
+    };
+    let mut d = div().relative().w_full().child(row);
+    if sided {
+        let shown = |left: bool| sel.is_some_and(|s| s.contains(ix) && s.left == left);
+        d = d
+            .child(target(Some(true)).left_0().w(relative(0.5)).when(shown(true), |d| d.bg(fill)))
+            .child(target(Some(false)).right_0().w(relative(0.5)).when(shown(false), |d| d.bg(fill)));
+    } else {
+        // Spanning rows keep their buttons clickable: the handlers sit on
+        // the row itself, the highlight is drawn underneath them.
+        d = d
+            .when(sel.is_some_and(|s| s.contains(ix)), |d| d.child(div().absolute().top_0().left_0().size_full().bg(fill)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.diff_press(ix, None, ev.modifiers.shift, window, cx)))
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| this.diff_drag(ix, ev.pressed_button == Some(MouseButton::Left), cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.diff_menu(ix, None, ev.position, window, cx)));
+    }
+    d.into_any_element()
+}
+
+impl HistoryView {
+    /// DiffCanvas.mouseDown: a click selects the row, shift extends from the anchor.
+    fn diff_press(&mut self, ix: usize, left: Option<bool>, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(d) = self.open_diff.as_mut() else { return };
+        let side = left.or(d.sel.map(|s| s.left)).unwrap_or(false);
+        d.sel = Some(match d.sel {
+            Some(s) if shift => DiffSel { start: s.anchor.min(ix), end: s.anchor.max(ix), dragging: true, ..s },
+            _ => DiffSel { anchor: ix, start: ix, end: ix, left: side, dragging: true },
+        });
+        cx.notify();
+    }
+
+    /// DiffCanvas.mouseDragged.
+    fn diff_drag(&mut self, ix: usize, pressed: bool, cx: &mut Context<Self>) {
+        let Some(s) = self.open_diff.as_mut().and_then(|d| d.sel.as_mut()) else { return };
+        if !s.dragging {
+            return;
+        }
+        if !pressed {
+            s.dragging = false;
+            return;
+        }
+        let (start, end) = (s.anchor.min(ix), s.anchor.max(ix));
+        if (start, end) != (s.start, s.end) {
+            s.start = start;
+            s.end = end;
+            cx.notify();
+        }
+    }
+
+    /// DiffCanvas.menu(for:): Copy, Select All and the hunk's actions.
+    fn diff_menu(&mut self, ix: usize, left: Option<bool>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let split = self.diff_split;
+        let Some(d) = self.open_diff.as_mut() else { return };
+        if !d.sel.is_some_and(|s| s.contains(ix)) {
+            let side = left.or(d.sel.map(|s| s.left)).unwrap_or(false);
+            d.sel = Some(DiffSel { anchor: ix, start: ix, end: ix, left: side, dragging: false });
+        }
+        let hunk = d.doc.as_ref().and_then(|doc| doc.hunk_of_row(split, ix));
+        let actions: Vec<HunkAction> = match (&d.target, d.doc.as_ref().is_some_and(|doc| doc.supports_hunk_actions())) {
+            (DiffTarget::Working(f), true) if f.old_path.is_none() && f.status != status::FileStatus::TypeChanged => match f.area {
+                Area::Unstaged => vec![HunkAction::Discard, HunkAction::Stage],
+                Area::Staged => vec![HunkAction::Unstage],
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        let mut items = vec![
+            super::menu::MenuItem::new("Copy", |this, _, cx| {
+                this.diff_copy(cx);
+            }),
+            super::menu::MenuItem::new("Select All", |this, _, cx| {
+                this.diff_select_all(cx);
+            }),
+        ];
+        if let Some(h) = hunk.filter(|_| !actions.is_empty()) {
+            items.push(super::menu::MenuItem::Divider);
+            for a in actions {
+                let title = match a {
+                    HunkAction::Stage => "Stage Hunk",
+                    HunkAction::Unstage => "Unstage Hunk",
+                    HunkAction::Discard => "Discard Hunk…",
+                };
+                items.push(if self.busy {
+                    super::menu::MenuItem::disabled(title)
+                } else {
+                    super::menu::MenuItem::new(title, move |this, window, cx| {
+                        if a == HunkAction::Discard {
+                            this.confirm_discard_hunk(h, cx);
+                        } else {
+                            this.hunk_action(h, a, window, cx);
+                        }
+                    })
+                });
+            }
+        }
+        self.open_menu(at, items, cx);
+    }
+
+    /// DiffCanvas.copy. Returns false when there was nothing to copy.
+    pub(super) fn diff_copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let split = self.diff_split;
+        let Some(d) = self.open_diff.as_ref() else { return false };
+        let (Some(doc), Some(s)) = (d.doc.as_ref(), d.sel) else { return false };
+        cx.write_to_clipboard(ClipboardItem::new_string(doc.selection_text(split, s.start..=s.end, s.left)));
+        true
+    }
+
+    /// DiffCanvas.selectAll. Returns false without an open diff.
+    pub(super) fn diff_select_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let split = self.diff_split;
+        let Some(d) = self.open_diff.as_mut() else { return false };
+        let Some(n) = d.doc.as_ref().map(|doc| doc.row_count(split)).filter(|n| *n > 0) else { return false };
+        let left = d.sel.is_some_and(|s| s.left);
+        d.sel = Some(DiffSel { anchor: 0, start: 0, end: n - 1, left, dragging: false });
+        cx.notify();
+        true
     }
 }
 

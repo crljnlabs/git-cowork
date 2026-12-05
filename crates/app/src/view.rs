@@ -301,7 +301,7 @@ actions!(
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
-        ToggleWorkspace
+        ToggleWorkspace, DiffCopy, DiffSelectAll
     ]
 );
 
@@ -788,6 +788,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-d", ToggleAppearance, Some("History")),
         KeyBinding::new("escape", CloseDiff, Some("History")),
         KeyBinding::new("ctrl-z", Undo, Some("History")),
+        // DiffCanvas: ⌘C / ⌘A on the selected diff rows.
+        KeyBinding::new("ctrl-c", DiffCopy, Some("History")),
+        KeyBinding::new("ctrl-a", DiffSelectAll, Some("History")),
         KeyBinding::new("ctrl-j", ToggleLog, Some("History")),
         // ⌃⌘P on the Mac.
         KeyBinding::new("ctrl-alt-p", ToggleWorkspace, Some("History")),
@@ -1191,6 +1194,16 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::toggle_appearance))
             .on_action(cx.listener(Self::close_diff_action))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.shortcut(window, cx, |this, window, cx| this.undo(window, cx))))
+            .on_action(cx.listener(|this, _: &DiffCopy, _, cx| {
+                if this.modal_open() || !this.diff_copy(cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DiffSelectAll, _, cx| {
+                if this.modal_open() || !this.diff_select_all(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_yes(window, cx)))
             // Show/Hide Workspace: only in a workspace tab (AppCommands).
             .on_action(cx.listener(|this, _: &ToggleWorkspace, _, cx| {

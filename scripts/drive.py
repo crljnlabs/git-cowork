@@ -7,7 +7,8 @@ STEPS is a file with one step per line:
 
     wait 2                  seconds
     move X Y                pointer to window pixel X, Y
-    click X Y [right|middle] press and release a button there
+    click X Y [right|middle|shift|ctrl] press and release a button there
+                            (shift/ctrl: the left button with that key held)
     dclick X Y              double-click there
     scroll X Y N            N wheel steps down (negative: up)
     drag X1 Y1 X2 Y2        press at the first point, move in steps, release at the second
@@ -112,6 +113,10 @@ def main():
                 flush()
                 if op in ("click", "dclick"):
                     button = {"right": 3, "middle": 2}.get(parts[3], 1) if len(parts) > 3 else 1
+                    held = [keycode({"shift": "Shift_L", "ctrl": "Control_L"}[parts[3]])] if len(parts) > 3 and parts[3] in ("shift", "ctrl") else []
+                    for c in held:
+                        xt.XTestFakeKeyEvent(dpy, c, True, 0)
+                    flush()
                     for n in range(2 if op == "dclick" else 1):
                         if n:
                             time.sleep(0.08)
@@ -119,6 +124,9 @@ def main():
                         flush()
                         xt.XTestFakeButtonEvent(dpy, button, False, 0)
                         flush()
+                    for c in held:
+                        xt.XTestFakeKeyEvent(dpy, c, False, 0)
+                    flush()
                 time.sleep(0.3)
             elif op == "scroll":
                 # scroll X Y N: N wheel steps down (negative: up) at X, Y
