@@ -18,6 +18,7 @@ while [ $# -gt 0 ]; do
 done
 root="$(cd "$(dirname "$0")/.." && pwd)"
 app="${APP:-$root/target/release/git-cowork}"
+export GIT_COWORK_NO_RECENT=1
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 args=""

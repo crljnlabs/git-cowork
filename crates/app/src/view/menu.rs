@@ -170,6 +170,7 @@ impl HistoryView {
                                 cx.notify();
                             }
                         }))
+                        .when(checks, |d| d.child(div().w(px(12.)).flex_none()))
                         .child(div().flex_1().text_size(px(13.)).child(title.clone()))
                         .child(icon("chevron-right", 11., fg))
                         .when(open, |d| d.child(div().absolute().top(px(-5.)).left_full().ml(px(2.)).child(self.menu_card(items, Some(ix), None, p, cx))))

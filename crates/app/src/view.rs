@@ -6,6 +6,7 @@ mod log_panel;
 mod menu;
 mod remote;
 mod context;
+mod pickers;
 mod sheets;
 mod parts;
 mod stash;
@@ -151,6 +152,11 @@ fn build_rows(repo: &Repo) -> HistoryRows {
 
 /// A window showing `repo`.
 pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    // Snapshots and tests set GIT_COWORK_NO_RECENT so throwaway repos stay out of the list.
+    if std::env::var_os("GIT_COWORK_NO_RECENT").is_none() {
+        let main = repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| repo.path.clone());
+        pickers::remember_repo(&main);
+    }
     let title = format!("{} — git-cowork", repo.name);
     let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
     let options = WindowOptions {
@@ -262,6 +268,18 @@ impl HistoryView {
             view.discard(files, cx);
         }
         match start.demo.as_deref() {
+            Some("branch-picker") => {
+                let items = view.branch_menu();
+                view.open_menu(point(px(300.), px(m::TOOLBAR - 4.)), items, cx);
+            }
+            Some("worktree-picker") => {
+                let items = view.worktree_menu();
+                view.open_menu(point(px(150.), px(m::TOOLBAR - 4.)), items, cx);
+            }
+            Some("repo-picker") => {
+                let items = view.repository_menu();
+                view.open_menu(point(px(40.), px(m::TOOLBAR - 4.)), items, cx);
+            }
             Some(d) if d.starts_with("side-menu:") => {
                 let name = d["side-menu:".len()..].to_string();
                 let items = view.sidebar_local_menu(name);
@@ -539,6 +557,8 @@ impl HistoryView {
     fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let picker = |label: &'static str, value: String| {
             div()
+                .id(label)
+                .cursor_pointer()
                 .flex()
                 .flex_col()
                 .justify_center()
@@ -652,9 +672,23 @@ impl HistoryView {
                     }))
                     .child(icon("panel-left", 17., p.secondary)),
             )
-            .child(picker("repository", self.repo.name.clone()))
+            .child(picker("repository", self.repo.name.clone()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                let items = this.repository_menu();
+                this.open_menu(point(ev.position().x - px(30.), px(m::TOOLBAR - 4.)), items, cx);
+            })))
+            .when(self.repo.worktrees.iter().filter(|w| !w.is_bare).count() > 1, |d| {
+                d.child(icon("chevron-right", 12., p.tertiary)).child(picker("worktree", self.worktree_title()).on_click(cx.listener(
+                    move |this, ev: &ClickEvent, _, cx| {
+                        let items = this.worktree_menu();
+                        this.open_menu(point(ev.position().x - px(30.), px(m::TOOLBAR - 4.)), items, cx);
+                    },
+                )))
+            })
             .child(icon("chevron-right", 12., p.tertiary))
-            .child(picker("branch", self.repo.head_branch.clone()))
+            .child(picker("branch", self.branch_title()).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                let items = this.branch_menu();
+                this.open_menu(point(ev.position().x - px(30.), px(m::TOOLBAR - 4.)), items, cx);
+            })))
             .child(
                 div()
                     .flex()
