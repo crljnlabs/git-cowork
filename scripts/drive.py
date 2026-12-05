@@ -8,6 +8,7 @@ STEPS is a file with one step per line:
     wait 2                  seconds
     move X Y                pointer to window pixel X, Y
     click X Y [right|middle] press and release a button there
+    dclick X Y              double-click there
     drag X1 Y1 X2 Y2        press at the first point, move in steps, release at the second
     type some text          types the text (ASCII)
     key ctrl+shift+p        a key chord (X keysym names joined by +)
@@ -93,15 +94,18 @@ def main():
             op = parts[0]
             if op == "wait":
                 time.sleep(float(parts[1]))
-            elif op in ("move", "click"):
+            elif op in ("move", "click", "dclick"):
                 xt.XTestFakeMotionEvent(dpy, -1, int(parts[1]), int(parts[2]), 0)
                 flush()
-                if op == "click":
+                if op in ("click", "dclick"):
                     button = {"right": 3, "middle": 2}.get(parts[3], 1) if len(parts) > 3 else 1
-                    xt.XTestFakeButtonEvent(dpy, button, True, 0)
-                    flush()
-                    xt.XTestFakeButtonEvent(dpy, button, False, 0)
-                    flush()
+                    for n in range(2 if op == "dclick" else 1):
+                        if n:
+                            time.sleep(0.08)
+                        xt.XTestFakeButtonEvent(dpy, button, True, 0)
+                        flush()
+                        xt.XTestFakeButtonEvent(dpy, button, False, 0)
+                        flush()
                 time.sleep(0.3)
             elif op == "drag":
                 x1, y1, x2, y2 = map(int, parts[1:5])

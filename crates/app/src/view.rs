@@ -1,6 +1,7 @@
 //! The history window: toolbar, tab row, sidebar, commit table with graph,
 //! commit inspector and status bar. Layout and sizes follow the Mac app.
 
+mod badge_list;
 mod board;
 mod changes;
 mod file_list;
@@ -50,6 +51,10 @@ pub struct HistoryView {
     details: Option<Details>,
     details_task: Option<Task<()>>,
     hovered: Option<usize>,
+    /// HistoryBadgeHover: the row whose badges are expanded, and one about
+    /// to expand once the mouse has rested on them.
+    badge_list: Option<usize>,
+    badge_pending: Option<(usize, Task<()>)>,
     collapsed: HashSet<&'static str>,
     scroll: UniformListScrollHandle,
     force_dark: Option<bool>,
@@ -283,6 +288,8 @@ impl HistoryView {
             details: None,
             details_task: None,
             hovered: None,
+            badge_list: None,
+            badge_pending: None,
             collapsed: HashSet::from(["stashes", "tags", "team"]),
             scroll,
             force_dark,
@@ -1531,6 +1538,8 @@ impl HistoryView {
             }
         }
         let badge = commit.badges.first().cloned();
+        let expandable = badge.as_ref().is_some_and(|b| commit.badges.len() > 1 || badge_name_cut(b, cx));
+        let expanded = self.badge_list == Some(ix);
         let connector = badge.as_ref().map(|_| alpha(lane_c, if dimmed { 0.5 } else { 0.9 }));
         let fade = move |c: Rgba| if dimmed { blend(c, bg, 1.0 - g::DIMMED) } else { c };
 
@@ -1700,9 +1709,12 @@ impl HistoryView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.select(ix, cx);
+                if ev.click_count() == 2 {
+                    this.double_click(ix, window, cx);
+                }
             }))
             .child(paint)
             .child(
@@ -1711,6 +1723,7 @@ impl HistoryView {
                 div()
                     .w(px(g::BADGE_COLUMN))
                     .flex_none()
+                    .relative()
                     .flex()
                     .items_center()
                     .pl(px(g::BADGE_LEAD))
@@ -1718,6 +1731,8 @@ impl HistoryView {
                         let more = commit.badges.len() - 1;
                         d.child(
                             div()
+                                .id(("badges", ix))
+                                .when(expandable, |d| d.on_hover(cx.listener(move |this, h: &bool, _, cx| this.hover_badges(ix, *h, cx))))
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
@@ -1739,7 +1754,8 @@ impl HistoryView {
                                 }),
                         )
                     })
-                    .when_some(connector, |d, c| d.child(div().flex_1().min_w_0().h(px(1.5)).bg(c))),
+                    .when_some(connector, |d, c| d.child(div().flex_1().min_w_0().h(px(1.5)).bg(c)))
+                    .when(expanded, |d| d.child(self.badge_list_view(ix, i, lane_c, p, cx))),
             )
             .child(div().w(px(gw)).flex_none())
             .child(
@@ -1994,9 +2010,12 @@ impl HistoryView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.select(ix, cx);
+                if ev.click_count() == 2 {
+                    this.double_click(ix, window, cx);
+                }
             }))
             .child(paint)
             .when(is_stash, |d| {
@@ -2180,6 +2199,38 @@ impl HistoryView {
 /// color (a little darker), a remote-only branch or a tag gets the lane color
 /// at half strength with a lane border. The checked-out branch has a light
 /// ring outside.
+/// Room the badge takes besides its name: padding, icons and their gaps.
+fn badge_chrome(b: &Badge) -> f32 {
+    let icons = [b.tag, b.head, b.local, b.remote].iter().filter(|x| **x).count() as f32;
+    12. + icons * 14. + if b.head { 3. } else { 0. }
+}
+
+/// Width of the badge's name in Inter 11, as badge_view draws it.
+fn badge_name_width(b: &Badge, cx: &App) -> f32 {
+    let ts = cx.text_system();
+    let weight = if b.head { FontWeight::BOLD } else { FontWeight::SEMIBOLD };
+    let id = ts.resolve_font(&Font { weight, ..font(theme::FONT) });
+    b.name.chars().map(|c| ts.advance(id, px(11.), c).map(|s| f32::from(s.width)).unwrap_or(6.)).sum()
+}
+
+/// Widest the row's badges and "+N" may be.
+const BADGE_ROOM: f32 = g::BADGE_COLUMN - g::BADGE_LEAD - 6.;
+
+/// The badge's name doesn't fit the Branch / Tag column whole
+/// (BadgeRowFit.hidesSomething for a lone badge).
+fn badge_name_cut(b: &Badge, cx: &App) -> bool {
+    badge_name_width(b, cx) > BADGE_ROOM - badge_chrome(b)
+}
+
+/// How wide the row's own badge and "+N" are drawn, so the expanded list
+/// covers them (BadgeListLayout's `covering`).
+fn badge_row_extent(badges: &[Badge], cx: &App) -> f32 {
+    let Some(first) = badges.first() else { return 0. };
+    let more = badges.len() - 1;
+    let chip = if more > 0 { 4. + 10. + 6.5 * more.to_string().len() as f32 } else { 0. };
+    (badge_chrome(first) + badge_name_width(first, cx) + chip).min(BADGE_ROOM)
+}
+
 fn badge_view(b: &Badge, lane_c: Rgba, p: &Palette) -> AnyElement {
     let strong = b.local;
     let fill_c = if strong { theme::badge_fill(lane_c) } else { alpha(lane_c, 0.5) };

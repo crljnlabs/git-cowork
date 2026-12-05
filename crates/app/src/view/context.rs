@@ -462,11 +462,17 @@ impl HistoryView {
     }
 
     pub(super) fn commit_menu(&self, i: usize) -> Vec<MenuItem> {
+        self.commit_menu_for(i, None)
+    }
+
+    /// With `only_badge`, the branch items are only that badge's (a right-click
+    /// on it in the expanded badge list).
+    pub(super) fn commit_menu_for(&self, i: usize, only_badge: Option<&str>) -> Vec<MenuItem> {
         let Some(c) = self.repo.commits.get(i).cloned() else { return vec![] };
         let current = self.current();
         let sha = c.id.clone();
         let short = c.short().to_string();
-        let branches: Vec<_> = c.badges.iter().filter(|b| !b.tag).cloned().collect();
+        let branches: Vec<_> = c.badges.iter().filter(|b| !b.tag && only_badge.is_none_or(|o| o == b.name)).cloned().collect();
         let c1 = c.clone();
         let integrate = vec![MenuItem::new(format!("Cherry-pick into {current}"), move |this, window, cx| this.cherry_pick(&c1, cx, window))];
         let (s1, s2, s3, s4) = (sha.clone(), sha.clone(), sha.clone(), sha.clone());
