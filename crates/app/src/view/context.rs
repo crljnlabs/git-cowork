@@ -504,3 +504,201 @@ impl HistoryView {
         ])
     }
 }
+
+/// SidebarMenu.swift: the sidebar's branch, worktree, tag and remote menus.
+/// Same sections as the history menu: the branch, merging and rebasing,
+/// new things from it, copying, and last whatever removes something.
+impl HistoryView {
+    pub(super) fn sidebar_local_menu(&self, name: String) -> Vec<MenuItem> {
+        let current = self.current();
+        let is_head = self.repo.status.branch.as_deref() == Some(name.as_str());
+        let info = self.repo.branches.get(&name).cloned().unwrap_or_default();
+        let other = self.other_worktree(&name);
+        let n = || name.clone();
+        let mut first = vec![];
+        if let Some(path) = &other {
+            let (p1, p2) = (path.clone(), path.clone());
+            first.push(MenuItem::new("Open Worktree", move |this, _, cx| this.open_worktree_here(p1, cx)));
+            first.push(MenuItem::new("Open Worktree in New Window", move |this, _, cx| this.open_worktree_window(p2, cx)));
+            let n1 = n();
+            first.push(MenuItem::new("Push", move |this, window, cx| this.push_branch(n1, window, cx)));
+        } else if !is_head {
+            let n1 = n();
+            first.push(MenuItem::new("Checkout", move |this, window, cx| this.checkout_local(n1, window, cx)));
+            if let Some(source) = self.pull_source(&name, &info) {
+                let n2 = n();
+                first.push(MenuItem::new("Pull", move |this, window, cx| this.pull_branch(n2, source, window, cx)));
+            }
+            let n3 = n();
+            first.push(MenuItem::new("Push", move |this, window, cx| this.push_branch(n3, window, cx)));
+        } else {
+            first.push(MenuItem::new("Pull", |this, window, cx| this.pull(git_cowork_core::remote::PullMode::Default, window, cx)));
+            first.push(MenuItem::new("Push", |this, window, cx| this.push(false, window, cx)));
+        }
+        let n4 = n();
+        first.push(MenuItem::new("Rename…", move |this, window, cx| this.open_sheet(SheetKind::RenameBranch(n4), window, cx)));
+        let mut integrate = vec![];
+        if !is_head {
+            let (a, b) = (n(), n());
+            integrate.push(MenuItem::new(format!("Merge {name} into {current}"), move |this, window, cx| {
+                this.simple("Merge", move |root| branch::merge(root, &a), window, cx)
+            }));
+            integrate.push(MenuItem::new(format!("Rebase {current} onto {name}"), move |this, window, cx| {
+                this.simple("Rebase", move |root| branch::rebase(root, &b), window, cx)
+            }));
+        }
+        let (a, b) = (n(), n());
+        let mut create = vec![MenuItem::new(format!("New Branch from {name}…"), move |this, window, cx| {
+            this.open_sheet(SheetKind::NewBranch { from: a.clone(), label: a }, window, cx)
+        })];
+        if !self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(name.as_str())) {
+            create.push(MenuItem::new("Create Worktree…", move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(b) }, window, cx)));
+        }
+        let copy = vec![copy_item("Copy Name", n())];
+        let mut remove = vec![];
+        if let Some(path) = other {
+            let main = self.repo.worktrees.iter().any(|w| w.path == path && w.is_main);
+            if main {
+                remove.push(MenuItem::disabled("Delete… (checked out in a worktree)"));
+            } else {
+                remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(path, cx)));
+            }
+        } else if !is_head {
+            let n5 = n();
+            remove.push(MenuItem::new("Delete…", move |this, _, cx| this.delete_local_branch(n5, cx)));
+        }
+        sections(vec![first, integrate, create, copy, remove])
+    }
+
+    pub(super) fn sidebar_remote_branch_menu(&self, full: String) -> Vec<MenuItem> {
+        let current = self.current();
+        let (remote, local) = names::split_remote(&full, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string())).unwrap_or_default();
+        let f = || full.clone();
+        let first = match self.other_worktree(&local) {
+            Some(path) => vec![MenuItem::new(format!("Open Worktree for {local}"), move |this, _, cx| this.open_worktree_here(path, cx))],
+            None => {
+                let f1 = f();
+                vec![MenuItem::new("Checkout as Local Branch", move |this, window, cx| this.checkout_remote(f1, window, cx))]
+            }
+        };
+        let (a, b, c, d, e) = (f(), f(), f(), f(), f());
+        sections(vec![
+            first,
+            vec![
+                MenuItem::new(format!("Merge {full} into {current}"), move |this, window, cx| this.simple("Merge", move |root| branch::merge(root, &a), window, cx)),
+                MenuItem::new(format!("Rebase {current} onto {full}"), move |this, window, cx| {
+                    this.simple("Rebase", move |root| branch::rebase(root, &b), window, cx)
+                }),
+            ],
+            vec![
+                MenuItem::new(format!("New Branch from {full}…"), move |this, window, cx| {
+                    this.open_sheet(SheetKind::NewBranch { from: c.clone(), label: c }, window, cx)
+                }),
+                MenuItem::new("Create Worktree…", move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(d) }, window, cx)),
+            ],
+            vec![copy_item("Copy Name", f())],
+            vec![MenuItem::new(format!("Delete on {remote}…"), move |this, _, cx| this.delete_remote_branch(e, cx))],
+        ])
+    }
+
+    pub(super) fn sidebar_worktree_menu(&self, path: PathBuf) -> Vec<MenuItem> {
+        let Some(wt) = self.repo.worktrees.iter().find(|w| w.path == path).cloned() else { return vec![] };
+        let current = wt.path == self.repo.path;
+        let p = || path.clone();
+        let mut open = vec![];
+        if !current {
+            let (a, b) = (p(), p());
+            open.push(MenuItem::new("Open Here", move |this, _, cx| this.open_worktree_here(a, cx)));
+            open.push(MenuItem::new("Open in New Window", move |this, _, cx| this.open_worktree_window(b, cx)));
+        }
+        let (t, e, f) = (p(), p(), p());
+        let mut remove = vec![];
+        if !wt.is_main {
+            remove.push(MenuItem::new("Prune Stale Worktrees", |this, window, cx| {
+                this.simple("Prune worktrees", |root| run::run(root, &["worktree", "prune"], None).map(|_| ()), window, cx)
+            }));
+            if !current {
+                let r = p();
+                remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(r, cx)));
+            }
+        }
+        sections(vec![
+            open,
+            vec![
+                MenuItem::new("Open in Terminal", move |_, _, _| {
+                    let _ = external::open_terminal(&t);
+                }),
+                MenuItem::new("Open in Editor", move |_, _, _| {
+                    let _ = external::open_editor(&e, &e);
+                }),
+                MenuItem::new("Show in Files", move |_, _, _| {
+                    let _ = external::open(&f.to_string_lossy());
+                }),
+            ],
+            vec![copy_item("Copy Path", path.to_string_lossy().into_owned())],
+            remove,
+        ])
+    }
+
+    pub(super) fn sidebar_tag_menu(&self, name: String) -> Vec<MenuItem> {
+        let (a, b, c) = (name.clone(), name.clone(), name.clone());
+        let remote = self.repo.remote_names.iter().find(|r| *r == "origin").or(self.repo.remote_names.first()).cloned();
+        let mut first = vec![MenuItem::new("Checkout (detached)", move |this, window, cx| {
+            this.undoable("Checkout", move |root| branch::checkout_detached(root, &a), window, cx)
+        })];
+        if let Some(remote) = remote {
+            first.push(MenuItem::new("Push Tag", move |this, window, cx| {
+                this.simple("Push tag", move |root| git_cowork_core::log::run(root, &["push", &remote, &format!("refs/tags/{b}")], None).map(|_| ()), window, cx)
+            }));
+        }
+        sections(vec![
+            first,
+            vec![copy_item("Copy Name", name.clone())],
+            vec![MenuItem::new("Delete…", move |this, _, cx| {
+                let c2 = c.clone();
+                this.ask(
+                    format!("Delete tag {c}?"),
+                    "Only deletes the local tag.".into(),
+                    "Delete",
+                    move |this, window, cx| this.simple("Delete tag", move |root| git_cowork_core::log::run(root, &["tag", "-d", &c2], None).map(|_| ()), window, cx),
+                    cx,
+                )
+            })],
+        ])
+    }
+
+    pub(super) fn sidebar_remote_menu(&self, name: String) -> Vec<MenuItem> {
+        let (a, b) = (name.clone(), name.clone());
+        let url = run::text(&self.repo.path, &["remote", "get-url", "--", &name]).trim().to_string();
+        sections(vec![
+            vec![MenuItem::new(format!("Fetch {name}"), move |this, window, cx| {
+                this.simple("Fetch", move |root| git_cowork_core::log::run(root, &["fetch", "--prune", "--", &a], None).map(|_| ()), window, cx)
+            })],
+            vec![copy_item("Copy URL", url)],
+            vec![MenuItem::new("Remove Remote…", move |this, _, cx| {
+                let tracking = this
+                    .repo
+                    .branches
+                    .values()
+                    .filter(|i| i.upstream.as_deref().and_then(|u| names::split_remote(u, &this.repo.remote_names)).map(|(r, _)| r) == Some(b.as_str()))
+                    .count();
+                let mut message = "Its branches disappear from this repository. Nothing changes on the server, and your local branches and commits stay.".to_string();
+                match tracking {
+                    0 => {}
+                    1 => message.push_str(" 1 local branch pushes to and pulls from it and will have no remote branch afterwards."),
+                    n => message.push_str(&format!(" {n} local branches push to and pull from it and will have no remote branch afterwards.")),
+                }
+                let b2 = b.clone();
+                this.ask(
+                    format!("Remove remote {b}?"),
+                    message,
+                    "Remove",
+                    move |this, window, cx| {
+                        this.simple("Remove remote", move |root| git_cowork_core::log::run(root, &["remote", "remove", "--", &b2], None).map(|_| ()), window, cx)
+                    },
+                    cx,
+                )
+            })],
+        ])
+    }
+}

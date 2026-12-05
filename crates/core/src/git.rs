@@ -54,9 +54,11 @@ impl Commit {
 #[derive(Clone, Debug)]
 pub enum SidebarRow {
     Section { key: &'static str, title: &'static str, icon: &'static str, count: usize, collapsed: bool },
-    Folder { name: String, depth: usize },
-    Branch { name: String, depth: usize, current: bool, remote: bool, ahead: usize },
-    Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize },
+    /// A folder of branch names; `remote` is set on a remote's own row.
+    Folder { name: String, depth: usize, remote: Option<String> },
+    /// `full` is the ref's short name: "feature/x" or "origin/feature/x".
+    Branch { name: String, full: String, depth: usize, current: bool, remote: bool, ahead: usize },
+    Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize, path: PathBuf },
     Stash { index: usize, label: String },
     Tag { name: String },
     Note(&'static str),
@@ -271,6 +273,7 @@ impl Repo {
         if section(&mut out, "local", "Local", "laptop", self.locals.len()) {
             tree(&mut out, &self.locals, 0, |name| SidebarRow::Branch {
                 name: name.leaf.clone(),
+                full: name.full.clone(),
                 depth: name.depth,
                 current: name.full == self.head_branch,
                 remote: false,
@@ -279,12 +282,13 @@ impl Repo {
         }
         if section(&mut out, "remote", "Remote", "cloud", self.remotes.len()) {
             for remote in &self.remote_names {
-                out.push(SidebarRow::Folder { name: remote.clone(), depth: 0 });
+                out.push(SidebarRow::Folder { name: remote.clone(), depth: 0, remote: Some(remote.clone()) });
                 let prefix = format!("{remote}/");
                 let names: Vec<String> =
                     self.remotes.iter().filter_map(|r| r.strip_prefix(&prefix).map(str::to_string)).collect();
                 tree(&mut out, &names, 1, |name| SidebarRow::Branch {
                     name: name.leaf.clone(),
+                    full: format!("{prefix}{}", name.full),
                     depth: name.depth,
                     current: false,
                     remote: true,
@@ -303,6 +307,7 @@ impl Repo {
                     current,
                     dirty: wt.changes,
                     ahead: if current { self.status.ahead } else { 0 },
+                    path: wt.path.clone(),
                 });
             }
         }
@@ -354,7 +359,7 @@ fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, leaf: impl Fn(
         leaf: &dyn Fn(&TreeName) -> SidebarRow,
     ) {
         for (dir, rest) in folders {
-            out.push(SidebarRow::Folder { name: dir.clone(), depth });
+            out.push(SidebarRow::Folder { name: dir.clone(), depth, remote: None });
             let mut sub_f: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut sub_p = Vec::new();
             for r in rest {

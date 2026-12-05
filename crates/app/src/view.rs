@@ -262,6 +262,11 @@ impl HistoryView {
             view.discard(files, cx);
         }
         match start.demo.as_deref() {
+            Some(d) if d.starts_with("side-menu:") => {
+                let name = d["side-menu:".len()..].to_string();
+                let items = view.sidebar_local_menu(name);
+                view.open_menu(point(px(150.), px(m::TOOLBAR + m::TABBAR + 120.)), items, cx);
+            }
             Some(d) if d.starts_with("row-menu:") => {
                 // row-menu:N[:sub] opens row N's menu (and its first submenu).
                 let mut parts = d.split(':').skip(1);
@@ -795,7 +800,14 @@ impl HistoryView {
                         .child(text(count.to_string(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
                         .into_any_element()
                 }
-                SidebarRow::Folder { name, depth } => div()
+                SidebarRow::Folder { name, depth, remote } => div()
+                    .id(SharedString::from(format!("side-folder-{name}-{depth}")))
+                    .when_some(remote, |d, r| {
+                        d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.sidebar_remote_menu(r.clone());
+                            this.open_menu(ev.position, items, cx);
+                        }))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -806,7 +818,12 @@ impl HistoryView {
                     .child(icon("folder", 14., p.secondary))
                     .child(text(name, 13., p.secondary))
                     .into_any_element(),
-                SidebarRow::Branch { name, depth, current, remote: _, ahead } => div()
+                SidebarRow::Branch { name, full, depth, current, remote, ahead } => div()
+                    .id(SharedString::from(format!("side-branch-{full}-{remote}")))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let items = if remote { this.sidebar_remote_branch_menu(full.clone()) } else { this.sidebar_local_menu(full.clone()) };
+                        this.open_menu(ev.position, items, cx);
+                    }))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -826,7 +843,12 @@ impl HistoryView {
                     )
                     .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
                     .into_any_element(),
-                SidebarRow::Worktree { branch, folder, current, dirty, ahead } => div()
+                SidebarRow::Worktree { branch, folder, current, dirty, ahead, path } => div()
+                    .id(SharedString::from(format!("side-wt-{}", path.display())))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let items = this.sidebar_worktree_menu(path.clone());
+                        this.open_menu(ev.position, items, cx);
+                    }))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -885,11 +907,23 @@ impl HistoryView {
                                 this.select(r, cx);
                             }))
                         })
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.stash_menu(index);
+                            this.open_menu(ev.position, items, cx);
+                        }))
                         .child(icon("archive", 13., p.secondary))
                         .child(text(label, 13., p.secondary).flex_1().min_w_0().truncate())
                         .into_any_element()
                 }
                 SidebarRow::Tag { name } => div()
+                    .id(SharedString::from(format!("side-tag-{name}")))
+                    .on_mouse_down(MouseButton::Right, {
+                        let name = name.clone();
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.sidebar_tag_menu(name.clone());
+                            this.open_menu(ev.position, items, cx);
+                        })
+                    })
                     .flex()
                     .items_center()
                     .gap(px(6.))
