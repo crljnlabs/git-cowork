@@ -525,6 +525,78 @@ pub fn linked_worktrees(repo: &str) -> Vec<String> {
     out
 }
 
+// ------------------------------------------------------------------ status (WorkspaceDisk)
+
+/// WorktreeInfo: the tree's badges, files not committed (each once) and
+/// commits to push and pull.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    pub changes: usize,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+impl WorktreeInfo {
+    pub fn from_status(st: &crate::status::WorkingStatus) -> Self {
+        WorktreeInfo { changes: st.change_count(), ahead: st.ahead, behind: st.behind }
+    }
+}
+
+/// UnpushedBranch.find from `git for-each-ref --format=%(refname:short)%00%(upstream:short)%00%(upstream:track) refs/heads`:
+/// the local branches with an upstream they are ahead of, by name. No
+/// upstream, or a gone one, doesn't count.
+pub fn parse_unpushed(out: &str) -> Vec<(String, usize)> {
+    let mut found: Vec<(String, usize)> = out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\0');
+            let (name, upstream, track) = (parts.next()?, parts.next()?, parts.next().unwrap_or(""));
+            if name.is_empty() || upstream.is_empty() || track.contains("gone") {
+                return None;
+            }
+            let ahead = track.trim_matches(|c| c == '[' || c == ']').split(", ").find_map(|p| p.strip_prefix("ahead ")).and_then(|n| n.parse().ok())?;
+            (ahead > 0).then(|| (name.to_string(), ahead))
+        })
+        .collect();
+    found.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+    found
+}
+
+/// Uncommitted changes and commits ahead/behind of a folder, from `git
+/// status` (no network: ahead/behind as of the last fetch); None when git fails.
+pub fn status_of(path: &str) -> Option<WorktreeInfo> {
+    let out = crate::run::execute(Path::new(path), &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch"], None);
+    out.ok().then(|| WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out.text())))
+}
+
+/// A repository's local branches with commits to push.
+pub fn unpushed_of(repo: &str) -> Option<Vec<(String, usize)>> {
+    let out = crate::run::execute(Path::new(repo), &["for-each-ref", "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track)", "refs/heads"], None);
+    out.ok().then(|| parse_unpushed(&out.text()))
+}
+
+/// Runs `f` for each path, a few at a time (at most 6 gits at once, so a
+/// large workspace doesn't start dozens); paths where it fails are left out.
+pub fn each<T: Send>(paths: &[String], f: impl Fn(&str) -> Option<T> + Sync) -> std::collections::HashMap<String, T> {
+    let queue = std::sync::Mutex::new(paths.iter());
+    let out = std::sync::Mutex::new(std::collections::HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..paths.len().min(6) {
+            scope.spawn(|| {
+                loop {
+                    let Some(p) = queue.lock().ok().and_then(|mut q| q.next().cloned()) else { break };
+                    if let Some(v) = f(&p) {
+                        if let Ok(mut o) = out.lock() {
+                            o.insert(p, v);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    out.into_inner().unwrap_or_default()
+}
+
 pub fn exists(path: &str) -> bool {
     Path::new(path).is_dir()
 }
@@ -596,6 +668,29 @@ mod tests {
     fn ids_differ() {
         assert_ne!(new_id(), new_id());
         assert_eq!(new_id().len(), 36);
+    }
+
+    /// WorkspaceTests.worktreeInfoFromStatus
+    #[test]
+    fn worktree_info_from_status() {
+        let out = ["# branch.oid abc", "# branch.head main", "# branch.upstream origin/main", "# branch.ab +2 -1", "1 MM N... 100644 100644 100644 h1 h2 a.swift", "? new.txt", ""].join("\0");
+        assert_eq!(WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out)), WorktreeInfo { changes: 2, ahead: 2, behind: 1 });
+        assert_eq!(WorktreeInfo::from_status(&crate::status::WorkingStatus::parse("# branch.oid abc\0# branch.head main\0")), WorktreeInfo::default());
+    }
+
+    /// WorkspaceTests.unpushedBranches
+    #[test]
+    fn unpushed_branches() {
+        let out = "main\0origin/main\0[ahead 2]\nfeature/x\0origin/feature/x\0[ahead 3, behind 1]\nsynced\0origin/synced\0[behind 4]\nlocal\0\0\nold\0origin/old\0[gone]\n";
+        assert_eq!(parse_unpushed(out), vec![("feature/x".to_string(), 3), ("main".to_string(), 2)]);
+    }
+
+    #[test]
+    fn each_runs_every_path_once() {
+        let paths: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+        let got = each(&paths, |p| (p != "7").then(|| p.len()));
+        assert_eq!(got.len(), 19);
+        assert!(!got.contains_key("7"));
     }
 
     // RepoScanTests: a fake disk, folder path → entries. Names ending in "/"

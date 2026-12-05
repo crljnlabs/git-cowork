@@ -3,13 +3,13 @@
 //! Clicking a repository or worktree shows it in this tab; the column (and
 //! its state) belongs to the tab and stays while the next repository loads.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::workspace::{self as ws, Kind, Workspace};
+use git_cowork_core::workspace::{self as ws, Kind, Workspace, WorktreeInfo};
 
 use super::menu::{MenuItem, sections};
 use super::{HistoryView, icon, text};
@@ -39,13 +39,17 @@ pub struct WorkspaceState {
     pub pending: Option<String>,
     worktrees: BTreeMap<String, Vec<String>>,
     missing: HashSet<String>,
+    /// Changes and commits to push/pull of every checkout, as of the last reload.
+    status: HashMap<String, WorktreeInfo>,
+    /// Each repository's branches with commits to push, the same way.
+    unpushed: HashMap<String, Vec<(String, usize)>>,
     _task: Option<Task<()>>,
 }
 
 impl WorkspaceState {
     pub fn new(id: String, current: Option<String>, cx: &mut Context<Self>) -> Self {
         let workspace = ws::load().into_iter().find(|w| w.id == id);
-        let mut s = Self { id, workspace, current, pending: None, worktrees: BTreeMap::new(), missing: HashSet::new(), _task: None };
+        let mut s = Self { id, workspace, current, pending: None, worktrees: BTreeMap::new(), missing: HashSet::new(), status: HashMap::new(), unpushed: HashMap::new(), _task: None };
         s.reload(cx);
         s
     }
@@ -69,8 +73,20 @@ impl WorkspaceState {
                     (w, worktrees, missing)
                 })
                 .await;
+            let (repos, checkouts) = this
+                .update(cx, |this, cx| {
+                    (this.workspace, this.worktrees, this.missing) = read;
+                    cx.notify();
+                    let present: Vec<String> = this.workspace.as_ref().map(|w| w.repos.iter().filter(|r| !this.missing.contains(*r)).cloned().collect()).unwrap_or_default();
+                    let checkouts: Vec<String> = present.iter().cloned().chain(present.iter().flat_map(|r| this.worktrees.get(r).cloned().unwrap_or_default())).collect();
+                    (present, checkouts)
+                })
+                .unwrap_or_default();
+            // WorkspaceDisk.status / unpushed: read-only gits, a few at a time.
+            let (status, unpushed) = cx.background_executor().spawn(async move { (ws::each(&checkouts, ws::status_of), ws::each(&repos, ws::unpushed_of)) }).await;
             this.update(cx, |this, cx| {
-                (this.workspace, this.worktrees, this.missing) = read;
+                this.status = status;
+                this.unpushed = unpushed;
                 cx.notify();
             })
             .ok();
@@ -116,6 +132,52 @@ impl WorkspaceState {
             self.collapsed(&n.children, out);
         }
     }
+}
+
+/// WorktreeBadges: uncommitted changes (orange), then ↑ ahead ↓ behind.
+fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>>, p: &Palette) -> Div {
+    let ahead = unpushed.map(|b| b.iter().map(|(_, n)| n).sum()).unwrap_or(info.ahead);
+    let mut lines: Vec<String> = vec![];
+    match unpushed {
+        Some(branches) => lines.extend(branches.iter().map(|(name, n)| if *n == 1 { format!("{name}: 1 commit to push") } else { format!("{name}: {n} commits to push") })),
+        None if info.ahead > 0 => lines.push(if info.ahead == 1 { "1 commit to push".into() } else { format!("{} commits to push", info.ahead) }),
+        None => {}
+    }
+    if info.behind > 0 {
+        lines.push(if info.behind == 1 { "1 commit to pull".into() } else { format!("{} commits to pull", info.behind) });
+    }
+    let mut row = div().flex().flex_none().items_center().gap(px(4.));
+    if info.changes > 0 {
+        let n = info.changes;
+        row = row.child(
+            div()
+                .id(("ws-changes", ix))
+                .min_w(px(16.))
+                .h(px(16.))
+                .px(px(4.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(crate::theme::alpha(p.modified, 0.18))
+                .tooltip(super::help::help(if n == 1 { "1 uncommitted change".to_string() } else { format!("{n} uncommitted changes") }, p.dark))
+                .child(text(n.to_string(), 10., p.readable_tint(p.modified)).font_weight(FontWeight::SEMIBOLD)),
+        );
+    }
+    if ahead > 0 || info.behind > 0 {
+        let mut label = String::new();
+        if ahead > 0 {
+            label.push_str(&format!("↑{ahead}"));
+        }
+        if info.behind > 0 {
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            label.push_str(&format!("↓{}", info.behind));
+        }
+        row = row.child(div().id(("ws-ahead", ix)).tooltip(super::help::help(lines.join("\n"), p.dark)).child(text(label, 11., p.secondary)));
+    }
+    row
 }
 
 fn symbol(kind: Kind) -> &'static str {
@@ -326,6 +388,11 @@ impl HistoryView {
         let rows = ws::rows(&tree, &collapsed, 0);
         let current = s.pending.clone().or_else(|| s.current.clone());
         let missing = s.missing.clone();
+        // The repository shown here counts live, the others as of the last reload.
+        let mut status = s.status.clone();
+        let here = ws::real(&self.repo.path.to_string_lossy());
+        status.insert(here, WorktreeInfo::from_status(&self.repo.status));
+        let unpushed = s.unpushed.clone();
         let open_flags: Vec<bool> = rows.iter().map(|r| s.is_open(&r.node)).collect();
 
         let header = div()
@@ -434,7 +501,12 @@ impl HistoryView {
                             .flex_1()
                             .min_w_0()
                             .truncate(),
-                    ),
+                    )
+                    .when(node.kind != Kind::Folder && !gone, |d| {
+                        // A repository's ↑ counts every branch with commits to push.
+                        let branches = if node.kind == Kind::Repo { unpushed.get(&node.id) } else { None };
+                        d.children(status.get(&node.id).map(|info| badges(ix, info, branches, p)))
+                    }),
             );
         }
 

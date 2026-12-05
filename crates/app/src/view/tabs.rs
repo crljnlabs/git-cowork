@@ -376,8 +376,9 @@ impl TabsView {
                 if ws.read(cx).pending.as_deref() != Some(path.to_string_lossy().as_ref()) {
                     return;
                 }
-                ws.update(cx, |w, _| {
+                ws.update(cx, |w, cx| {
                     w.current = w.pending.take();
+                    w.reload(cx);
                 });
                 let tab = this.repo_tab(repo, Start { select_wip: true, ..Default::default() }, Some(ws.clone()), window, cx);
                 this.tabs[ix] = tab;
@@ -480,6 +481,10 @@ impl TabsView {
         self.menu = None;
         if let Content::Unloaded(path) = &self.tabs[ix].content {
             self.load(path.clone(), window, cx);
+        }
+        // Worktrees and badges are read again when the tab comes to the front.
+        if let Some(w) = self.tabs[ix].workspace.clone() {
+            w.update(cx, |w, cx| w.reload(cx));
         }
         self.focus_active(window, cx);
         self.save_session(cx);

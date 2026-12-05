@@ -531,6 +531,7 @@ impl HistoryView {
             state.update(cx, |s, cx| {
                 if s.current.as_deref() != Some(real.as_str()) {
                     s.current = Some(real);
+                    s.reload(cx);
                     cx.notify();
                 }
             });
