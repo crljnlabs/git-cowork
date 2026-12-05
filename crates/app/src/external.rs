@@ -32,6 +32,11 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("xterm", &[]),
 ];
 
+/// The first terminal installed (what an empty setting means).
+pub fn installed_terminal() -> Option<String> {
+    TERMINALS.iter().find(|(n, _)| in_path(n)).map(|(n, _)| n.to_string())
+}
+
 /// The terminal that `open_terminal` would use, for the button's tooltip.
 pub fn terminal_name() -> Option<String> {
     let set = git_cowork_core::settings::current().terminal;
@@ -72,7 +77,7 @@ pub fn open_terminal(dir: &Path) -> Result<(), String> {
     spawn(c, dir)
 }
 
-const EDITORS: &[&str] = &["zed", "zeditor", "code", "codium", "cursor", "subl", "kate", "gnome-text-editor", "gedit", "mousepad"];
+pub const EDITORS: &[&str] = &["zed", "zeditor", "code", "codium", "cursor", "subl", "kate", "gnome-text-editor", "gedit", "mousepad"];
 
 pub fn editor_name() -> Option<String> {
     let set = git_cowork_core::settings::current().editor;

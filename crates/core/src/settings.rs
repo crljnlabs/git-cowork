@@ -122,9 +122,10 @@ pub fn current() -> Settings {
     s
 }
 
-/// Changes the settings in effect and saves them.
+/// Changes the settings in effect and saves them. The file is read again
+/// first, so a change another git-cowork process saved meanwhile stays.
 pub fn update(change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
-    let mut s = current();
+    let mut s = path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Settings::parse(&t)).unwrap_or_else(current);
     change(&mut s);
     if let Ok(mut g) = CURRENT.write() {
         *g = Some(s.clone());

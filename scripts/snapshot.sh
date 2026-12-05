@@ -23,6 +23,9 @@ export GIT_COWORK_NO_RECENT=1
 export GIT_COWORK_NO_SYNC=1
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+# Settings and state of its own: a snapshot never reads or writes the user's.
+export XDG_CONFIG_HOME="${SNAPSHOT_CONFIG:-$tmp/config}" XDG_STATE_HOME="$tmp/state"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
 args=""
 for a in "$@"; do
   if [[ "$a" != /* && "$a" != --* && -e "$root/$a" ]]; then args+=" $(printf %q "$root/$a")"; else args+=" $(printf %q "$a")"; fi

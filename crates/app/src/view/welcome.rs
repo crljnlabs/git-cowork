@@ -398,6 +398,7 @@ impl Render for WelcomeView {
             .key_context("Welcome")
             .on_action(cx.listener(|this, _: &WelcomeOpen, _, cx| this.choose_folder(cx)))
             .on_action(cx.listener(|this, _: &WelcomeClone, window, cx| this.show_clone(window, cx)))
+            .on_action(cx.listener(|this, _: &WelcomeSettings, _, cx| super::settings_window::open_settings(this.force_dark, cx)))
             .on_action(cx.listener(|this, _: &WelcomeCancel, window, cx| {
                 if this.clone.as_ref().is_some_and(|c| !c.running) {
                     this.clone = None;
@@ -422,13 +423,14 @@ impl Render for WelcomeView {
     }
 }
 
-actions!(welcome, [WelcomeOpen, WelcomeClone, WelcomeCancel]);
+actions!(welcome, [WelcomeOpen, WelcomeClone, WelcomeCancel, WelcomeSettings]);
 
 pub fn bind_welcome_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-o", WelcomeOpen, Some("Welcome")),
         KeyBinding::new("ctrl-shift-o", WelcomeClone, Some("Welcome")),
         KeyBinding::new("escape", WelcomeCancel, Some("Welcome")),
+        KeyBinding::new("ctrl-,", WelcomeSettings, Some("Welcome")),
     ]);
 }
 

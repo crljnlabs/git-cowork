@@ -44,7 +44,17 @@ def main():
         if os.environ.get("DRIVE_SYNC") == "1":  # only for repos whose remote is a throwaway
             env.pop("GIT_COWORK_NO_SYNC")
         if os.environ.get("DRIVE_PERSIST") == "1":  # set XDG_CONFIG_HOME / XDG_STATE_HOME to a scratch folder too
+            home = os.path.expanduser("~")
+            for var in ["XDG_CONFIG_HOME", "XDG_STATE_HOME"]:
+                v = os.environ.get(var, "")
+                if not v or v.startswith(home):
+                    sys.exit("DRIVE_PERSIST needs %s set to a scratch folder" % var)
             env.pop("GIT_COWORK_NO_RECENT")
+        else:
+            # Settings and state of its own (kept in OUT to look at): never the user's.
+            for var, sub in [("XDG_CONFIG_HOME", "xdg-config"), ("XDG_STATE_HOME", "xdg-state")]:
+                env[var] = os.path.join(out, sub)
+                os.makedirs(env[var], exist_ok=True)
         env.pop("WAYLAND_DISPLAY", None)
         log = open(os.path.join(out, "app.log"), "w")
         app = subprocess.Popen([APP] + app_args, env=env, stdout=log, stderr=log)
@@ -74,7 +84,8 @@ def main():
             flush()
 
         special = {" ": "space", ".": "period", "/": "slash", "-": "minus", ":": "colon", "_": "underscore",
-                   "!": "exclam", "@": "at", "#": "numbersign", "?": "question", ",": "comma", "(": "parenleft", ")": "parenright"}
+                   "!": "exclam", "@": "at", "#": "numbersign", "?": "question", ",": "comma", "(": "parenleft", ")": "parenright",
+                   "=": "equal", "+": "equal", "<": "comma", ">": "period", "'": "apostrophe", ";": "semicolon"}
         for line in open(steps_file):
             parts = line.strip().split(" ")
             if not parts[0] or parts[0].startswith("#"):

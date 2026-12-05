@@ -12,6 +12,7 @@ mod task_start;
 mod watch;
 mod auto_fetch;
 pub mod welcome;
+pub mod settings_window;
 mod reviews;
 mod task_panel;
 mod menu;
@@ -171,7 +172,7 @@ actions!(
     [
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
-        ShowReviews, NewTask, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter
+        ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter
     ]
 );
 
@@ -408,6 +409,10 @@ impl HistoryView {
                 }
             }
             Some("team") => view.open_sheet(sheets::SheetKind::Team, window, cx),
+            Some("settings") => {
+                let dark = view.force_dark;
+                cx.defer(move |cx| settings_window::open_settings(dark, cx));
+            }
             Some("inbox") => {
                 let w = f32::from(window.viewport_size().width);
                 view.inbox.open_at = Some(point(px(w - 690.), px(m::TOOLBAR - 2.)));
@@ -647,6 +652,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-2", ShowBoard, Some("History")),
         KeyBinding::new("ctrl-3", ShowReviews, Some("History")),
         KeyBinding::new("ctrl-shift-t", NewTask, Some("History")),
+        KeyBinding::new("ctrl-,", OpenSettings, Some("History")),
     ]);
 }
 
@@ -768,6 +774,7 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::History, window, cx))))
             .on_action(cx.listener(|this, _: &ShowBoard, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Board, window, cx))))
             .on_action(cx.listener(|this, _: &ShowReviews, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Reviews, window, cx))))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| settings_window::open_settings(this.force_dark, cx)))
             .on_action(cx.listener(|this, _: &NewTask, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| {
                     this.set_center(CenterMode::Board, window, cx);

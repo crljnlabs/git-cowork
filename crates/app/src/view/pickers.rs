@@ -67,7 +67,10 @@ impl HistoryView {
         let root = self.repo.path.clone();
         sections(vec![
             top,
-            vec![MenuItem::new("Open Repository…", |this, _, cx| this.choose_repository(cx))],
+            vec![
+                MenuItem::new("Open Repository…", |this, _, cx| this.choose_repository(cx)),
+                MenuItem::new("Settings…", |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
+            ],
             vec![MenuItem::new("Show in Files", move |_, _, _| {
                 let _ = external::open(&root.to_string_lossy());
             })],
