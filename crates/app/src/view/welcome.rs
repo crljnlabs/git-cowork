@@ -40,15 +40,8 @@ pub struct WelcomeView {
     _task: Option<Task<()>>,
 }
 
-/// RemoteLinks.cloneFolderName's fallback: the last path part without ".git"
-/// ("git@github.com:org/repo.git" → "repo").
 pub fn clone_folder_name(url: &str) -> String {
-    let mut s = url.trim();
-    while let Some(t) = s.strip_suffix('/') {
-        s = t;
-    }
-    let s = s.strip_suffix(".git").unwrap_or(s);
-    s.rsplit(['/', ':']).next().unwrap_or("").to_string()
+    git_cowork_core::remote_links::RemoteLinks::clone_folder_name(url)
 }
 
 /// CloneSheet.defaultParent: ~/Documents/GitHub when it exists, else home.

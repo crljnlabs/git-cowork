@@ -88,6 +88,8 @@ pub struct Repo {
     pub locals: Vec<String>,
     pub remotes: Vec<String>,
     pub remote_names: Vec<String>,
+    /// Each remote's fetch URL, from `git remote -v`.
+    pub remote_urls: Vec<(String, String)>,
     /// Tag names, newest version first (SidebarItems.sortedTags).
     pub tags: Vec<String>,
     pub stashes: Vec<crate::stash::Stash>,
@@ -163,6 +165,10 @@ impl Repo {
         let head_branch = git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).trim().to_string();
         let head_id = git(&path, &["rev-parse", "HEAD"]).trim().to_string();
         let remote_names: Vec<String> = git(&path, &["remote"]).lines().map(str::to_string).collect();
+        let remote_urls: Vec<(String, String)> = git(&path, &["remote", "-v"])
+            .lines()
+            .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t').map(|(n, u)| (n.to_string(), u.to_string())))
+            .collect();
 
         // Upstream and ahead/behind come from git status, like the Mac's
         // status bar ("No upstream" when there is none).
@@ -251,6 +257,7 @@ impl Repo {
             locals,
             remotes,
             remote_names,
+            remote_urls,
             tags,
             stashes,
             worktrees,

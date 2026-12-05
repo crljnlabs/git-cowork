@@ -699,6 +699,17 @@ impl HistoryView {
                 }))
             }));
         }
+        // ReviewPanel.links: the host's page for a pull request of this branch.
+        if let Some(l) = self.links(None) {
+            any_link = true;
+            let url = l.new_pull_request_url(&review.branch, Some(&review.base));
+            links = links.child(
+                neutral_button("review-open-pr", format!("Open {} on {}", l.pull_request_term(), l.host), p)
+                    .on_click(move |_, _, _| {
+                        let _ = crate::external::open(&url);
+                    }),
+            );
+        }
 
         // Changes
         let mut changes = div().flex().flex_col().gap(px(4.));

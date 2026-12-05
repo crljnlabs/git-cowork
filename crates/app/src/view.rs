@@ -7,6 +7,7 @@ mod cowork;
 mod cowork_parts;
 mod log_panel;
 mod inbox;
+mod links;
 mod task_start;
 mod watch;
 pub mod welcome;
@@ -2002,7 +2003,24 @@ impl HistoryView {
             .border_b_1()
             .border_color(p.separator)
             .child(text("Commit", 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(c.short().to_string(), 13., p.accent).font_family(theme::MONO));
+            .child(text(c.short().to_string(), 13., p.accent).font_family(theme::MONO))
+            .child(div().flex_1())
+            // CommitPanel: "Open on github.com", a link to the commit's page.
+            .children(self.links(None).map(|l| {
+                let url = l.commit_url(&c.id);
+                div()
+                    .id("commit-open-web")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .min_w_0()
+                    .cursor_pointer()
+                    .child(icon("square-arrow-up-right", 12., p.accent))
+                    .child(text(format!("Open on {}", l.host), 11., p.accent).truncate())
+                    .on_click(move |_, _, _| {
+                        let _ = crate::external::open(&url);
+                    })
+            }));
 
         let card = parts::message_card(c.subject.clone(), details.map(|d| d.body.clone()), p);
         let author = parts::author_block(&c.author, &c.email, &c.stamp, c.parents.first().map(String::as_str), p);

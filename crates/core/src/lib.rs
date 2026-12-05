@@ -15,6 +15,7 @@ pub mod history;
 pub mod log;
 pub mod names;
 pub mod refs;
+pub mod remote_links;
 pub mod query;
 pub mod remote;
 pub mod run;
