@@ -2,6 +2,9 @@
 //! commit inspector and status bar. Layout and sizes follow the Mac app.
 
 mod changes;
+mod log_panel;
+mod menu;
+mod remote;
 mod parts;
 mod stash;
 
@@ -61,6 +64,13 @@ pub struct HistoryView {
     sidebar_visible: bool,
     /// Width the inspector got in the last layout (for ViewThatFits-like choices).
     inspector_w: f32,
+    /// What's running, for the status bar ("Fetch…").
+    busy_label: Option<String>,
+    /// An open pop-up menu.
+    menu: Option<menu::Menu>,
+    /// The command log panel under the content (Ctrl+J).
+    show_log: bool,
+    log_this_worktree_only: bool,
 }
 
 /// RepoView.Layout: column widths, close to GitKraken's defaults.
@@ -105,10 +115,12 @@ pub struct Start {
     pub select_stash: bool,
     /// Open the "Discard All" alert (snapshots of the overlay).
     pub ask_discard: bool,
+    /// For snapshots: pull-menu, push-menu, problem-push, fetch-log.
+    pub demo: Option<String>,
     pub diff: Option<(String, bool)>,
 }
 
-actions!(history, [SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm]);
+actions!(history, [SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch]);
 
 /// Rows for `repo`: its commits plus the WIP rows of this and other worktrees.
 fn build_rows(repo: &Repo) -> HistoryRows {
@@ -232,6 +244,10 @@ impl HistoryView {
             inspector_ideal: layout::INSPECTOR_IDEAL,
             sidebar_visible: true,
             inspector_w: layout::INSPECTOR_IDEAL,
+            busy_label: None,
+            menu: None,
+            show_log: false,
+            log_this_worktree_only: true,
         };
         if let Some(h) = first {
             view.select(h, cx);
@@ -239,6 +255,31 @@ impl HistoryView {
         if start.ask_discard {
             let files = view.repo.status.unstaged_and_untracked();
             view.discard(files, cx);
+        }
+        match start.demo.as_deref() {
+            Some("pull-menu") => {
+                let items = view.pull_menu();
+                view.open_menu(point(px(620.), px(m::TOOLBAR - 4.)), items, cx);
+            }
+            Some("push-menu") => {
+                let items = view.push_menu();
+                view.open_menu(point(px(668.), px(m::TOOLBAR - 4.)), items, cx);
+            }
+            Some("problem-push") => {
+                let e = git_cowork_core::run::GitError {
+                    args: vec!["push".into()],
+                    message: "To github.com:o/r.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'github.com:o/r.git'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally.".into(),
+                };
+                view.report("Push", e, cx);
+                if let Some(c) = view.confirm.as_mut() {
+                    c.show_details = true;
+                }
+            }
+            Some("fetch-log") => {
+                view.show_log = true;
+                view.fetch(window, cx);
+            }
+            _ => {}
         }
         if let Some((path, staged)) = start.diff {
             let st = &view.repo.status;
@@ -365,6 +406,9 @@ impl HistoryView {
 
     fn close_diff_action(&mut self, _: &CloseDiff, _: &mut Window, cx: &mut Context<Self>) {
         // Esc closes an open alert first.
+        if self.close_menu(cx) {
+            return;
+        }
         if self.confirm.is_some() {
             self.confirm_no(cx);
             return;
@@ -386,6 +430,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-d", ToggleAppearance, Some("History")),
         KeyBinding::new("escape", CloseDiff, Some("History")),
         KeyBinding::new("ctrl-z", Undo, Some("History")),
+        KeyBinding::new("ctrl-j", ToggleLog, Some("History")),
+        KeyBinding::new("ctrl-shift-f", Fetch, Some("History")),
         KeyBinding::new("enter", Confirm, Some("History")),
     ]);
 }
@@ -422,6 +468,11 @@ impl Render for HistoryView {
             .on_action(cx.listener(Self::close_diff_action))
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_yes(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleLog, _, cx| {
+                this.show_log = !this.show_log;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Fetch, window, cx| this.fetch(window, cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -443,8 +494,10 @@ impl Render for HistoryView {
                     .child(hairline_v(&p))
                     .child(div().w(px(inspector_w)).flex_none().h_full().child(self.inspector(&p, window, cx))),
             )
-            .child(self.statusbar(&p))
+            .when(self.show_log, |d| d.child(div().h(px(1.)).bg(p.separator)).child(self.log_panel(&p, cx)))
+            .child(self.statusbar(&p, cx))
             .relative()
+            .children(self.menu_overlay(&p, cx))
             .children(self.confirm_overlay(&p, cx))
     }
 }
@@ -488,29 +541,62 @@ impl HistoryView {
                         .font_weight(FontWeight::MEDIUM),
                 )
         };
-        let tool = |label: &'static str, ic: &'static str, menu: bool, enabled: bool| {
+        // ChromeButton: icon above a small label; ChromeSplitButton adds a ▾
+        // beside the icon that opens the variants.
+        let busy = self.busy;
+        let tool = |id: &'static str, label: &'static str, ic: &'static str, badge: usize, enabled: bool| {
             let c = if enabled { p.text } else { p.tertiary };
             div()
+                .id(id)
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .gap(px(3.))
-                .min_w(px(52.))
+                .min_w(px(44.))
                 .h(px(44.))
                 .px(px(6.))
                 .rounded(px(6.))
-                .when(enabled, |d| d.hover(|s| s.bg(p.hover)))
+                .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
+                        .relative()
                         .child(icon(ic, 18., c))
-                        .when(menu, |d| d.child(icon("chevron-down", 9., p.secondary))),
+                        .when(badge > 0, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-4.))
+                                    .left(px(12.))
+                                    .min_w(px(14.))
+                                    .h(px(14.))
+                                    .px(px(3.))
+                                    .rounded_full()
+                                    .bg(p.accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(text(badge.to_string(), 9., theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD)),
+                            )
+                        }),
                 )
                 .child(text(label, 11., if enabled { p.secondary } else { p.tertiary }).whitespace_nowrap())
         };
+        let chevron = |id: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_start()
+                .pt(px(7.))
+                .h(px(44.))
+                .px(px(2.))
+                .rounded(px(5.))
+                .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
+                .child(icon("chevron-down", 11., if enabled { p.secondary } else { p.tertiary }))
+        };
+        let below = |ev: &ClickEvent| point(ev.position().x - px(16.), px(m::TOOLBAR - 4.));
+        let st = &self.repo.status;
+        let (ahead, behind) = (st.ahead, st.behind);
 
         div()
             .flex()
@@ -552,15 +638,37 @@ impl HistoryView {
                     .child(segment("Reviews", "message-square-text", false)),
             )
             .child(div().flex_1())
-            .child(tool("Pull", "arrow-down-to-line", true, true))
-            .child(tool("Push", "arrow-up-from-line", true, true))
-            .child(tool("Branch", "git-branch", false, true))
-            .child(tool("Worktree", "folder-git", false, true))
-            .child(tool("Stash", "archive", false, true))
-            .child(tool("Pop", "archive-restore", false, !self.repo.stashes.is_empty()))
+            .child(tool("tb-fetch", "Fetch", "refresh-cw", 0, !busy).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
+            .child(
+                div()
+                    .flex()
+                    .child(tool("tb-pull", "Pull", "arrow-down-to-line", behind, !busy).on_click(cx.listener(|this, _, window, cx| {
+                        this.pull(git_cowork_core::remote::PullMode::Default, window, cx)
+                    })))
+                    .child(chevron("tb-pull-menu", !busy).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        let items = this.pull_menu();
+                        this.open_menu(below(ev), items, cx);
+                    }))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .child(tool("tb-push", "Push", "arrow-up-from-line", ahead, !busy).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
+                    .child(chevron("tb-push-menu", !busy).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        let items = this.push_menu();
+                        this.open_menu(below(ev), items, cx);
+                    }))),
+            )
+            .child(tool("tb-branch", "Branch", "git-branch", 0, !busy))
+            .child(tool("tb-worktree", "Worktree", "folder-git", 0, !busy))
+            .child(tool("tb-stash", "Stash", "archive", 0, !busy && !self.repo.status.is_clean()))
+            .child(
+                tool("tb-pop", "Pop", "archive-restore", 0, !busy && !self.repo.stashes.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.pop_latest(window, cx))),
+            )
             .child(div().w(px(1.)).h(px(28.)).mx(px(6.)).bg(p.separator))
-            .child(tool("Terminal", "square-terminal", false, true))
-            .child(tool("Editor", "code-xml", false, true))
+            .child(tool("tb-terminal", "Terminal", "square-terminal", 0, true).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
+            .child(tool("tb-editor", "Editor", "code-xml", 0, true).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
             .child(div().flex_1())
             .child(div().p(px(6.)).rounded(px(6.)).hover(|s| s.bg(p.hover)).child(icon("bell", 17., p.secondary)))
             .child(
@@ -777,7 +885,7 @@ impl HistoryView {
                     .child(text(title, 13., p.secondary))
                     .into_any_element(),
             };
-            list = list.child(el);
+            list = list.child(div().flex_none().child(el));
         }
 
         div()
@@ -1428,7 +1536,7 @@ impl HistoryView {
 
     // ------------------------------------------------------------ status bar
 
-    fn statusbar(&self, p: &Palette) -> impl IntoElement {
+    fn statusbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |ic: &'static str, s: String| {
             div().flex().items_center().gap(px(5.)).child(icon(ic, 11., p.secondary)).child(text(s, 11., p.secondary))
         };
@@ -1441,6 +1549,8 @@ impl HistoryView {
             .h(px(m::STATUSBAR))
             .px(px(12.))
             .bg(p.content)
+            .child(self.activity(p))
+            .child(div().flex_1())
             .border_t_1()
             .border_color(p.separator)
             .child(item("refresh-cw", "Tasks synced now".into()))
@@ -1468,7 +1578,17 @@ impl HistoryView {
                 }
             })
             .child(text(format!("{} commits", self.repo.commits.len()), 11., p.tertiary))
-            .child(text(self.repo.path.display().to_string(), 11., p.secondary).max_w(px(420.)).text_ellipsis_start().whitespace_nowrap().overflow_hidden())
+            .child(text(self.repo.path.display().to_string(), 11., p.secondary).max_w(px(360.)).text_ellipsis_start().whitespace_nowrap().overflow_hidden())
+            .child(
+                div()
+                    .id("toggle-log")
+                    .cursor_pointer()
+                    .child(icon("scroll-text", 12., if self.show_log { p.accent } else { p.secondary }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_log = !this.show_log;
+                        cx.notify();
+                    })),
+            )
     }
 }
 

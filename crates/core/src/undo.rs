@@ -298,7 +298,7 @@ pub fn discard_with_undo(root: &Path, changes: &[FileChange], st: &WorkingStatus
 pub fn run_undo(root: &Path, commands: &[Vec<String>]) -> Result<(), GitError> {
     for c in commands {
         let args: Vec<&str> = c.iter().map(String::as_str).collect();
-        run::run(root, &args, None)?;
+        crate::log::run(root, &args, None)?;
     }
     Ok(())
 }

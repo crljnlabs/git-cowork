@@ -4,6 +4,7 @@
 //!
 //! Ctrl+Shift+D switches between light and dark.
 
+mod external;
 mod theme;
 mod view;
 
@@ -40,6 +41,7 @@ fn main() {
         select_worktree: select.as_deref() == Some("worktree"),
         select_stash: select.as_deref() == Some("stash"),
         ask_discard: args.iter().any(|a| a == "--ask-discard"),
+        demo: arg("--demo"),
         diff: arg("--diff").map(|d| match d.strip_suffix(":staged") {
             Some(p) => (p.to_string(), true),
             None => (d, false),
@@ -56,7 +58,7 @@ fn main() {
     let path = args
         .iter()
         .enumerate()
-        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window" | "--diff")))
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window" | "--diff" | "--demo")))
         .map(|(_, a)| PathBuf::from(a))
         .unwrap_or_else(|| PathBuf::from("."));
 

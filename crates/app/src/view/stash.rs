@@ -29,11 +29,11 @@ impl HistoryView {
     }
 
     fn pop_stash(&mut self, selector: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(Refresh::All, move |root| stash::pop(root, Some(&selector)), |_, _, _, _| {}, window, cx);
+        self.run_git("Pop stash", Refresh::All, move |root| stash::pop(root, Some(&selector)), |_, _, _, _| {}, window, cx);
     }
 
     fn apply_stash(&mut self, selector: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(Refresh::All, move |root| stash::apply(root, &selector), |_, _, _, _| {}, window, cx);
+        self.run_git("Apply stash", Refresh::All, move |root| stash::apply(root, &selector), |_, _, _, _| {}, window, cx);
     }
 
     /// RepoActions.dropStash: asks first.
@@ -43,7 +43,7 @@ impl HistoryView {
             message,
             "Delete",
             move |this, window, cx| {
-                this.run_git(Refresh::All, move |root| stash::drop(root, &selector), |_, _, _, _| {}, window, cx);
+                this.run_git("Delete stash", Refresh::All, move |root| stash::drop(root, &selector), |_, _, _, _| {}, window, cx);
             },
             cx,
         );

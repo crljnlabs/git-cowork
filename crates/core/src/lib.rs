@@ -2,10 +2,14 @@
 //! git CLI, the commit graph layout, and (later) the shared tasks and reviews
 //! on refs/cowork/main. Mirrors GitCoworkCore of the Mac app.
 
+pub mod cowork;
 pub mod diff;
+pub mod failure;
 pub mod git;
 pub mod graph;
 pub mod history;
+pub mod log;
+pub mod remote;
 pub mod run;
 pub mod stash;
 pub mod status;

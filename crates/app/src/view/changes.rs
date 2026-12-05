@@ -102,16 +102,22 @@ impl HistoryView {
     /// Runs `job` on a background thread, then reloads and reports a failure.
     pub(super) fn run_git<T: Send + 'static>(
         &mut self,
+        label: impl Into<String>,
         refresh: Refresh,
         job: impl FnOnce(&std::path::Path) -> Result<T, GitError> + Send + 'static,
         after: impl FnOnce(&mut HistoryView, Option<T>, &mut Window, &mut Context<HistoryView>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let label = label.into();
         if self.busy {
+            // One git action at a time (RepoModel.beginBusy).
+            let running = self.busy_label.clone().unwrap_or_default();
+            self.inform(format!("{label} not started"), format!("Wait for {running} to finish, then try again."), cx);
             return;
         }
         self.busy = true;
+        self.busy_label = Some(label.clone());
         self.error = None;
         let root = self.repo.path.clone();
         cx.notify();
@@ -119,10 +125,11 @@ impl HistoryView {
             let r = cx.background_executor().spawn(async move { job(&root) }).await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                this.busy_label = None;
                 let value = match r {
                     Ok(v) => Some(v),
                     Err(e) => {
-                        this.error = Some(e.message);
+                        this.report(&label, e, cx);
                         None
                     }
                 };
@@ -134,21 +141,21 @@ impl HistoryView {
     }
 
     pub(super) fn stage(&mut self, files: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(Refresh::Status, move |root| status::stage(root, &files), |_, _, _, _| {}, window, cx);
+        self.run_git("Stage", Refresh::Status, move |root| status::stage(root, &files), |_, _, _, _| {}, window, cx);
     }
 
     pub(super) fn unstage(&mut self, files: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
         let has_head = self.repo.status.head_oid.is_some();
-        self.run_git(Refresh::Status, move |root| status::unstage(root, &files, has_head), |_, _, _, _| {}, window, cx);
+        self.run_git("Unstage", Refresh::Status, move |root| status::unstage(root, &files, has_head), |_, _, _, _| {}, window, cx);
     }
 
     fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(Refresh::Status, status::stage_all, |_, _, _, _| {}, window, cx);
+        self.run_git("Stage", Refresh::Status, status::stage_all, |_, _, _, _| {}, window, cx);
     }
 
     fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_head = self.repo.status.head_oid.is_some();
-        self.run_git(Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
+        self.run_git("Unstage", Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
     }
 
     /// RepoActions.discard: asks, saves the files in a snapshot commit, then
@@ -165,6 +172,7 @@ impl HistoryView {
             move |this, window, cx| {
                 let st = this.repo.status.clone();
                 this.run_git(
+                    "Discard",
                     Refresh::Status,
                     move |root| undo::discard_with_undo(root, &files, &st),
                     |this, record, _, _| {
@@ -199,6 +207,7 @@ impl HistoryView {
     pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(record) = self.last_undo.clone() else { return };
         self.run_git(
+            "Undo",
             Refresh::All,
             move |root| undo::undo(root, &record),
             |this, done, _, _| {
@@ -213,7 +222,7 @@ impl HistoryView {
 
     fn hunk_action(&mut self, hunk: usize, action: HunkAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.open_diff.as_ref().and_then(|d| d.doc.clone()) else { return };
-        self.run_git(Refresh::Status, move |root| status::apply_hunk(root, &doc, hunk, action), |_, _, _, _| {}, window, cx);
+        self.run_git("Hunk", Refresh::Status, move |root| status::apply_hunk(root, &doc, hunk, action), |_, _, _, _| {}, window, cx);
     }
 
     /// CommitComposer.commit: stages everything first when nothing is staged.
@@ -225,6 +234,7 @@ impl HistoryView {
         let amend = self.composer.amend;
         let all = self.stages_all();
         self.run_git(
+            if amend { "Amend" } else { "Commit" },
             Refresh::All,
             move |root| {
                 if all {
@@ -1190,7 +1200,7 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
 // ---------------------------------------------------------------- small views
 
 /// ActionButtonStyle.secondary(tint): tinted text on a soft tinted fill.
-pub(super) fn action_button(id: &'static str, title: &'static str, ic: Option<&'static str>, tint: Rgba, p: &Palette) -> Stateful<Div> {
+pub(super) fn action_button(id: impl Into<ElementId>, title: impl Into<SharedString>, ic: Option<&'static str>, tint: Rgba, p: &Palette) -> Stateful<Div> {
     let fg = p.readable_tint(tint);
     div()
         .id(id)
@@ -1209,7 +1219,7 @@ pub(super) fn action_button(id: &'static str, title: &'static str, ic: Option<&'
 }
 
 /// ActionButtonStyle.secondary() without a tint: faint fill, hairline border.
-pub(super) fn neutral_button(id: &'static str, title: &'static str, p: &Palette) -> Stateful<Div> {
+pub(super) fn neutral_button(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -1227,7 +1237,7 @@ pub(super) fn neutral_button(id: &'static str, title: &'static str, p: &Palette)
 }
 
 /// ActionButtonStyle.primary: filled with the tint, white semibold text.
-pub(super) fn primary_button(id: &'static str, title: &'static str, ic: Option<&'static str>, tint: Rgba, _p: &Palette) -> Stateful<Div> {
+pub(super) fn primary_button(id: impl Into<ElementId>, title: impl Into<SharedString>, ic: Option<&'static str>, tint: Rgba, _p: &Palette) -> Stateful<Div> {
     let fg = theme::white(1., 1.);
     div()
         .id(id)

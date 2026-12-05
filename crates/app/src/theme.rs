@@ -14,7 +14,7 @@ pub mod metrics {
     pub const CHIP: f32 = 20.0;
     pub const TOOLBAR: f32 = 52.0;
     pub const TABBAR: f32 = 32.0;
-    pub const STATUSBAR: f32 = 24.0;
+    pub const STATUSBAR: f32 = 26.0; // Theme.Metrics.rowHeight
     /// Gap between blocks of a panel (Theme.Metrics.sectionGap).
     pub const SECTION_GAP: f32 = 16.0;
 }
@@ -131,6 +131,8 @@ pub struct Palette {
     pub card_fill: Rgba,
     pub card_border: Rgba,
     pub control: Rgba,
+    /// Pop-up menu background (sampled from Mac screenshot 07e).
+    pub menu: Rgba,
     pub hover: Rgba,
     pub selection: Rgba,
     pub modified: Rgba,
@@ -160,6 +162,7 @@ impl Palette {
             card_fill: white(0.0, 0.067),
             card_border: white(0.0, 0.08),
             control: white(0.0, 0.055),
+            menu: white(0.969, 1.0),
             hover: white(0.0, 0.05),
             selection: alpha(accent, 0.16),
             modified: rgb(1.0, 0.584, 0.0),
@@ -188,6 +191,7 @@ impl Palette {
             card_fill: white(1.0, 0.04),
             card_border: white(1.0, 0.08),
             control: white(1.0, 0.07),
+            menu: white(0.169, 1.0),
             hover: white(1.0, 0.05),
             selection: alpha(accent, 0.22),
             modified: rgb(1.0, 0.624, 0.039),

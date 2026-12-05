@@ -335,11 +335,11 @@ pub fn stage(root: &Path, changes: &[FileChange]) -> Result<(), GitError> {
     }
     let mut a = vec!["add", "--"];
     a.extend(changes.iter().map(|c| c.path.as_str()));
-    run::run(root, &a, None).map(|_| ())
+    crate::log::run(root, &a, None).map(|_| ())
 }
 
 pub fn stage_all(root: &Path) -> Result<(), GitError> {
-    run::run(root, &["add", "-A"], None).map(|_| ())
+    crate::log::run(root, &["add", "-A"], None).map(|_| ())
 }
 
 /// Before the first commit there is no HEAD to restore from.
@@ -351,12 +351,12 @@ pub fn unstage(root: &Path, changes: &[FileChange], has_head: bool) -> Result<()
     }
     let mut a = if has_head { vec!["restore", "--staged", "--"] } else { vec!["rm", "--cached", "-r", "-q", "--"] };
     a.extend(paths);
-    run::run(root, &a, None).map(|_| ())
+    crate::log::run(root, &a, None).map(|_| ())
 }
 
 pub fn unstage_all(root: &Path, has_head: bool) -> Result<(), GitError> {
     let a: &[&str] = if has_head { &["reset", "-q"] } else { &["rm", "--cached", "-r", "-q", "."] };
-    run::run(root, a, None).map(|_| ())
+    crate::log::run(root, a, None).map(|_| ())
 }
 
 /// Discards working-copy changes (staged ones stay, like `git restore`).
@@ -371,12 +371,12 @@ pub fn discard(root: &Path, changes: &[FileChange]) -> Result<(), GitError> {
     if !tracked.is_empty() {
         let mut a = vec!["restore", "--"];
         a.extend(tracked);
-        run::run(root, &a, None)?;
+        crate::log::run(root, &a, None)?;
     }
     if !untracked.is_empty() {
         let mut a = vec!["clean", "-fdq", "--"];
         a.extend(untracked);
-        run::run(root, &a, None)?;
+        crate::log::run(root, &a, None)?;
     }
     Ok(())
 }
@@ -405,7 +405,7 @@ pub fn apply_hunk(root: &Path, doc: &DiffDocument, hunk: usize, action: HunkActi
         a.push("--unidiff-zero"); // diff.context=0
     }
     a.push("-");
-    run::run(root, &a, Some(&patch)).map(|_| ())
+    crate::log::run(root, &a, Some(&patch)).map(|_| ())
 }
 
 /// Commits the staged changes. An empty message with amend keeps the old one.
@@ -419,7 +419,7 @@ pub fn commit(root: &Path, message: &str, amend: bool) -> Result<(), GitError> {
     } else {
         a.extend(["-m", message]);
     }
-    run::run(root, &a, None).map(|_| ())
+    crate::log::run(root, &a, None).map(|_| ())
 }
 
 /// The commit message as the Mac composer builds it from summary and

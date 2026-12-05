@@ -8,7 +8,7 @@ use gpui_kit::*;
 use git_cowork_core::git;
 use git_cowork_core::status::{ChangeCounts, FileChange, FileStatus};
 
-use super::changes::{DiffTarget, neutral_button};
+use super::changes::{DiffTarget, neutral_button, primary_button};
 use super::{HistoryView, icon, text};
 use crate::theme::{self, Palette, alpha, metrics as m};
 
@@ -126,31 +126,101 @@ impl HistoryView {
     }
 }
 
-/// A pending "Are you sure?" (RepoModel.Confirmation).
+/// What an alert button runs.
+pub type AlertAction = Box<dyn FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>)>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Closes the alert (Cancel, OK).
+    Cancel,
+    /// A plain extra choice.
+    Normal,
+    /// The default: blue, Enter runs it.
+    Primary,
+    /// The default when it can lose something: red.
+    Destructive,
+}
+
+pub struct AlertButton {
+    pub title: String,
+    pub role: Role,
+    pub action: Option<AlertAction>,
+}
+
+impl AlertButton {
+    pub fn new(title: impl Into<String>, role: Role, action: impl FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>) + 'static) -> Self {
+        AlertButton { title: title.into(), role, action: Some(Box::new(action)) }
+    }
+    pub fn cancel(title: impl Into<String>) -> Self {
+        AlertButton { title: title.into(), role: Role::Cancel, action: None }
+    }
+}
+
+/// A pending alert: RepoModel.confirmation, .alert and .problem on the Mac.
 pub struct Confirm {
     pub title: String,
     pub message: String,
-    pub confirm_title: &'static str,
-    pub action: Box<dyn FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>)>,
+    /// git's command and output, behind "Details from git".
+    pub details: Option<(Option<String>, String)>,
+    pub show_details: bool,
+    /// ProblemSheet: a failed action, with an icon (info or warning).
+    pub problem: Option<bool>,
+    /// Left to right.
+    pub buttons: Vec<AlertButton>,
 }
 
 impl HistoryView {
+    /// "Are you sure?": Cancel and a red button.
     pub(super) fn ask(
         &mut self,
         title: String,
         message: String,
-        confirm_title: &'static str,
+        confirm_title: impl Into<String>,
         action: impl FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.confirm = Some(Confirm { title, message, confirm_title, action: Box::new(action) });
+        self.alert(title, message, None, vec![AlertButton::cancel("Cancel"), AlertButton::new(confirm_title, Role::Destructive, action)], cx);
+    }
+
+    pub(super) fn alert(&mut self, title: String, message: String, details: Option<(Option<String>, String)>, buttons: Vec<AlertButton>, cx: &mut Context<Self>) {
+        self.confirm = Some(Confirm { title, message, details, show_details: false, problem: None, buttons });
         cx.notify();
     }
 
+    /// ProblemSheet: Cancel (or OK without actions) and the actions.
+    pub(super) fn problem(
+        &mut self,
+        title: String,
+        message: String,
+        info: bool,
+        details: Option<(Option<String>, String)>,
+        actions: Vec<AlertButton>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut buttons = vec![AlertButton::cancel(if actions.is_empty() { "OK" } else { "Cancel" })];
+        buttons.extend(actions);
+        self.confirm = Some(Confirm { title, message, details, show_details: false, problem: Some(info), buttons });
+        cx.notify();
+    }
+
+    /// Just a message with OK.
+    pub(super) fn inform(&mut self, title: String, message: String, cx: &mut Context<Self>) {
+        self.alert(title, message, None, vec![AlertButton::cancel("OK")], cx);
+    }
+
+    /// Enter: the default button, or close when there is none. In an alert
+    /// that's the last primary or destructive one; in a problem sheet only a
+    /// primary action is the default (a destructive one needs a click).
     pub(super) fn confirm_yes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(c) = self.confirm.take() {
-            (c.action)(self, window, cx);
-            cx.notify();
+        let Some(c) = self.confirm.as_ref() else { return };
+        let ix = if c.problem.is_some() {
+            c.buttons.iter().rposition(|b| b.role == Role::Primary)
+        } else {
+            c.buttons.iter().rposition(|b| matches!(b.role, Role::Primary | Role::Destructive))
+        };
+        match ix {
+            Some(ix) => self.press(ix, window, cx),
+            None => self.confirm_no(cx),
         }
     }
 
@@ -160,46 +230,95 @@ impl HistoryView {
         }
     }
 
-    /// Alert over a dimmed window: title, message, Cancel and a red action.
+    fn press(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut c) = self.confirm.take() else { return };
+        if let Some(action) = c.buttons.get_mut(ix).and_then(|b| b.action.take()) {
+            action(self, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Alert over a dimmed window: title, message, details, buttons.
     pub(super) fn confirm_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
-        let card = div()
-            .id("confirm-card")
-            .w(px(320.))
+        let problem = c.problem;
+        let mut row = div().flex().justify_end().items_center().gap(px(8.)).pt(px(if problem.is_some() { 0. } else { 8. }));
+        if problem.is_some() {
+            row = row
+                .child(neutral_button("alert-log", "Command Log", p).on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm = None;
+                    this.show_log = true;
+                    cx.notify();
+                })))
+                .child(div().flex_1());
+        }
+        for (ix, b) in c.buttons.iter().enumerate() {
+            let id = SharedString::from(format!("alert-button-{ix}"));
+            let el = match b.role {
+                Role::Cancel | Role::Normal => neutral_button(id, b.title.clone(), p),
+                Role::Primary => primary_button(id, b.title.clone(), None, p.accent, p),
+                Role::Destructive => primary_button(id, b.title.clone(), None, p.deleted, p),
+            };
+            row = row.child(el.on_click(cx.listener(move |this, _, window, cx| this.press(ix, window, cx))));
+        }
+        let details = c.details.as_ref().map(|(command, output)| {
+            let open = c.show_details;
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id("alert-details")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .cursor_pointer()
+                        .child(icon(if open { "chevron-down" } else { "chevron-right" }, 11., p.secondary))
+                        .child(text("Details from git", 11., p.secondary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(c) = this.confirm.as_mut() {
+                                c.show_details = !c.show_details;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(open, |d| d.child(terminal_output(command.as_deref(), output)))
+        });
+        let head = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(18.))
+            .gap(px(if problem.is_some() { 4. } else { 8. }))
+            .flex_1()
+            .min_w_0()
+            .child(text(c.title.clone(), if problem.is_some() { 15. } else { 13. }, p.text).font_weight(FontWeight::SEMIBOLD))
+            .when(!c.message.is_empty(), |d| {
+                d.child(text(c.message.clone(), if problem.is_some() { 13. } else { 11. }, p.secondary).line_height(px(if problem.is_some() { 17. } else { 15. })))
+            });
+        let card = div()
+            .id("confirm-card")
+            .w(px(if problem.is_some() { 520. } else if c.buttons.len() > 2 { 420. } else { 320. }))
+            .flex()
+            .flex_col()
+            .gap(px(if problem.is_some() { 12. } else { 8. }))
+            .p(px(if problem.is_some() { 24. } else { 18. }))
             .rounded(px(12.))
             .bg(p.content)
             .border_1()
             .border_color(p.separator)
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(text(c.title.clone(), 13., p.text).font_weight(FontWeight::SEMIBOLD))
-            .when(!c.message.is_empty(), |d| d.child(text(c.message.clone(), 11., p.secondary).line_height(px(15.))))
-            .child(
-                div()
+            .child(match problem {
+                Some(info) => div()
                     .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .pt(px(8.))
-                    .child(neutral_button("confirm-cancel", "Cancel", p).on_click(cx.listener(|this, _, _, cx| this.confirm_no(cx))))
-                    .child(
-                        div()
-                            .id("confirm-ok")
-                            .flex()
-                            .items_center()
-                            .h(px(22.))
-                            .px(px(10.))
-                            .rounded(px(6.))
-                            .bg(p.deleted)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(alpha(p.deleted, 0.88)))
-                            .child(text(c.confirm_title, 11., theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD))
-                            .on_click(cx.listener(|this, _, window, cx| this.confirm_yes(window, cx))),
-                    ),
-            );
+                    .items_start()
+                    .gap(px(12.))
+                    .child(icon(if info { "info" } else { "triangle-alert" }, 26., if info { p.accent } else { p.modified }))
+                    .child(head),
+                None => head,
+            })
+            .children(details)
+            .child(row);
         Some(
             div()
                 .id("confirm-backdrop")
@@ -216,4 +335,52 @@ impl HistoryView {
                 .into_any_element(),
         )
     }
+}
+
+/// TerminalOutput: git's output the way a terminal shows it, dark,
+/// monospaced, the command after a green prompt, errors red, hints dimmed.
+fn terminal_output(command: Option<&str>, output: &str) -> AnyElement {
+    let c = |r: f32, g: f32, b: f32| theme::rgb(r, g, b);
+    let (bg, fg, cmd, prompt, err, warn, hint) =
+        (c(0.11, 0.11, 0.12), c(0.86, 0.86, 0.86), c(1., 1., 1.), c(0.45, 0.85, 0.45), c(1.0, 0.42, 0.40), c(0.98, 0.78, 0.35), c(0.55, 0.55, 0.58));
+    let mut all = String::new();
+    let mut runs: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    let mut push = |all: &mut String, s: &str, color: Rgba| {
+        let start = all.len();
+        all.push_str(s);
+        runs.push((start..all.len(), HighlightStyle { color: Some(color.into()), ..Default::default() }));
+    };
+    if let Some(command) = command {
+        push(&mut all, "$ ", prompt);
+        push(&mut all, &format!("{command}\n"), cmd);
+    }
+    for line in output.trim_end().split('\n') {
+        let lower = line.to_lowercase();
+        let color = if lower.starts_with("error") || lower.starts_with("fatal") || lower.contains("[rejected]") {
+            err
+        } else if lower.starts_with("hint") {
+            hint
+        } else if lower.starts_with("warning") {
+            warn
+        } else {
+            fg
+        };
+        push(&mut all, &format!("{line}\n"), color);
+    }
+    let all = all.trim_end().to_string();
+    let len = all.len();
+    let runs: Vec<_> = runs.into_iter().filter(|(r, _)| r.start < len).map(|(r, h)| (r.start..r.end.min(len), h)).collect();
+    div()
+        .id("terminal-output")
+        .max_h(px(220.))
+        .overflow_y_scroll()
+        .p(px(8.))
+        .rounded(px(6.))
+        .bg(bg)
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .font_family(theme::MONO)
+        .text_color(fg)
+        .child(StyledText::new(all).with_highlights(runs))
+        .into_any_element()
 }

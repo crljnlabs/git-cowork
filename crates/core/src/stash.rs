@@ -145,22 +145,22 @@ pub fn push(root: &Path, message: &str) -> Result<(), GitError> {
     if !message.is_empty() {
         args.extend(["-m", message]);
     }
-    run::run(root, &args, None).map(|_| ())
+    crate::log::run(root, &args, None).map(|_| ())
 }
 
 /// Pop the given stash, or the newest one.
 pub fn pop(root: &Path, selector: Option<&str>) -> Result<(), GitError> {
     let mut args = vec!["stash", "pop"];
     args.extend(selector);
-    run::run(root, &args, None).map(|_| ())
+    crate::log::run(root, &args, None).map(|_| ())
 }
 
 pub fn apply(root: &Path, selector: &str) -> Result<(), GitError> {
-    run::run(root, &["stash", "apply", selector], None).map(|_| ())
+    crate::log::run(root, &["stash", "apply", selector], None).map(|_| ())
 }
 
 pub fn drop(root: &Path, selector: &str) -> Result<(), GitError> {
-    run::run(root, &["stash", "drop", selector], None).map(|_| ())
+    crate::log::run(root, &["stash", "drop", selector], None).map(|_| ())
 }
 
 #[cfg(test)]

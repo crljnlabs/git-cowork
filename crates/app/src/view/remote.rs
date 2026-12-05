@@ -1,0 +1,394 @@
+//! Fetch, Pull, Push and Pop from the toolbar (RepoActions.swift "Remote"),
+//! and failed actions in plain words (RepoProblems.swift).
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::failure::GitFailure;
+use git_cowork_core::remote::{self, PullMode, PullResult};
+use git_cowork_core::run::GitError;
+use git_cowork_core::stash;
+
+use super::HistoryView;
+use super::changes::Refresh;
+use super::menu::MenuItem;
+use super::parts::{AlertButton, Role};
+use crate::external;
+
+impl HistoryView {
+    pub(super) fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git("Fetch", Refresh::All, |root| remote::perform(root, remote::FETCH_ALL), |_, _, _, _| {}, window, cx);
+    }
+
+    /// Pull ▾ variants run as chosen. The plain Pull fast-forwards when it can
+    /// and asks merge or rebase when both sides have new commits, unless the
+    /// user set pull.rebase or pull.ff (then plain `git pull` follows that).
+    pub(super) fn pull(&mut self, mode: PullMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode != PullMode::Default || self.repo.status.upstream.is_none() {
+            self.run_git("Pull", Refresh::All, move |root| remote::perform(root, mode.args()), |_, _, _, _| {}, window, cx);
+            return;
+        }
+        let name = self.repo.status.upstream.clone().unwrap_or_default();
+        self.run_git(
+            "Pull",
+            Refresh::All,
+            |root| {
+                if remote::has_pull_preference(root) {
+                    remote::perform(root, PullMode::Default.args()).map(|_| PullResult::Done)
+                } else {
+                    remote::pull_catching_up(root)
+                }
+            },
+            move |this, result, _, cx| match result {
+                Some(PullResult::UpstreamGone) => this.inform(
+                    format!("{name} doesn't exist anymore"),
+                    "It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.".into(),
+                    cx,
+                ),
+                Some(PullResult::Diverged { ahead, behind }) => this.ask_merge_or_rebase(&name, ahead, behind, cx),
+                _ => {}
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn ask_merge_or_rebase(&mut self, name: &str, ahead: usize, behind: usize, cx: &mut Context<Self>) {
+        let branch = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+        self.alert(
+            format!("{branch} and {name} both have new commits"),
+            format!(
+                "{branch} has {ahead} commits that {name} doesn't, and {name} has {behind} new ones. Merge joins them with a merge commit. Rebase puts your {ahead} commits on top of {name}. Nothing is lost either way."
+            ),
+            None,
+            vec![
+                AlertButton::cancel("Cancel"),
+                AlertButton::new("Rebase", Role::Normal, |this, window, cx| {
+                    this.run_git("Pull", Refresh::All, remote::rebase_upstream, |_, _, _, _| {}, window, cx)
+                }),
+                AlertButton::new("Merge", Role::Primary, |this, window, cx| {
+                    this.run_git("Pull", Refresh::All, remote::merge_upstream, |_, _, _, _| {}, window, cx)
+                }),
+            ],
+            cx,
+        );
+    }
+
+    /// A branch without an upstream asks where to push first. One that
+    /// follows a remote branch with another name asks which of the two.
+    pub(super) fn push(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let st = self.repo.status.clone();
+        let Some(branch) = st.branch.clone() else {
+            self.problem(
+                "Not on a branch".into(),
+                "You're on a commit, not a branch, so there's nothing to push. Create a branch here first.".into(),
+                false,
+                None,
+                vec![],
+                cx,
+            );
+            return;
+        };
+        let remotes = self.repo.remote_names.clone();
+        let label = if force { "Force push" } else { "Push" };
+        let Some(upstream) = st.upstream.clone() else {
+            // The Mac opens the push target sheet here (and Add Remote
+            // without any remote); until sheets exist: the default remote.
+            let Some(remote) = remotes.iter().find(|r| *r == "origin").or(remotes.first()).cloned() else {
+                self.inform("No remote yet".into(), format!("Add a remote to push {branch}: git remote add origin <url>."), cx);
+                return;
+            };
+            self.alert(
+                format!("Push {branch} to {remote}?"),
+                format!("{branch} isn't on {remote} yet. Push it as {remote}/{branch}, which it follows from now on."),
+                None,
+                vec![
+                    AlertButton::cancel("Cancel"),
+                    AlertButton::new(format!("Push as {remote}/{branch}"), Role::Primary, move |this, window, cx| {
+                        this.run_git(label, Refresh::All, move |root| remote::push_to(root, &branch, &remote, &branch), |_, _, _, _| {}, window, cx)
+                    }),
+                ],
+                cx,
+            );
+            return;
+        };
+        if let Some((remote, upstream_branch)) = remote::split_remote(&upstream, &remotes)
+            && upstream_branch != branch
+        {
+            let (remote, upstream_branch) = (remote.to_string(), upstream_branch.to_string());
+            let (r2, b2) = (remote.clone(), branch.clone());
+            self.alert(
+                format!("Where should {branch} go?"),
+                format!(
+                    "{branch} follows {upstream}, a branch with another name. Push your commits there, or to a new branch {remote}/{branch} that it follows from now on."
+                ),
+                None,
+                vec![
+                    AlertButton::cancel("Cancel"),
+                    AlertButton::new(format!("Push to {upstream}"), Role::Normal, move |this, window, cx| {
+                        let spec = format!("refs/heads/{b2}:refs/heads/{upstream_branch}");
+                        this.run_git(
+                            label,
+                            Refresh::All,
+                            move |root| {
+                                let mut args = vec!["push"];
+                                if force {
+                                    args.push("--force-with-lease");
+                                }
+                                args.extend(["--end-of-options", r2.as_str(), spec.as_str()]);
+                                remote::perform(root, &args)
+                            },
+                            |_, _, _, _| {},
+                            window,
+                            cx,
+                        )
+                    }),
+                    AlertButton::new(format!("Push as {remote}/{branch}"), Role::Primary, move |this, window, cx| {
+                        this.run_git(label, Refresh::All, move |root| remote::push_to(root, &branch, &remote, &branch), |_, _, _, _| {}, window, cx)
+                    }),
+                ],
+                cx,
+            );
+            return;
+        }
+        self.run_git(label, Refresh::All, move |root| remote::push(root, force), |_, _, _, _| {}, window, cx);
+    }
+
+    pub(super) fn confirm_force_push(&mut self, cx: &mut Context<Self>) {
+        let branch = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+        let upstream = self.repo.status.upstream.clone().unwrap_or_else(|| "the remote branch".into());
+        self.ask(
+            format!("Force push {branch}?"),
+            format!(
+                "This replaces {upstream} on the server with your {branch}. Commits there that you don't have are removed for everyone. --force-with-lease refuses if somebody pushed since your last fetch."
+            ),
+            "Force Push",
+            |this, window, cx| this.push(true, window, cx),
+            cx,
+        );
+    }
+
+    fn pull_then_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git(
+            "Pull",
+            Refresh::All,
+            |root| remote::pull_catching_up(root),
+            |this, result, window, cx| match result {
+                Some(PullResult::Done) => this.push(false, window, cx),
+                Some(PullResult::Diverged { ahead, behind }) => {
+                    let name = this.repo.status.upstream.clone().unwrap_or_default();
+                    this.ask_merge_or_rebase(&name, ahead, behind, cx)
+                }
+                _ => {}
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Pop latest stash (toolbar).
+    pub(super) fn pop_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repo.stashes.is_empty() {
+            return;
+        }
+        self.run_git("Pop", Refresh::All, |root| stash::pop(root, None), |_, _, _, _| {}, window, cx);
+    }
+
+    pub(super) fn pull_menu(&self) -> Vec<MenuItem> {
+        let mut items = vec![MenuItem::new("Fetch All", |this, window, cx| this.fetch(window, cx)), MenuItem::Divider];
+        for mode in PullMode::ALL {
+            items.push(MenuItem::new(mode.title(), move |this, window, cx| this.pull(mode, window, cx)));
+        }
+        items
+    }
+
+    pub(super) fn push_menu(&self) -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("Push", |this, window, cx| this.push(false, window, cx)),
+            MenuItem::new("Force Push (with lease)…", |this, _, cx| this.confirm_force_push(cx)),
+        ]
+    }
+
+    pub(super) fn open_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = external::open_terminal(&self.repo.path) {
+            self.inform("Couldn't open a terminal".into(), e, cx);
+        }
+    }
+
+    pub(super) fn open_editor(&mut self, cx: &mut Context<Self>) {
+        let path = self.repo.path.clone();
+        if let Err(e) = external::open_editor(&path, &path) {
+            self.inform("Couldn't open an editor".into(), e, cx);
+        }
+    }
+
+    /// RepoModel.report / problem(for:): a failed command in plain words
+    /// with the obvious next step, git's own output under Details.
+    pub(super) fn report(&mut self, label: &str, error: GitError, cx: &mut Context<Self>) {
+        let raw = error.message.clone();
+        let command = Some(format!("git {}", error.args.join(" ")));
+        let args = error.args.clone();
+        let branch = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+        let mut title = format!("{label} failed");
+        let mut message = "Git stopped. Its own message is under Details.".to_string();
+        let mut info = false;
+        let mut actions: Vec<AlertButton> = vec![];
+        let label_owned = label.to_string();
+        let retry = move |label: String, args: Vec<String>| {
+            move |this: &mut HistoryView, window: &mut Window, cx: &mut Context<HistoryView>| {
+                this.run_git(
+                    label,
+                    Refresh::All,
+                    move |root| {
+                        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                        remote::perform(root, &a)
+                    },
+                    |_, _, _, _| {},
+                    window,
+                    cx,
+                )
+            }
+        };
+        match GitFailure::classify(&raw) {
+            GitFailure::PushRejected => {
+                title = "The remote has commits you don't have yet".into();
+                message = format!(
+                    "Someone pushed to {} since your last pull, so git won't push over it. Pull first, then push. Force pushing would overwrite their commits on the server.",
+                    self.repo.status.upstream.clone().unwrap_or(branch.clone())
+                );
+                actions.push(AlertButton::new("Force Push…", Role::Destructive, |this, _, cx| this.confirm_force_push(cx)));
+                actions.push(AlertButton::new("Pull, Then Push", Role::Primary, |this, window, cx| this.pull_then_push(window, cx)));
+            }
+            GitFailure::ProtectedBranch => {
+                title = format!("{branch} is protected on the server");
+                message = "The server doesn't allow pushing to this branch directly. Push your work to a new branch and open a pull request instead.".into();
+            }
+            GitFailure::ServerRejected { reason } => {
+                title = "The server refused the push".into();
+                message = if reason.is_empty() {
+                    "A rule or hook on the server declined the push and gave no reason. Git's output is under Details.".into()
+                } else {
+                    format!("A rule or hook on the server declined the push. The server says:\n\n{reason}")
+                };
+            }
+            GitFailure::StaleLease => {
+                title = "Someone pushed in the meantime".into();
+                message = "Force push with lease only overwrites the server's branch if nobody pushed since your last fetch, and somebody did. Fetch, look at their commits, then decide again.".into();
+                actions.push(AlertButton::new("Fetch", Role::Primary, |this, window, cx| this.fetch(window, cx)));
+            }
+            GitFailure::RemoteRefMissing => {
+                info = true;
+                title = "Already deleted on the server".into();
+                message = "The branch doesn't exist on the server anymore (often deleted after its pull request was merged). The leftover entry here is cleaned up.".into();
+            }
+            GitFailure::NoUpstream => {
+                title = format!("{branch} doesn't track a remote branch");
+                message = "Git doesn't know where to pull from.".into();
+                let remotes = self.repo.remote_names.clone();
+                let default = remotes.iter().find(|r| *r == "origin").or(remotes.first()).cloned();
+                if let Some(r) = default {
+                    let name = format!("{r}/{branch}");
+                    if self.repo.remotes.contains(&name) {
+                        message = format!("Git doesn't know where to pull from. {name} has the same name: track it and pull?");
+                        let target = name.clone();
+                        actions.push(AlertButton::new(format!("Track {name} and Pull"), Role::Primary, move |this, window, cx| {
+                            let flag = format!("--set-upstream-to={target}");
+                            this.run_git(
+                                "Track",
+                                Refresh::All,
+                                move |root| remote::perform(root, &["branch", &flag]),
+                                |this, ok, window, cx| {
+                                    if ok.is_some() {
+                                        this.pull(PullMode::Default, window, cx)
+                                    }
+                                },
+                                window,
+                                cx,
+                            )
+                        }));
+                    }
+                }
+            }
+            GitFailure::UpstreamGone => {
+                title = format!("{} doesn't exist anymore", self.repo.status.upstream.clone().unwrap_or(branch.clone()));
+                message = "It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.".into();
+            }
+            GitFailure::LocalChangesOverwritten { files } | GitFailure::UntrackedOverwritten { files } => {
+                title = "Your uncommitted changes are in the way".into();
+                let mut list = files.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                if files.len() > 5 {
+                    list.push_str(" …");
+                }
+                message = if files.is_empty() {
+                    "Git would have to overwrite uncommitted changes, so it stopped. Nothing was lost.".into()
+                } else {
+                    format!("Git would have to overwrite your changes to {list}, so it stopped. Nothing was lost.")
+                };
+                actions.push(self.stash_run_restore(label_owned.clone(), args.clone()));
+            }
+            GitFailure::DirtyWorkingCopy => {
+                title = "Commit or stash your changes first".into();
+                message = format!("{label} needs a clean working copy. Put your changes aside in a stash, run it, and get them back afterwards.");
+                actions.push(self.stash_run_restore(label_owned.clone(), args.clone()));
+            }
+            GitFailure::Conflicts => {
+                title = "There are conflicts to resolve".into();
+                message = "Resolve the conflicted files in Changes, then continue.".into();
+            }
+            GitFailure::IdentityUnknown => {
+                title = "Git doesn't know who you are yet".into();
+                message = "Commits are signed with a name and email. Set them once with git config --global user.name and user.email.".into();
+            }
+            GitFailure::HostKeyUnknown => {
+                title = "This server's SSH key isn't trusted yet".into();
+                message = "It's the first SSH connection to this server from this computer. Run the command once in a terminal and answer yes after checking the fingerprint (the server's documentation lists it).".into();
+                actions.push(AlertButton::new("Open Terminal", Role::Primary, |this, _, cx| this.open_terminal(cx)));
+            }
+            GitFailure::NoWriteAccess => {
+                title = "Your account can't push here".into();
+                message = "You're signed in, but this account may only read the repository. Ask its owner for write access, or use an account that has it.".into();
+            }
+            GitFailure::SignIn => {
+                title = "The server wants you to sign in".into();
+                message = "Set up an SSH key or a credential helper for git (for example git-credential-libsecret), then try again.".into();
+            }
+            GitFailure::Offline => {
+                title = "Can't reach the server".into();
+                message = "Looks like you're offline, or the server isn't answering. Nothing changed. Try again when the connection is back.".into();
+                actions.push(AlertButton::new("Try Again", Role::Primary, retry(label_owned.clone(), args.clone())));
+            }
+            GitFailure::AlreadyExists => {
+                title = format!("{label} failed: the name is taken");
+                message = "Something with that name already exists. Pick another name.".into();
+            }
+            GitFailure::NotARepository | GitFailure::Other => {}
+        }
+        self.problem(title, message, info, Some((command, raw)), actions, cx);
+    }
+
+    /// "Stash, Run, Restore" (withStashedChanges).
+    fn stash_run_restore(&self, label: String, args: Vec<String>) -> AlertButton {
+        AlertButton::new("Stash, Run, Restore", Role::Primary, move |this, window, cx| {
+            let dirty = !this.repo.status.is_clean();
+            let l2 = label.clone();
+            this.run_git(
+                label,
+                Refresh::All,
+                move |root| {
+                    if dirty {
+                        stash::push(root, &format!("Before {l2}"))?;
+                    }
+                    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                    let ran = remote::perform(root, &a);
+                    match (&ran, dirty) {
+                        (Ok(()), true) => stash::pop(root, None),
+                        _ => ran,
+                    }
+                },
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+        })
+    }
+}
