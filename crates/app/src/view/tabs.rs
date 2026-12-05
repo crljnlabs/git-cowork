@@ -11,6 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use git_cowork_core::git::Repo;
+use git_cowork_core::session::TabTarget;
 
 use super::welcome::WelcomeView;
 use super::{HistoryView, Start, icon, text};
@@ -69,6 +70,13 @@ struct Tab {
 }
 
 impl Tab {
+    /// What the session keeps of this tab; None for a welcome tab.
+    fn target(&self, cx: &App) -> Option<TabTarget> {
+        let workspace = self.workspace.as_ref().map(|w| w.read(cx)).filter(|w| w.workspace.is_some()).map(|w| w.id.clone());
+        let t = TabTarget { path: self.path(cx), workspace };
+        (!t.is_empty()).then_some(t)
+    }
+
     /// The folder a repository tab shows; None for a welcome tab.
     fn path(&self, cx: &App) -> Option<PathBuf> {
         match &self.content {
@@ -111,20 +119,20 @@ pub struct TabsView {
 impl TabsView {
     /// The repository from the command line, among `others` (the saved tabs
     /// to reopen, in order; the repository's own folder among them is its place).
-    pub fn with_repo(repo: Repo, others: Vec<PathBuf>, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn with_repo(repo: Repo, others: Vec<TabTarget>, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
-        let here = git_cowork_core::session::real(&repo.path);
+        let here = TabTarget::path(git_cowork_core::session::real(&repo.path));
         let tab = v.repo_tab(repo, start, None, window, cx);
         let mut tab = Some(tab);
-        for p in others {
-            if git_cowork_core::session::real(&p) == here {
+        for t in others {
+            if t == here {
                 if let Some(t) = tab.take() {
                     v.active = v.tabs.len();
                     v.tabs.push(t);
                 }
-            } else {
-                v.tabs.push(Tab { content: Content::Unloaded(p), workspace: None, _subs: vec![] });
+            } else if let Some(t) = v.unloaded_tab(t, cx) {
+                v.tabs.push(t);
             }
         }
         if let Some(t) = tab {
@@ -147,10 +155,41 @@ impl TabsView {
     pub fn restore(session: git_cowork_core::session::Session, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
-        let active = session.selected.as_ref().and_then(|s| session.tabs.iter().position(|p| p == s)).unwrap_or(0);
-        v.tabs = session.tabs.into_iter().map(|p| Tab { content: Content::Unloaded(p), workspace: None, _subs: vec![] }).collect();
-        v.select(active, window, cx);
+        let mut active = 0;
+        for t in session.tabs {
+            if session.selected.as_ref() == Some(&t) {
+                active = v.tabs.len();
+            }
+            if let Some(tab) = v.unloaded_tab(t, cx) {
+                v.tabs.push(tab);
+            }
+        }
+        if v.tabs.is_empty() {
+            let tab = v.welcome_tab(window, cx);
+            v.tabs.push(tab);
+        }
+        v.select(active.min(v.tabs.len() - 1), window, cx);
         v
+    }
+
+    /// A tab from the session that loads once selected (UnloadedTab). A
+    /// workspace tab without a folder starts at the workspace's start
+    /// repository; None when there is nothing left to show.
+    fn unloaded_tab(&mut self, t: TabTarget, cx: &mut Context<Self>) -> Option<Tab> {
+        let Some(id) = t.workspace else { return t.path.map(|p| Tab { content: Content::Unloaded(p), workspace: None, _subs: vec![] }) };
+        let saved = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id);
+        let path = match (t.path, &saved) {
+            (Some(p), _) => p,
+            (None, Some(w)) => PathBuf::from(w.start_repo().filter(|r| git_cowork_core::workspace::exists(r))?),
+            (None, None) => return None,
+        };
+        // A deleted workspace: the repository alone.
+        if saved.is_none() {
+            return Some(Tab { content: Content::Unloaded(path), workspace: None, _subs: vec![] });
+        }
+        let current = git_cowork_core::workspace::real(&path.to_string_lossy());
+        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, Some(current), cx));
+        Some(Tab { content: Content::Unloaded(path), workspace: Some(state), _subs: vec![] })
     }
 
     fn empty(force_dark: Option<bool>) -> Self {
@@ -164,14 +203,14 @@ impl TabsView {
         let mut session = git_cowork_core::session::Session::default();
         let mut add = |tabs: &TabsView, cx: &App, front: bool| {
             for (ix, t) in tabs.tabs.iter().enumerate() {
-                let Some(p) = t.path(cx) else { continue };
-                if session.tabs.contains(&p) {
+                let Some(target) = t.target(cx) else { continue };
+                if session.tabs.contains(&target) {
                     continue;
                 }
                 if front && ix == tabs.active {
-                    session.selected = Some(p.clone());
+                    session.selected = Some(target.clone());
                 }
-                session.tabs.push(p);
+                session.tabs.push(target);
             }
         };
         add(self, cx, true);
@@ -732,7 +771,7 @@ impl Render for TabsView {
 }
 
 /// A window with one tab showing `repo`.
-pub fn open_repo_window(repo: Repo, others: Vec<PathBuf>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
     let title = format!("{} — git-cowork", repo.name);
     let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
     let options = WindowOptions {

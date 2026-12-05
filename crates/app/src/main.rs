@@ -112,12 +112,18 @@ fn main() {
         // GitCoworkApp.openFromCommandLine: the tabs open at the last quit
         // (Settings › Reopen repositories), then the folder from the command
         // line, which comes to the front.
-        use git_cowork_core::session;
+        use git_cowork_core::session::{self, TabTarget};
         let saved = if git_cowork_core::settings::current().reopen_repos { session::load() } else { Default::default() };
-        let saved_tabs: Vec<PathBuf> = saved.tabs.iter().map(|p| session::real(p)).collect();
-        let selected = saved.selected.as_deref().map(session::real);
-        let command_line: Vec<PathBuf> = repo.as_ref().map(|r| vec![session::real(&r.path)]).unwrap_or_default();
-        let (open, front) = session::plan(&saved_tabs, selected.as_ref(), &command_line, &[], |p| p.is_dir());
+        let real = |t: &TabTarget| TabTarget { path: t.path.as_deref().map(session::real), workspace: t.workspace.clone() };
+        let saved_tabs: Vec<TabTarget> = saved.tabs.iter().map(real).collect();
+        let selected = saved.selected.as_ref().map(real);
+        let command_line: Vec<TabTarget> = repo.as_ref().map(|r| vec![TabTarget::path(session::real(&r.path))]).unwrap_or_default();
+        let workspaces = git_cowork_core::workspace::load();
+        let exists = |t: &TabTarget| match &t.path {
+            Some(p) => p.is_dir(),
+            None => t.workspace.as_ref().is_some_and(|id| workspaces.iter().any(|w| w.id == *id)),
+        };
+        let (open, front) = session::plan(&saved_tabs, selected.as_ref(), &command_line, &[], exists);
         match repo.take() {
             Some(repo) => view::open_repo_window(repo, open, force_dark, start.clone(), window_size, cx),
             None if !open.is_empty() => view::tabs::open_session_window(session::Session { tabs: open, selected: front }, force_dark, window_size, cx),
