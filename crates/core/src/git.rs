@@ -1,7 +1,7 @@
 //! Reads what the history view needs from a repository with the `git` CLI.
 //! Prototype quality: synchronous, no error UI.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::status::{Area, FileChange, FileStatus, WorkingStatus};
@@ -73,6 +73,48 @@ pub enum SidebarRow {
     Task(crate::cowork::models::CoworkTask),
     /// `waiting`: I'm a reviewer and haven't answered yet.
     Review { review: crate::cowork::models::ReviewRequest, waiting: bool },
+    /// An open pull request and the CI of its head (SidebarPullRow).
+    Pull { pull: crate::host::HostPull, ci: Option<crate::host::CIState> },
+    /// A note that isn't fixed text (the host's error, say).
+    Message(String),
+}
+
+/// What the sidebar shows of the remote's host (HostStatus for SidebarBuilder).
+#[derive(Clone, Debug)]
+pub struct SidebarHost {
+    pub state: SidebarHostState,
+    pub pulls: Vec<crate::host::HostPull>,
+    /// CI of each pull request's head commit.
+    pub ci: HashMap<String, crate::host::CIState>,
+    /// GitLab says "merge requests".
+    pub gitlab: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SidebarHostState {
+    Loading,
+    Ready,
+    SignedOut,
+    Failed(String),
+}
+
+impl SidebarHost {
+    fn row(&self, pull: &crate::host::HostPull) -> SidebarRow {
+        SidebarRow::Pull { pull: pull.clone(), ci: self.ci.get(&pull.head_sha).copied() }
+    }
+
+    /// SidebarBuilder.pullRows.
+    fn rows(&self) -> Vec<SidebarRow> {
+        match &self.state {
+            SidebarHostState::SignedOut => vec![SidebarRow::Link { title: "Sign In…", icon: "log-in", key: "signIn" }],
+            SidebarHostState::Loading => vec![SidebarRow::Note("Loading…")],
+            SidebarHostState::Failed(m) => vec![SidebarRow::Message(m.clone())],
+            SidebarHostState::Ready if self.pulls.is_empty() => {
+                vec![SidebarRow::Note(if self.gitlab { "No open merge requests" } else { "No open pull requests" })]
+            }
+            SidebarHostState::Ready => self.pulls.iter().map(|p| self.row(p)).collect(),
+        }
+    }
 }
 
 pub struct Repo {
@@ -281,7 +323,7 @@ impl Repo {
     }
 
     /// The sidebar as flat rows. `collapsed` holds section keys.
-    pub fn sidebar(&self, collapsed: &HashSet<&'static str>, cowork: &crate::cowork::sidebar::SidebarCowork) -> Vec<SidebarRow> {
+    pub fn sidebar(&self, collapsed: &HashSet<&'static str>, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> Vec<SidebarRow> {
         let mut out = Vec::new();
 
         let section = |out: &mut Vec<SidebarRow>, key, title, icon, count: usize| {
@@ -331,6 +373,12 @@ impl Repo {
                 });
             }
         }
+        // Only for a remote on a host of known kind.
+        if let Some(h) = host {
+            if section(&mut out, "pulls", "Pull Requests", "git-pull-request", h.pulls.len()) {
+                out.extend(h.rows());
+            }
+        }
         if section(&mut out, "tasks", "Tasks", "list-todo", cowork.tasks.len()) {
             out.extend(cowork.tasks.iter().cloned().map(SidebarRow::Task));
             if cowork.tasks.is_empty() {
@@ -371,7 +419,7 @@ impl Repo {
     /// SidebarBuilder.filtered: flat matches grouped by section, full names,
     /// no folders; headers can't collapse. Returns the rows and the number
     /// of matches (headers and notes don't count).
-    pub fn sidebar_filtered(&self, query: &str, cowork: &crate::cowork::sidebar::SidebarCowork) -> (Vec<SidebarRow>, usize) {
+    pub fn sidebar_filtered(&self, query: &str, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> (Vec<SidebarRow>, usize) {
         let q = query.to_lowercase();
         let m = |s: &str| s.to_lowercase().contains(&q);
         let by_name = |v: &[String]| {
@@ -417,6 +465,10 @@ impl Repo {
                 })
                 .collect(),
         ));
+        if let Some(h) = host {
+            let rows = h.pulls.iter().filter(|p| m(&p.title) || m(&p.branch) || m(&format!("#{}", p.number))).map(|p| h.row(p)).collect();
+            groups.push(("pulls", "Pull Requests", "git-pull-request", rows));
+        }
         groups.push((
             "tasks",
             "Tasks",

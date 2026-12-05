@@ -28,6 +28,7 @@ mod sheets;
 mod parts;
 mod stash;
 pub mod workspace;
+pub mod host;
 pub mod scan;
 
 use std::collections::{HashMap, HashSet};
@@ -126,6 +127,9 @@ pub struct HistoryView {
     /// A workspace tab: the tree on the left (owned by the tab, kept across repositories).
     workspace: Option<Entity<workspace::WorkspaceState>>,
     _workspace_sub: Option<Subscription>,
+    /// Pull requests and CI of the default remote's host (RepoModel.hostStatus).
+    host: Option<Entity<host::HostStatus>>,
+    _host_sub: Option<Subscription>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -151,6 +155,40 @@ fn toggle_workspace_column(cx: &mut App) {
         eprintln!("could not save the settings: {e}");
     }
     cx.refresh_windows();
+}
+
+/// HistoryCoworkInfo: what the message cell shows before the subject.
+#[derive(Default)]
+struct RowMarks {
+    /// Id, title, status title, color.
+    tasks: Vec<(String, String, &'static str, Rgba)>,
+    /// Branch, icon, verdict title, color.
+    review: Option<(String, &'static str, &'static str, Rgba)>,
+    /// Number, title, color.
+    pull: Option<(i64, String, Rgba)>,
+    /// Icon, color, title.
+    ci: Option<(&'static str, Rgba, &'static str)>,
+}
+
+impl RowMarks {
+    fn is_empty(&self) -> bool {
+        self.tasks.is_empty() && self.review.is_none() && self.pull.is_none() && self.ci.is_none()
+    }
+
+    /// The message cell's tooltip.
+    fn tooltip(&self) -> String {
+        let mut lines: Vec<String> = self.tasks.iter().map(|(id, title, status, _)| format!("{id}  {title} ({status})")).collect();
+        if let Some((branch, _, title, _)) = &self.review {
+            lines.push(format!("Review of {branch}: {title}"));
+        }
+        if let Some((n, title, _)) = &self.pull {
+            lines.push(format!("#{n}  {title}"));
+        }
+        if let Some((_, _, title)) = self.ci {
+            lines.push(format!("CI: {title}"));
+        }
+        lines.join("\n")
+    }
 }
 
 /// Which panel a divider sizes.
@@ -395,8 +433,11 @@ impl HistoryView {
             review_filter_settled: false,
             workspace: None,
             _workspace_sub: None,
+            host: None,
+            _host_sub: None,
         };
         view.start_cowork(window, cx);
+        view.sync_host(cx);
         view.restart_watcher(cx);
         view.start_auto_fetch(cx);
         if let Some(h) = first {
@@ -580,6 +621,7 @@ impl HistoryView {
         }
         // Worktrees may have come or gone.
         self.restart_watcher(cx);
+        self.sync_host(cx);
         // Another worktree here (Open Here, ✕): the tree marks it.
         if let Some(state) = self.workspace.clone() {
             let real = git_cowork_core::workspace::real(&self.repo.path.to_string_lossy());
@@ -771,6 +813,107 @@ fn text(s: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
 // ---------------------------------------------------------------- render
 
 impl HistoryView {
+    /// RepoModel.updateHostStatus: the shared status of the default remote's
+    /// repository on its host.
+    fn sync_host(&mut self, cx: &mut Context<Self>) {
+        let status = self.links(None).and_then(|l| host::HostStatus::of(&l, cx));
+        if status.as_ref().map(|s| s.entity_id()) != self.host.as_ref().map(|s| s.entity_id()) {
+            self._host_sub = status.as_ref().map(|s| cx.observe(s, |_, _, cx| cx.notify()));
+            self.host = status;
+        }
+        let Some(status) = self.host.clone() else { return };
+        if std::env::var_os("GIT_COWORK_DEBUG_HOST").is_some() && !status.read(cx).demo {
+            let base = self.base_branch_name();
+            let subject = |id: &str| self.repo.commits.iter().find(|c| c.id == id).map(|c| c.subject.clone()).unwrap_or_default();
+            let mut names: Vec<&String> = self.repo.locals.iter().filter(|n| **n != base).collect();
+            names.sort_by(|a, b| git_cowork_core::git::natural_cmp(a, b));
+            let branches: Vec<(String, String, String)> = names
+                .into_iter()
+                .filter_map(|n| self.repo.branches.get(n).map(|b| (n.clone(), b.target.clone(), subject(&b.target))))
+                .collect();
+            let base_tip = self.repo.branches.get(&base).map(|b| b.target.clone());
+            let (pulls, ci) = host::demo_data(&branches, &base, base_tip.as_deref());
+            status.update(cx, |s, cx| s.show_demo(pulls, ci, cx));
+        }
+    }
+
+    /// HistoryCoworkMarks.cowork(forCommit:): tasks and the open review linked
+    /// to the branches on a commit, its pull request and CI.
+    fn row_marks(&self, commit: &git::Commit, p: &Palette, cx: &App) -> RowMarks {
+        use git_cowork_core::cowork::models::ReviewStatus;
+        let mut marks = RowMarks::default();
+        let branches: Vec<&str> = commit.badges.iter().filter(|b| !b.tag).map(|b| b.name.as_str()).collect();
+        if branches.is_empty() && self.host.is_none() {
+            return marks;
+        }
+        let snap = &self.cowork.snapshot;
+        for name in &branches {
+            for t in snap.tasks.iter().filter(|t| t.branch.as_deref() == Some(*name)) {
+                if !marks.tasks.iter().any(|m| m.0 == t.id) {
+                    let (_, c) = cowork_parts::status_style(t.status);
+                    marks.tasks.push((t.id.clone(), t.title.clone(), t.status.title(), c));
+                }
+            }
+            if marks.review.is_none() {
+                let newest = snap.reviews.iter().filter(|r| r.status == ReviewStatus::Open && r.branch == *name).max_by(|a, b| a.updated.0.total_cmp(&b.updated.0));
+                if let Some(r) = newest {
+                    let (ic, c, title) = cowork_parts::verdict_style(r.overall(), p);
+                    marks.review = Some((r.branch.clone(), ic, title, c));
+                }
+            }
+        }
+        if let Some(h) = &self.host {
+            let h = h.read(cx);
+            marks.pull = branches.iter().find_map(|b| h.pull_for_branch(b)).map(|pl| (pl.number, pl.title.clone(), host::pull_color(pl, p)));
+            marks.ci = h.ci_state(&commit.id).map(|st| host::ci_style(st, p));
+        }
+        marks
+    }
+
+    /// HistoryCell.drawCoworkMarks: review and CI icons, then the pull
+    /// request's and up to two tasks' chips, before the subject.
+    fn marks_view(&self, marks: &RowMarks, on_band: Option<Rgba>, dimmed: bool, p: &Palette) -> Div {
+        let a = if dimmed { g::DIMMED + 0.2 } else { 1. };
+        let chip = |label: String, color: Rgba| {
+            let c = on_band.unwrap_or(color);
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(18.))
+                .px(px(4.))
+                .rounded(px(4.))
+                .bg(alpha(c, 0.15 * a))
+                .text_size(px(10.))
+                .font_family(theme::MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(alpha(c, a))
+                .child(label)
+        };
+        let _ = p;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .mr(px(6.))
+            .self_center()
+            .when_some(marks.review.as_ref(), |d, (_, ic, _, c)| d.child(icon(ic, 11., alpha(*c, a))))
+            .when_some(marks.ci, |d, (ic, c, _)| d.child(icon(ic, 11., alpha(on_band.unwrap_or(c), a))))
+            .when_some(marks.pull.as_ref(), |d, (n, _, c)| d.child(chip(format!("#{n}"), *c)))
+            .children(marks.tasks.iter().take(2).map(|(id, _, _, c)| chip(id.clone(), *c)))
+    }
+
+    /// RepoHosting.pull(forBranch:).
+    fn pull_for_branch(&self, name: &str, cx: &App) -> Option<git_cowork_core::host::HostPull> {
+        self.host.as_ref()?.read(cx).pull_for_branch(name).cloned()
+    }
+
+    /// RepoHosting.ciState.
+    fn ci_state(&self, sha: &str, cx: &App) -> Option<git_cowork_core::host::CIState> {
+        self.host.as_ref()?.read(cx).ci_state(sha)
+    }
+
     /// ResizeDivider.onChanged: the panel follows the mouse within its range;
     /// the width is saved once the divider rests.
     fn drag_divider(&mut self, panel: Panel, x: f32, cx: &mut Context<Self>) {
@@ -1268,7 +1411,9 @@ impl HistoryView {
         mine.people = self.cowork.people();
         let query = self.search.sidebar_input.read(cx).value().trim().to_string();
         let filtering = !query.is_empty();
-        let (rows, matches) = if filtering { self.repo.sidebar_filtered(&query, &mine) } else { (self.repo.sidebar(&self.collapsed, &mine), 0) };
+        let host = self.host.as_ref().map(|h| h.read(cx).sidebar());
+        let (rows, matches) =
+            if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&self.collapsed, &mine, host.as_ref()), 0) };
         let count_label = if !filtering {
             format!("Viewing {}", self.repo.sidebar_total())
         } else if matches == 1 {
@@ -1312,6 +1457,32 @@ impl HistoryView {
                     }),
             );
 
+        // CIIcon on branch and worktree rows: the state of their tip commit.
+        let ci_of = {
+            let status = self.host.as_ref().map(|h| h.read(cx));
+            let mut tips: HashMap<String, git_cowork_core::host::CIState> = HashMap::new();
+            if let Some(h) = status.filter(|h| !h.ci.is_empty()) {
+                for c in self.repo.commits.iter().filter(|c| !c.refs.is_empty()) {
+                    if let Some(state) = h.ci_state(&c.id) {
+                        for r in &c.refs {
+                            tips.insert(r.name.clone(), state);
+                        }
+                    }
+                }
+                for wt in &self.repo.worktrees {
+                    if let Some(state) = wt.head.as_deref().and_then(|h| status.and_then(|s| s.ci_state(h))) {
+                        tips.insert(format!("wt:{}", wt.path.display()), state);
+                    }
+                }
+            }
+            tips
+        };
+        let ci_icon = |state: Option<git_cowork_core::host::CIState>| {
+            state.map(|st| {
+                let (ic, c, title) = host::ci_style(st, &p);
+                div().id(SharedString::from(format!("ci-{title}"))).flex_none().child(icon(ic, 12., c)).tooltip(help::help(format!("CI: {title}"), p.dark))
+            })
+        };
         let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
         let mut first = true;
         for row in rows {
@@ -1409,7 +1580,9 @@ impl HistoryView {
                     .child(icon("folder", 14., p.secondary))
                     .child(text(name, 13., p.text))
                     .into_any_element(),
-                SidebarRow::Branch { name, full, depth, current, remote, ahead } => div()
+                SidebarRow::Branch { name, full, depth, current, remote, ahead } => {
+                    let ci = ci_icon(ci_of.get(&full).copied());
+                    div()
                     .id(SharedString::from(format!("side-branch-{full}-{remote}")))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         let items = if remote { this.sidebar_remote_branch_menu(full.clone()) } else { this.sidebar_local_menu(full.clone()) };
@@ -1432,9 +1605,13 @@ impl HistoryView {
                             .min_w_0()
                             .truncate(),
                     )
+                    .children(ci)
                     .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
-                    .into_any_element(),
-                SidebarRow::Worktree { branch, folder, current, dirty, ahead, path } => div()
+                    .into_any_element()
+                }
+                SidebarRow::Worktree { branch, folder, current, dirty, ahead, path } => {
+                    let ci = ci_icon(ci_of.get(&format!("wt:{}", path.display())).copied());
+                    div()
                     .id(SharedString::from(format!("side-wt-{}", path.display())))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         let items = this.sidebar_worktree_menu(path.clone());
@@ -1460,6 +1637,7 @@ impl HistoryView {
                         d.child(icon("folder", 12., p.tertiary)).child(text(f, 12., p.secondary).min_w_0().truncate())
                     })
                     .child(div().flex_1())
+                    .children(ci)
                     .when(dirty > 0, |d| {
                         d.child(
                             div()
@@ -1476,7 +1654,8 @@ impl HistoryView {
                         )
                     })
                     .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
-                    .into_any_element(),
+                    .into_any_element()
+                }
                 SidebarRow::Stash { index, label } => {
                     let row = self.rows.rows.iter().position(|r| *r == HistoryRow::Stash(index));
                     let selected = row.is_some() && row == self.selected;
@@ -1534,6 +1713,55 @@ impl HistoryView {
                     .pl(px(40.))
                     .child(text(s, 12., p.tertiary))
                     .into_any_element(),
+                SidebarRow::Message(s) => div()
+                    .flex()
+                    .items_center()
+                    .min_h(px(m::ROW))
+                    .pl(px(40.))
+                    .pr(px(12.))
+                    .child(text(s, 12., p.tertiary))
+                    .into_any_element(),
+                // SidebarPullRow: [CI or pull icon] #12 Title ……… Draft. A click
+                // shows the head commit, a double click opens it on the host.
+                SidebarRow::Pull { pull, ci } => {
+                    let (ic, c) = match ci {
+                        Some(st) => {
+                            let (ic, c, _) = host::ci_style(st, &p);
+                            (ic, c)
+                        }
+                        None => ("git-pull-request", p.secondary),
+                    };
+                    let sha = pull.head_sha.clone();
+                    let url = pull.web_url.clone();
+                    let help = format!("#{} {}\n{} → {} · {}", pull.number, pull.title, pull.branch, pull.base, pull.author);
+                    div()
+                        .id(SharedString::from(format!("side-pull-{}", pull.number)))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(m::ROW))
+                        .mx(px(6.))
+                        .pl(px(22.))
+                        .pr(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            if ev.click_count() >= 2 {
+                                if let Some(u) = &url {
+                                    let _ = crate::external::open(u);
+                                }
+                            } else {
+                                this.show_in_history(sha.clone(), cx);
+                            }
+                        }))
+                        .tooltip(help::help(help, p.dark))
+                        .child(icon(ic, 13., c))
+                        .child(text(format!("#{}", pull.number), 11., p.secondary).font_family(theme::MONO).flex_none())
+                        .child(text(pull.title.clone(), 13., p.text).flex_1().min_w_0().truncate())
+                        .when(pull.is_draft, |d| d.child(text("Draft", 11., p.tertiary).flex_none()))
+                        .into_any_element()
+                }
                 SidebarRow::Link { title, icon: ic, key } => div()
                     .id(SharedString::from(format!("side-link-{key}")))
                     .flex()
@@ -1547,6 +1775,8 @@ impl HistoryView {
                     .hover(|s| s.bg(p.hover))
                     .on_click(cx.listener(move |this, _, window, cx| match key {
                         "team" => this.open_sheet(sheets::SheetKind::Team, window, cx),
+                        // Accounts aren't in Settings yet; it opens where they will be.
+                        "signIn" => settings_window::open_settings(this.force_dark, cx),
                         "reviews" => this.set_center(CenterMode::Reviews, window, cx),
                         _ => this.set_center(CenterMode::Board, window, cx),
                     }))
@@ -1915,6 +2145,7 @@ impl HistoryView {
         } else {
             p.secondary
         };
+        let marks = self.row_marks(commit, p, cx);
 
         div()
             .id(("row", ix))
@@ -1982,6 +2213,7 @@ impl HistoryView {
             .child(div().w(px(gw)).flex_none())
             .child(
                 div()
+                    .id(("message", ix))
                     .flex_1()
                     .min_w_0()
                     .px(px(10.))
@@ -1990,6 +2222,10 @@ impl HistoryView {
                     .flex()
                     .items_baseline()
                     .overflow_hidden()
+                    .when(!marks.is_empty(), |d| {
+                        let tooltip = marks.tooltip();
+                        d.child(self.marks_view(&marks, on_band, dimmed, p)).tooltip(help::help(tooltip, p.dark))
+                    })
                     .child(div().min_w_0().whitespace_nowrap().truncate().child(commit.subject.clone()))
                     // GraphStyle.Text.bodySeparator + bodyPreview, 12 pt secondary;
                     // it gets the room the subject leaves.
@@ -2323,6 +2559,7 @@ impl HistoryView {
                 .child(text(b.name.clone(), 11., p.readable_tint(tint)).font_weight(FontWeight::SEMIBOLD))
         }));
 
+        let links = self.commit_links(&c.id.clone(), &c.refs.clone(), p, cx);
         let files = details.map(|d| d.files.clone()).unwrap_or_default();
         let files_header = parts::files_header(&files, self.file_view_controls(p, cx), p);
         let (id, parent) = (c.id.clone(), c.parents.first().cloned());
@@ -2343,7 +2580,7 @@ impl HistoryView {
             .bg(p.content)
             .child(header)
             .children(self.working_copy_banner(p, cx))
-            .child(div().flex().flex_col().gap(px(m::SECTION_GAP)).p(pad).child(card).child(author).child(chips))
+            .child(div().flex().flex_col().gap(px(m::SECTION_GAP)).p(pad).child(card).child(author).child(chips).children(links))
             .child(files_header)
             .child(file_list)
             .into_any_element()
