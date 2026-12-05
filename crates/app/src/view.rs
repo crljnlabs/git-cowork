@@ -542,12 +542,12 @@ impl HistoryView {
                     } else if line.from == Anchor::Middle {
                         let dir = if x2 > x1 { 1.0 } else { -1.0 };
                         b.line_to(at(x2 - dir * r, y1));
-                        b.curve_to(at(x2, y1 + r), at(x2, y1));
+                        b.cubic_bezier_to(at(x2, y1 + r), at(x2, y1), at(x2, y1));
                         b.line_to(at(x2, y2));
                     } else {
                         let dir = if x2 > x1 { 1.0 } else { -1.0 };
                         b.line_to(at(x1, y2 - r));
-                        b.curve_to(at(x1 + dir * r, y2), at(x1, y2));
+                        b.cubic_bezier_to(at(x1 + dir * r, y2), at(x1, y2), at(x1, y2));
                         b.line_to(at(x2, y2));
                     }
                     if let Ok(path) = b.build() {
