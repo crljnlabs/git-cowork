@@ -109,15 +109,18 @@ fn main() {
         view::welcome::bind_welcome_keys(cx);
         view::tabs::bind_tab_keys(cx);
 
-        // Started without a folder: the last session's tabs, if Settings say so.
-        let session = if path.is_none() && git_cowork_core::settings::current().reopen_repos {
-            git_cowork_core::session::load().existing()
-        } else {
-            Default::default()
-        };
+        // GitCoworkApp.openFromCommandLine: the tabs open at the last quit
+        // (Settings › Reopen repositories), then the folder from the command
+        // line, which comes to the front.
+        use git_cowork_core::session;
+        let saved = if git_cowork_core::settings::current().reopen_repos { session::load() } else { Default::default() };
+        let saved_tabs: Vec<PathBuf> = saved.tabs.iter().map(|p| session::real(p)).collect();
+        let selected = saved.selected.as_deref().map(session::real);
+        let command_line: Vec<PathBuf> = repo.as_ref().map(|r| vec![session::real(&r.path)]).unwrap_or_default();
+        let (open, front) = session::plan(&saved_tabs, selected.as_ref(), &command_line, &[], |p| p.is_dir());
         match repo.take() {
-            Some(repo) => view::open_repo_window(repo, force_dark, start.clone(), window_size, cx),
-            None if !session.tabs.is_empty() => view::tabs::open_session_window(session, force_dark, window_size, cx),
+            Some(repo) => view::open_repo_window(repo, open, force_dark, start.clone(), window_size, cx),
+            None if !open.is_empty() => view::tabs::open_session_window(session::Session { tabs: open, selected: front }, force_dark, window_size, cx),
             None => view::tabs::open_welcome_window(force_dark, window_size, cx),
         }
     });

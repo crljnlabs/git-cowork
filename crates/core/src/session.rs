@@ -80,6 +80,22 @@ pub fn save(session: &Session) -> std::io::Result<()> {
     std::fs::rename(tmp, &file)
 }
 
+/// SessionRestore.plan: what to open at launch. The saved tabs in tab order,
+/// then folders from the command line, leaving out those already open or
+/// gone; a folder named on the command line comes to the front.
+pub fn plan<T: Clone + PartialEq>(saved: &[T], selected: Option<&T>, command_line: &[T], already_open: &[T], exists: impl Fn(&T) -> bool) -> (Vec<T>, Option<T>) {
+    let mut seen: Vec<T> = already_open.to_vec();
+    let mut open = Vec::new();
+    for tab in saved.iter().chain(command_line) {
+        if !seen.contains(tab) && exists(tab) {
+            seen.push(tab.clone());
+            open.push(tab.clone());
+        }
+    }
+    let front = command_line.iter().rev().find(|t| seen.contains(t)).cloned().or_else(|| selected.filter(|s| seen.contains(s)).cloned());
+    (open, front)
+}
+
 /// For tests and comparisons: the same folder however it was written.
 pub fn real(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
@@ -88,6 +104,31 @@ pub fn real(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SessionRestoreTests.swift
+    fn all(_: &&str) -> bool {
+        true
+    }
+
+    #[test]
+    fn reopens_in_tab_order() {
+        assert_eq!(plan(&["/a", "/b", "/c"], Some(&"/b"), &[], &[], all), (vec!["/a", "/b", "/c"], Some("/b")));
+    }
+
+    #[test]
+    fn skips_restored_and_missing() {
+        assert_eq!(plan(&["/a", "/b", "/gone"], Some(&"/gone"), &[], &["/a"], |t| *t != "/gone"), (vec!["/b"], None));
+    }
+
+    #[test]
+    fn command_line_comes_last_and_in_front() {
+        assert_eq!(plan(&["/a", "/b"], Some(&"/a"), &["/b", "/x"], &[], all), (vec!["/a", "/b", "/x"], Some("/x")));
+    }
+
+    #[test]
+    fn nothing_saved() {
+        assert_eq!(plan::<&str>(&[], None, &[], &[], all), (vec![], None));
+    }
 
     #[test]
     fn round_trip() {

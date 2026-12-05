@@ -101,11 +101,28 @@ pub struct TabsView {
 }
 
 impl TabsView {
-    pub fn with_repo(repo: Repo, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The repository from the command line, among `others` (the saved tabs
+    /// to reopen, in order; the repository's own folder among them is its place).
+    pub fn with_repo(repo: Repo, others: Vec<PathBuf>, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
+        let here = git_cowork_core::session::real(&repo.path);
         let tab = v.repo_tab(repo, start, window, cx);
-        v.tabs.push(tab);
+        let mut tab = Some(tab);
+        for p in others {
+            if git_cowork_core::session::real(&p) == here {
+                if let Some(t) = tab.take() {
+                    v.active = v.tabs.len();
+                    v.tabs.push(t);
+                }
+            } else {
+                v.tabs.push(Tab { content: Content::Unloaded(p), _subs: vec![] });
+            }
+        }
+        if let Some(t) = tab {
+            v.active = v.tabs.len();
+            v.tabs.push(t);
+        }
         v.save_session(cx);
         v
     }
@@ -134,9 +151,7 @@ impl TabsView {
 
     /// Saves every window's repository tabs, this window's first (OpenSession.save).
     fn save_session(&self, cx: &mut Context<Self>) {
-        if !git_cowork_core::settings::current().reopen_repos {
-            return;
-        }
+        // Saved whatever the setting says (OpenSession.save); only reopening asks it.
         let me = cx.entity_id();
         let mut session = git_cowork_core::session::Session::default();
         let mut add = |tabs: &TabsView, cx: &App, front: bool| {
@@ -611,7 +626,7 @@ impl Render for TabsView {
 }
 
 /// A window with one tab showing `repo`.
-pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+pub fn open_repo_window(repo: Repo, others: Vec<PathBuf>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
     let title = format!("{} — git-cowork", repo.name);
     let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
     let options = WindowOptions {
@@ -620,7 +635,7 @@ pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, wind
         app_id: Some("git-cowork".into()),
         ..Default::default()
     };
-    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, force_dark, start, window, cx))) {
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, others, force_dark, start, window, cx))) {
         eprintln!("could not open a window: {e}");
     }
 }

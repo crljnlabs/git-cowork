@@ -213,8 +213,8 @@ fn build_rows(repo: &Repo, search: Option<&search::Search>) -> HistoryRows {
 }
 
 /// A window with one tab showing `repo`.
-pub fn open_repo_window(repo: Repo, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
-    tabs::open_repo_window(repo, force_dark, start, window_size, cx);
+pub fn open_repo_window(repo: Repo, others: Vec<std::path::PathBuf>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    tabs::open_repo_window(repo, others, force_dark, start, window_size, cx);
 }
 
 /// Puts the repository's main checkout first in the recent list.
@@ -491,6 +491,9 @@ impl HistoryView {
         // A WIP that disappeared (all committed): select HEAD instead.
         self.selected = key.and_then(|k| self.row_of(&k)).or(head);
         self.hovered = None;
+        // Row numbers changed: an open badge list would show another commit.
+        self.badge_list = None;
+        self.badge_pending = None;
     }
 
     fn replace_repo(&mut self, repo: Repo, cx: &mut Context<Self>) {
@@ -501,6 +504,8 @@ impl HistoryView {
         // One lane while filtering (HistoryColumns.autoSizeGraphColumn).
         self.graph_width = graph_width(&self.rows);
         self.hovered = None;
+        self.badge_list = None;
+        self.badge_pending = None;
         let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
         let row = key.and_then(|k| self.row_of(&k)).or(head);
         self.selected = None;
