@@ -66,6 +66,13 @@ impl HistoryView {
         div().flex().flex_none().items_center().gap(px(8.)).child(sort).child(seg)
     }
 
+    /// How wide `file_view_controls` draws: the 20 pt sort button, 8 apart
+    /// from the segment (2 inset, each item 8 + title + 8).
+    pub(super) fn file_view_controls_width(&self, window: &Window) -> f32 {
+        let item = |t: &str| 16. + super::text_width(t, 12., FontWeight::NORMAL, window);
+        20. + 8. + 4. + item(tr("Path")) + item(tr("Tree")) + 2.
+    }
+
     /// The rows for `files` in the chosen mode. `editable` (the Changes panel)
     /// adds the hover buttons and the right-click menu.
     pub(super) fn file_rows(

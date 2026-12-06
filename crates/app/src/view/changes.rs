@@ -706,27 +706,83 @@ impl HistoryView {
         let st = &self.repo.status;
         let n = st.change_count();
         let branch = st.branch.clone();
+        // PanelBar's ViewThatFits: the long title, then the short one
+        // ("2 on main", verbatim on the Mac), then that with the branch
+        // truncated in the middle. Room: the panel minus padding, the
+        // spacer's Space.s and the Path | Tree controls when shown.
+        let w = |t: &str| super::text_width(t, 15., FontWeight::SEMIBOLD, window);
+        let controls = if n > 0 { 8. + self.file_view_controls_width(window) } else { 0. };
+        // inspectorTasks(branches:).first: the task on this branch, as a chip
+        // after the title (Space.m apart); icon-only when room is short.
+        let task = branch.as_ref().and_then(|b| self.cowork.snapshot.tasks.iter().find(|t| t.branch.as_deref() == Some(b.as_str()))).cloned();
+        let chip_w = task.as_ref().map(|t| 8. + 8. + 9. + 4. + super::text_width(&t.id, 11., FontWeight::MEDIUM, window) + 8.);
+        let mut compact = false;
+        let mut room = self.inspector_w - 2. * m::PANEL_PADDING - 4. - controls - 1. - chip_w.unwrap_or(0.);
+        let long_prefix = match (n, &branch) {
+            (0, Some(_)) => tr("No changes on ").to_string(),
+            (0, None) => tr("No changes").to_string(),
+            (1, _) => tr("1 file change on ").to_string(),
+            (n, _) => trf("%lld file changes on ", &[&n]),
+        };
+        let long_name = match (&branch, n) {
+            (Some(b), _) => b.clone(),
+            (None, 0) => String::new(),
+            (None, _) => "detached HEAD".to_string(),
+        };
+        let short_prefix = if n == 0 { String::new() } else { format!("{n} on ") };
+        let short_name = branch.clone().unwrap_or_else(|| "detached".to_string());
+        if task.is_some() && w(&long_prefix) + w(&long_name) > room && w(&short_prefix) + w(&short_name) > room {
+            compact = true;
+            room += chip_w.unwrap_or(0.) - (8. + m::CHIP);
+        }
+        // The Mac has no long title with the icon-only chip.
+        let (prefix, name) = if !compact && w(&long_prefix) + w(&long_name) <= room {
+            (long_prefix, long_name)
+        } else {
+            let left = (room - w(&short_prefix)).max(20.);
+            let fitted = super::fit_middle(&short_name, 15., FontWeight::SEMIBOLD, left, window);
+            (short_prefix, fitted)
+        };
         let title = div()
             .flex()
             .items_center()
             .min_w_0()
             .whitespace_nowrap()
             .overflow_hidden()
-            .child(text(
-                match (n, &branch) {
-                    (0, Some(_)) => tr("No changes on ").to_string(),
-                    (0, None) => tr("No changes").to_string(),
-                    (1, _) => tr("1 file change on ").to_string(),
-                    (n, _) => trf("%lld file changes on ", &[&n]),
-                },
-                15.,
-                p.text,
-            ))
-            .child(match (&branch, n) {
-                (Some(b), _) => text(b.clone(), 15., p.accent),
-                (None, 0) => div(),
-                (None, _) => text("detached HEAD", 15., p.secondary),
-            })
+            .child(text(prefix, 15., p.text))
+            .child(text(name, 15., if branch.is_some() { p.accent } else { p.secondary }))
+            .font_weight(FontWeight::SEMIBOLD);
+        let chip = task.map(|t| {
+            let (ic, c) = super::cowork_parts::status_style(t.status);
+            let tip = trf("%@: %@ (%@). Show on the board.", &[&t.id, &t.title, &tr(t.status.title())]);
+            let id = t.id.clone();
+            let body = if compact {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(m::CHIP))
+                    .rounded_full()
+                    .bg(alpha(c, 0.15))
+                    .child(icon(ic, 10., p.readable_tint(c)))
+            } else {
+                super::cowork_parts::chip(t.id.clone(), Some(ic), c, p)
+            };
+            div()
+                .id("changes-task-chip")
+                .flex_none()
+                .cursor_pointer()
+                .child(body)
+                .tooltip(super::help::help(tip, p.dark))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_task(&id, cx)))
+        });
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_w_0()
+            .child(title)
+            .children(chip)
             .font_weight(FontWeight::SEMIBOLD);
         let header = div()
             .flex()
@@ -751,7 +807,7 @@ impl HistoryView {
             )
             .into_any_element()
         } else {
-            self.file_lists(p, cx).into_any_element()
+            self.file_lists(p, window, cx).into_any_element()
         };
 
         div()
@@ -768,11 +824,20 @@ impl HistoryView {
             .into_any_element()
     }
 
-    fn file_lists(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn file_lists(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = &self.repo.status;
         let unstaged: Vec<FileChange> = st.unstaged_and_untracked();
         let discard_files = unstaged.clone();
-        let wide = self.inspector_w >= 400.;
+        // ViewThatFits: the long titles when the header row has room for
+        // them (the header: chevron, title and count; each button: padding,
+        // icon and title; all 4 apart).
+        let wide = {
+            let w = |t: &str, weight| super::text_width(t, 11., weight, window);
+            let button = |t: &str| 10. + 11. + 4. + w(t, FontWeight::MEDIUM) + 10.;
+            let header = 10. + 4. + w(tr("Unstaged files"), FontWeight::SEMIBOLD) + 4. + w(&unstaged.len().to_string(), FontWeight::NORMAL);
+            let needed = header + 3. * 4. + button(tr("Discard All")) + button(tr("Stage All Changes"));
+            needed <= self.inspector_w - 2. * m::PANEL_PADDING - 1.
+        };
         let stage_all: Vec<AnyElement> = if unstaged.is_empty() {
             vec![]
         } else {
