@@ -46,6 +46,8 @@ pub enum SheetKind {
     /// CreateReleaseSheet: a release for `tag`, or for a new tag at `sha`.
     /// The tag is pushed first; the release's page opens afterwards.
     CreateRelease { tag: Option<String>, sha: String },
+    /// StartTaskSheet: a task shared between repositories, started in the ones ticked.
+    StartTask { id: String, worktree: bool },
 }
 
 pub struct Sheet {
@@ -74,6 +76,8 @@ pub struct Sheet {
     /// Request Review: the reviewers ticked and the linked task ("" = none).
     reviewers: Vec<String>,
     task: String,
+    /// Start Task: the task's repositories (their ids are ticked in `reviewers`).
+    start: Vec<super::task_start::StartTarget>,
     _subs: Vec<Subscription>,
 }
 
@@ -84,6 +88,15 @@ impl Sheet {
 }
 
 impl HistoryView {
+    /// The Start Task sheet stays open with what went wrong.
+    pub(super) fn start_sheet_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(s) = self.sheet.as_mut() {
+            s.running = false;
+            s.error = Some(message);
+        }
+        cx.notify();
+    }
+
     fn free_branches(&self) -> Vec<String> {
         let mut v: Vec<String> =
             self.repo.locals.iter().filter(|b| !self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(b.as_str()))).cloned().collect();
@@ -124,6 +137,10 @@ impl HistoryView {
             }
             SheetKind::EditRemote { old, old_url } => vec![field("Name", old, window, cx), field("git@github.com:org/repo.git or https://…", old_url, window, cx)],
             SheetKind::NewTask { .. } => vec![field("What needs doing?", "", window, cx), field("Labels, separated by commas", "", window, cx)],
+            SheetKind::StartTask { worktree, .. } => {
+                check = *worktree;
+                vec![]
+            }
             SheetKind::Team => {
                 // From the saved team, or from everyone seen in commits.
                 let saved = self.cowork.snapshot.team.clone();
@@ -232,8 +249,17 @@ impl HistoryView {
             assignee: String::new(),
             reviewers: Vec::new(),
             task,
+            start: Vec::new(),
             _subs: subs,
         });
+        if let Some(SheetKind::StartTask { id, .. }) = self.sheet.as_ref().map(|s| s.kind.clone()) {
+            let targets = self.start_targets(&id, cx);
+            if let Some(s) = self.sheet.as_mut() {
+                // Every repository that can be reached is ticked.
+                s.reviewers = targets.iter().filter(|t| t.available()).map(|t| t.id.clone()).collect();
+                s.start = targets;
+            }
+        }
         self.update_worktree_path(window, cx);
         cx.notify();
     }
@@ -324,6 +350,10 @@ impl HistoryView {
             SheetKind::Stash => (true, None),
             SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
+            SheetKind::StartTask { id, .. } => {
+                let branch = self.cowork.task(id).and_then(git_cowork_core::task_start::branch_name);
+                (!s.running && !s.reviewers.is_empty() && branch.is_some(), None)
+            }
             SheetKind::RequestReview { .. } => (!v0.trim().is_empty() && !s.pick.is_empty() && !s.reviewers.is_empty(), None),
             SheetKind::CreatePull { .. } => (!s.running && !v0.trim().is_empty() && !s.pick.is_empty() && !self.busy, None),
             SheetKind::CreateRelease { tag, .. } => {
@@ -368,6 +398,16 @@ impl HistoryView {
         let v1 = s.value(1, cx);
         let check = s.check;
         match s.kind.clone() {
+            SheetKind::StartTask { id, .. } => {
+                let Some(branch) = self.cowork.task(&id).and_then(git_cowork_core::task_start::branch_name) else { return };
+                let chosen: Vec<_> = s.start.iter().filter(|t| s.reviewers.contains(&t.id)).cloned().collect();
+                if let Some(s) = self.sheet.as_mut() {
+                    s.running = true;
+                    s.error = None;
+                }
+                cx.notify();
+                self.run_start_sheet(id, branch, check, chosen, window, cx);
+            }
             SheetKind::RenameWorkspace { .. } => {
                 let name = v0.trim().to_string();
                 if let Some(state) = self.workspace.clone() {
@@ -796,6 +836,52 @@ impl HistoryView {
             SheetKind::RenameWorkspace { .. } => {
                 body = body.child(field(&s.inputs[0], p));
                 ("Rename Workspace".into(), "Rename")
+            }
+            SheetKind::StartTask { id, .. } => {
+                use super::task_start::Place;
+                if let Some(b) = self.cowork.task(id).and_then(git_cowork_core::task_start::branch_name) {
+                    body = body.child(text(format!("Branch {b} in:"), 13., p.secondary));
+                }
+                let mut rows = div().flex().flex_col().gap(px(6.));
+                for (ix, t) in s.start.iter().enumerate() {
+                    let on = s.reviewers.contains(&t.id);
+                    let available = t.available();
+                    let note = match t.place {
+                        Place::Here => "this tab, checked out here",
+                        Place::Loaded(_) => "open in another tab, checked out there",
+                        Place::Folder(_) if s.check => "on this computer",
+                        Place::Folder(_) => "on this computer, branch only (no checkout)",
+                        Place::Missing => "not on this computer",
+                    };
+                    let rid = t.id.clone();
+                    rows = rows.child(
+                        div()
+                            .id(("start-target", ix))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .when(!available, |d| d.opacity(0.45))
+                            .when(available, |d| d.cursor_pointer())
+                            .tooltip(super::help::help(t.id.clone(), p.dark))
+                            .child(check_box(on, p))
+                            .child(text(t.name(), 13., p.text).whitespace_nowrap())
+                            .child(text(note, 11., p.secondary).whitespace_nowrap())
+                            .when(available, |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(s) = this.sheet.as_mut().filter(|s| !s.running) {
+                                        if let Some(i) = s.reviewers.iter().position(|e| *e == rid) {
+                                            s.reviewers.remove(i);
+                                        } else {
+                                            s.reviewers.push(rid.clone());
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                            }),
+                    );
+                }
+                body = body.child(rows).child(checkbox("sheet-check", "Each in its own worktree", s.check, p, cx));
+                (format!("Start {id}"), "Start")
             }
             SheetKind::Stash => {
                 body = body.child(field(&s.inputs[0], p)).child(small("Stashes all changes, including new files, and leaves a clean working copy.".into()));
@@ -1324,7 +1410,11 @@ impl HistoryView {
             .items_center()
             .gap(px(10.))
             .when(s.running, |d| {
-                let busy = if matches!(s.kind, SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. }) { "Creating…" } else { "Working…" };
+                let busy = match s.kind {
+                    SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } => "Creating…",
+                    SheetKind::StartTask { .. } => "Starting…",
+                    _ => "Working…",
+                };
                 d.child(icon("loader-circle", 12., p.secondary)).child(text(busy, 11., p.secondary))
             })
             .child(div().flex_1())

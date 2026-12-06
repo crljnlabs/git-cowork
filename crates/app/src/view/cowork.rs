@@ -64,7 +64,7 @@ pub struct Cowork {
     queue: VecDeque<QueuedWrite>,
     writing: bool,
     /// For write callbacks that need the window (closing a sheet, focus).
-    window: Option<AnyWindowHandle>,
+    pub(super) window: Option<AnyWindowHandle>,
     reload_task: Option<Task<()>>,
     sync_task: Option<Task<()>>,
     timer: Option<Task<()>>,
