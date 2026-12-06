@@ -971,6 +971,13 @@ impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
         super::help::menu_shown(window, cx.entity_id(), self.menu.is_some());
+        // Only the shown tab's menus and sheets hide help tags.
+        let shown = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Welcome(v)) => Some(v.entity_id()),
+            Some(Content::Repo(v)) => Some(v.entity_id()),
+            _ => None,
+        };
+        super::help::keep_only(window, &[Some(cx.entity_id()), shown].into_iter().flatten().collect::<Vec<_>>());
         let width = f32::from(window.viewport_size().width);
         self.stride = self.tab_width(width) + SPACING;
         // Let go where nothing takes the drop: GPUI ended the drag without telling.

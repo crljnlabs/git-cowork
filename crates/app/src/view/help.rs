@@ -28,6 +28,15 @@ thread_local! {
     static SHEETS: RefCell<HashSet<(WindowId, EntityId)>> = RefCell::default();
 }
 
+/// Forgets the menus and sheets of views in this window other than `keep`:
+/// a tab that isn't shown no longer renders, so it can't clear its own.
+pub fn keep_only(window: &Window, keep: &[EntityId]) {
+    let id = window.window_handle().window_id();
+    for set in [&MENUS, &SHEETS] {
+        set.with_borrow_mut(|m| m.retain(|(w, v)| *w != id || keep.contains(v)));
+    }
+}
+
 /// Call from a view's render with whether it shows a sheet now.
 pub fn sheet_shown(window: &Window, view: EntityId, open: bool) {
     let key = (window.window_handle().window_id(), view);

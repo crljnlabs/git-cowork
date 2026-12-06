@@ -638,7 +638,7 @@ impl WelcomeView {
                 .child(div().w(px(16.)).flex().justify_center().child(icon(if repo.is_private { "lock" } else { "book" }, 13., sub)))
                 .child(text(repo.full_path.clone(), 13., fg).min_w_0().flex_1().truncate())
                 .children(date.map(|d| text(d, 11., sub).flex_none()))
-                .tooltip(super::help::help(repo.clone_url.clone(), p.dark))
+                .tooltip(super::help::help_in_sheet(repo.clone_url.clone(), p.dark))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if this.clone.as_ref().is_some_and(|c| c.running) {
                         return;
