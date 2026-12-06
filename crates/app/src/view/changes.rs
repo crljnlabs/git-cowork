@@ -1758,6 +1758,19 @@ fn segment_button(id: &'static str, title: &'static str, on: bool, p: &Palette) 
 }
 
 pub(super) fn empty_state(ic: &'static str, title: &'static str, message: Option<&'static str>, p: &Palette) -> Div {
+    empty_state_with(ic, title, message, None, None, p)
+}
+
+/// EmptyState with `messageWidth` and actions (a button below, Space.s
+/// further down), all in the centered stack.
+pub(super) fn empty_state_with(
+    ic: &'static str,
+    title: &'static str,
+    message: Option<&'static str>,
+    message_width: Option<f32>,
+    actions: Option<AnyElement>,
+    p: &Palette,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1768,5 +1781,6 @@ pub(super) fn empty_state(ic: &'static str, title: &'static str, message: Option
         .p(px(24.))
         .child(icon(ic, 28., p.tertiary))
         .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM))
-        .when_some(message, |d, msg| d.child(text(msg, 11., p.secondary).text_center()))
+        .when_some(message, |d, msg| d.child(text(msg, 11., p.secondary).text_center().when_some(message_width, |t, w| t.max_w(px(w)))))
+        .when_some(actions, |d, a| d.child(div().pt(px(4.)).child(a)))
 }

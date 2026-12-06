@@ -1442,7 +1442,6 @@ impl HistoryView {
         };
         // ChromeButton: icon above a small label; ChromeSplitButton adds a ▾
         // beside the icon that opens the variants.
-        let busy = self.busy;
         // ChromeButtonLabel in HoverFillStyle.chrome: minWidth 40 (0 in a split
         // button) plus 4 padding a side, Space.xs between icon and label,
         // label ChromeStyle.toolbarLabel (10).

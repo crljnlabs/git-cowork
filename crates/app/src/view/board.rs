@@ -12,7 +12,7 @@ use gpui_kit::*;
 use git_cowork_core::cowork::board;
 use git_cowork_core::cowork::models::{task_order, CoworkSnapshot, CoworkTask, ReviewStatus, ReviewVerdict, TaskStatus, TeamMember};
 
-use super::changes::{empty_state, primary_button};
+use super::changes::{empty_state_with, primary_button};
 use super::cowork::{CoworkSelection, display_name};
 use super::cowork_parts::{avatar, label_chip, status_style, verdict_style};
 use super::menu::{MenuItem, sections};
@@ -203,24 +203,20 @@ impl HistoryView {
         let data = self.board_data(cx);
         let header = self.board_header(&data, p, cx);
         let body: AnyElement = if self.cowork.loaded && self.cowork.snapshot.tasks.is_empty() {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .child(empty_state(
-                    "kanban",
-                    tr("No tasks yet"),
-                    Some(tr("Tasks are stored in this repository on refs/cowork/main and sync with your teammates through the remote.")),
-                    p,
-                ))
-                .child(
+            // BoardView.emptyState: the button inside the centered stack.
+            empty_state_with(
+                "kanban",
+                tr("No tasks yet"),
+                Some(tr("Tasks are stored in this repository on refs/cowork/main and sync with your teammates through the remote.")),
+                Some(320.),
+                Some(
                     primary_button("board-first", tr("Create First Task"), None, p.accent, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.new_task_sheet(TaskStatus::Todo, window, cx))),
-                )
-                .into_any_element()
+                        .on_click(cx.listener(|this, _, window, cx| this.new_task_sheet(TaskStatus::Todo, window, cx)))
+                        .into_any_element(),
+                ),
+                p,
+            )
+            .into_any_element()
         } else {
             let count = TaskStatus::ALL.len() as f32;
             let inset = m::PANEL_PADDING;
