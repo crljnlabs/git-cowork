@@ -207,7 +207,7 @@ impl HistoryView {
             empty_state_with(
                 "kanban",
                 tr("No tasks yet"),
-                Some(tr("Tasks are stored in this repository on refs/cowork/main and sync with your teammates through the remote.")),
+                Some(tr("Tasks are stored in this repository on refs/cowork/main and sync with your teammates through the remote.").into()),
                 Some(320.),
                 Some(
                     primary_button("board-first", tr("Create First Task"), None, p.accent, p)

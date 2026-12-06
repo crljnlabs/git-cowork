@@ -311,6 +311,26 @@ impl HistoryView {
         self.run_git(tr("Hunk"), Refresh::Status, move |root| status::apply_hunk(root, &doc, hunk, action), |_, _, _, _| {}, window, cx);
     }
 
+    /// RepoModel.makeInitialCommit.
+    pub(super) fn make_initial_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let name = self.repo.name.clone();
+        self.run_git(
+            "Commit",
+            Refresh::All,
+            move |root| undo::initial_commit(root, &name),
+            |this, record, _, _| {
+                if let Some(record) = record {
+                    this.last_undo = record;
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     /// CommitComposer.commit: stages everything first when nothing is staged.
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_commit(cx) {
@@ -1758,15 +1778,15 @@ fn segment_button(id: &'static str, title: &'static str, on: bool, p: &Palette) 
 }
 
 pub(super) fn empty_state(ic: &'static str, title: &'static str, message: Option<&'static str>, p: &Palette) -> Div {
-    empty_state_with(ic, title, message, None, None, p)
+    empty_state_with(ic, title, message.map(SharedString::from), None, None, p)
 }
 
 /// EmptyState with `messageWidth` and actions (a button below, Space.s
 /// further down), all in the centered stack.
 pub(super) fn empty_state_with(
     ic: &'static str,
-    title: &'static str,
-    message: Option<&'static str>,
+    title: impl Into<SharedString>,
+    message: Option<SharedString>,
     message_width: Option<f32>,
     actions: Option<AnyElement>,
     p: &Palette,

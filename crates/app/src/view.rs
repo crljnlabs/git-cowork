@@ -2298,6 +2298,7 @@ impl HistoryView {
             )
             .relative()
             .children(self.search_note(p))
+            .children(self.empty_repo_state(p, cx))
     }
 
     /// List row `ix` showing commit `i`.

@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use git_cowork_core::query::{self, CommitQuery};
 
-use super::{HistoryView, icon, text};
+use super::{HistoryView, icon};
 use crate::theme::Palette;
 
 pub struct Search {
@@ -175,6 +175,33 @@ impl HistoryView {
     }
 
     /// SearchNote: in place of the list when a search shows no rows.
+    /// RepoView.EmptyRepoState: a repository without any commit (a fresh
+    /// `git init`, or a clone of an empty one). One button makes the first
+    /// commit, with a README if needed.
+    pub(super) fn empty_repo_state(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.repo.status.head_oid.is_some() || !self.repo.commits.is_empty() {
+            return None;
+        }
+        let button = super::changes::primary_button("initial-commit", tr("Create Initial Commit"), None, p.accent, p)
+            .on_click(cx.listener(|this, _, window, cx| this.make_initial_commit(window, cx)));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .bg(p.content)
+                .child(super::changes::empty_state_with(
+                    "sparkles",
+                    tr("No commits yet"),
+                    Some(tr("Make the first commit to start the history. If there's no README.md yet, git-cowork adds one with the repository's name.").into()),
+                    Some(360.),
+                    Some(button.into_any_element()),
+                    p,
+                ))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn search_note(&self, p: &Palette) -> Option<AnyElement> {
         let q = &self.search.query;
         if q.is_empty() || !self.rows.rows.is_empty() {
@@ -206,14 +233,9 @@ impl HistoryView {
                 .right_0()
                 .bottom_0()
                 .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
                 .bg(p.content)
-                .child(icon("search", 28., p.tertiary))
-                .child(text(title, 15., p.text).font_weight(FontWeight::SEMIBOLD))
-                .children(message.map(|m| div().max_w(px(420.)).text_center().child(text(m, 13., p.secondary))))
+                // HistoryCenter: EmptyState(messageWidth: 420).
+                .child(super::changes::empty_state_with("search", title, message.map(SharedString::from), Some(420.), None, p))
                 .into_any_element(),
         )
     }

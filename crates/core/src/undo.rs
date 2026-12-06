@@ -336,6 +336,19 @@ pub fn commit_with_undo(root: &Path, message: &str, amend: bool) -> Result<Optio
     Ok(UndoRecord::new(action, before, HeadState::of(&after), change_keys(&after)))
 }
 
+/// RepoModel.makeInitialCommit, for a repository without commits: a
+/// README.md with the repository's name if there's none, staged on its own,
+/// then the first commit ("Initial commit"), undoable like any commit.
+pub fn initial_commit(root: &Path, name: &str) -> Result<Option<UndoRecord>, GitError> {
+    let readme = root.join("README.md");
+    if !readme.exists() {
+        // `try?` on the Mac: if it can't be written, staging says so.
+        let _ = std::fs::write(&readme, format!("# {name}\n"));
+    }
+    crate::log::run(root, &["add", "--", "README.md"], None)?;
+    commit_with_undo(root, "Initial commit", false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

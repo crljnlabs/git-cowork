@@ -469,6 +469,24 @@ mod tests {
     }
 
     #[test]
+    fn initial_commit_adds_a_readme_once() {
+        let r = temp_repo();
+        std::fs::write(r.0.join("notes.txt"), "x").unwrap();
+        crate::undo::initial_commit(&r.0, "demo").unwrap();
+        let st = WorkingStatus::load(&r.0);
+        assert!(st.head_oid.is_some());
+        assert_eq!(std::fs::read_to_string(r.0.join("README.md")).unwrap(), "# demo\n");
+        assert_eq!(crate::run::text(&r.0, &["log", "--format=%s"]).trim(), "Initial commit");
+        // Only the README went in.
+        assert_eq!(crate::run::text(&r.0, &["ls-files"]).trim(), "README.md");
+
+        let r = temp_repo();
+        std::fs::write(r.0.join("README.md"), "mine\n").unwrap();
+        crate::undo::initial_commit(&r.0, "demo").unwrap();
+        assert_eq!(std::fs::read_to_string(r.0.join("README.md")).unwrap(), "mine\n");
+    }
+
+    #[test]
     fn parses_porcelain_v2() {
         let out = "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\0\
 1 .M N... 100644 100644 100644 h1 h2 a.txt\0\
