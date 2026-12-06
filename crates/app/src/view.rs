@@ -1375,7 +1375,7 @@ impl Render for HistoryView {
                                     .flex_1()
                                     .min_h_0()
                                     .when(self.sidebar_visible, |d| {
-                                        d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, cx))).child(divider("divider-sidebar", Panel::Sidebar, &p))
+                                        d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, sidebar_w, window, cx))).child(divider("divider-sidebar", Panel::Sidebar, &p))
                                     })
                                     .child(center)
                                     .child(divider("divider-inspector", Panel::Inspector, &p))
@@ -1763,7 +1763,7 @@ impl HistoryView {
 
     // ------------------------------------------------------------ sidebar
 
-    fn sidebar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, p: &Palette, sidebar_w: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut mine = git_cowork_core::cowork::sidebar::SidebarCowork::new(&self.cowork.snapshot, &self.cowork.me.email);
         mine.people = self.cowork.people();
         let query = self.search.sidebar_input.read(cx).value().trim().to_string();
@@ -1841,6 +1841,30 @@ impl HistoryView {
                 let (_, _, title) = host::ci_style(st, &p);
                 div().id(SharedString::from(format!("ci-{title}"))).flex_none().child(host::ci_badge(st, 12., 1., &p)).tooltip(help::help(trf("CI: %@", &[&title]), p.dark))
             })
+        };
+        // AheadBehind: "↑2 ↓1", small, secondary, with its help text.
+        let ahead_behind = |id: SharedString, ahead: usize, behind: usize, help_text: String| {
+            (ahead > 0 || behind > 0).then(|| {
+                let mut parts = Vec::new();
+                if ahead > 0 {
+                    parts.push(format!("↑{ahead}"));
+                }
+                if behind > 0 {
+                    parts.push(format!("↓{behind}"));
+                }
+                div().id(id).flex_none().child(text(parts.join(" "), 11., p.secondary)).when(!help_text.is_empty(), |d| d.tooltip(help::help(help_text, p.dark)))
+            })
+        };
+        // WorktreeBadges.aheadBehindHelp
+        let push_pull_help = |ahead: usize, behind: usize| {
+            let mut lines = Vec::new();
+            if ahead > 0 {
+                lines.push(if ahead == 1 { tr("1 commit to push").to_string() } else { trf("%lld commits to push", &[&ahead]) });
+            }
+            if behind > 0 {
+                lines.push(if behind == 1 { tr("1 commit to pull").to_string() } else { trf("%lld commits to pull", &[&behind]) });
+            }
+            lines.join("\n")
         };
         let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
         let mut first = true;
@@ -1939,8 +1963,19 @@ impl HistoryView {
                     .child(icon("folder", 14., p.secondary))
                     .child(text(name, 13., p.text))
                     .into_any_element(),
-                SidebarRow::Branch { name, full, depth, current, remote, ahead } => {
+                SidebarRow::Branch { name, full, depth, current, remote, ahead: _ } => {
                     let ci = ci_icon(ci_of.get(&full).copied());
+                    // SidebarRefRow: ahead/behind and a deleted upstream from
+                    // for-each-ref; the help names the upstream.
+                    let local = (!remote).then(|| self.repo.branches.get(&full)).flatten();
+                    let (ahead, behind) = local.map(|b| (b.ahead, b.behind)).unwrap_or((0, 0));
+                    let gone = local.is_some_and(|b| b.upstream_gone);
+                    let row_help = match local.and_then(|b| b.upstream.clone()) {
+                        Some(up) => format!("{full} → {up}"),
+                        None => full.clone(),
+                    };
+                    let counts = ahead_behind(SharedString::from(format!("side-ab-{full}")), ahead, behind, String::new());
+                    let gone_id = SharedString::from(format!("side-gone-{full}"));
                     div()
                     .id(SharedString::from(format!("side-branch-{full}-{remote}")))
                     .on_mouse_down(MouseButton::Right, cx.listener({
@@ -1972,19 +2007,60 @@ impl HistoryView {
                     .rounded(px(5.))
                     .when(current, |d| d.bg(p.selection))
                     .when(!current, |d| d.hover(|s| s.bg(p.hover)))
+                    .tooltip(help::help(row_help, p.dark))
                     .child(icon(if current { "check" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary }))
                     .child(
                         text(name, 13., if current { p.readable_tint(p.accent) } else { p.text })
+                            .when(current, |t| t.font_weight(FontWeight::SEMIBOLD))
                             .flex_1()
                             .min_w_0()
                             .truncate(),
                     )
+                    .when(gone, |d| {
+                        d.child(
+                            div()
+                                .id(gone_id)
+                                .flex_none()
+                                .child(icon("cloud-off", 12., p.tertiary))
+                                .tooltip(help::help(tr("Upstream branch was deleted"), p.dark)),
+                        )
+                    })
                     .children(ci)
-                    .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
+                    .children(counts)
                     .into_any_element()
                 }
-                SidebarRow::Worktree { branch, folder, current, dirty, ahead, path } => {
+                SidebarRow::Worktree { branch, folder, current, dirty, ahead: _, path } => {
                     let ci = ci_icon(ci_of.get(&format!("wt:{}", path.display())).copied());
+                    let wt = self.repo.worktrees.iter().find(|w| w.path == path);
+                    let (ahead, behind) = wt.map(|w| (w.ahead, w.behind)).unwrap_or((0, 0));
+                    let (locked, prunable) = wt.map(|w| (w.is_locked, w.is_prunable)).unwrap_or((false, false));
+                    let shown_path = path.display().to_string();
+                    let row_help = match &folder {
+                        Some(f) => format!("{branch}\n{f} — {shown_path}"),
+                        None => format!("{branch}\n{shown_path}"),
+                    };
+                    // ViewThatFits: the folder only when both names fit whole;
+                    // otherwise the branch gets the width (the folder stays in
+                    // the help text).
+                    let trailing = {
+                        let mut w = 0.;
+                        if dirty > 0 {
+                            w += 6. + (text_width(&dirty.to_string(), 10., FontWeight::SEMIBOLD, window) + 8.).max(16.);
+                        }
+                        if ahead > 0 || behind > 0 {
+                            w += 6. + text_width("↑0 ↓0", 11., FontWeight::NORMAL, window);
+                        }
+                        w += (locked as u8 + prunable as u8) as f32 * 18.;
+                        if ci.is_some() {
+                            w += 18.;
+                        }
+                        w
+                    };
+                    let room = sidebar_w - 12. - 14. - 6. - 5. - 6. - 13. - 6. - 6. - trailing - 4.;
+                    let folder = folder.filter(|f| {
+                        text_width(&branch, 13., if current { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, window) + 6. + 12. + 4. + text_width(f, 11., FontWeight::NORMAL, window) <= room
+                    });
+                    let counts = ahead_behind(SharedString::from(format!("side-wt-ab-{shown_path}")), ahead, behind, push_pull_help(ahead, behind));
                     div()
                     .id(SharedString::from(format!("side-wt-{}", path.display())))
                     .on_mouse_down(MouseButton::Right, cx.listener({
@@ -2019,21 +2095,43 @@ impl HistoryView {
                     .pr(px(6.))
                     .rounded(px(5.))
                     .when(current, |d| d.bg(p.selection))
+                    .tooltip(help::help(row_help, p.dark))
                     .child(div().size(px(5.)).rounded_full().when(current, |d| d.bg(p.accent)))
-                    .child(icon("git-branch", 13., if current { p.accent } else { p.secondary }))
+                    .child(icon(if wt.is_some_and(|w| w.branch.is_none()) { "circle-dot" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary }))
                     .child(
                         text(branch, 13., if current { p.readable_tint(p.accent) } else { p.text })
+                            .when(current, |t| t.font_weight(FontWeight::SEMIBOLD))
                             .min_w_0()
                             .truncate(),
                     )
                     .when_some(folder, |d, f| {
-                        d.child(icon("folder", 12., p.tertiary)).child(text(f, 12., p.secondary).min_w_0().truncate())
+                        d.child(div().flex().flex_none().items_center().gap(px(4.)).child(icon("folder", 12., p.secondary)).child(text(f, 11., p.secondary)))
                     })
                     .child(div().flex_1())
+                    .when(prunable, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("side-prune-{shown_path}")))
+                                .flex_none()
+                                .child(icon("triangle-alert", 12., p.tertiary))
+                                .tooltip(help::help(tr("Folder is missing; prune to clean up"), p.dark)),
+                        )
+                    })
+                    .when(locked, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("side-lock-{shown_path}")))
+                                .flex_none()
+                                .child(icon("lock", 12., p.tertiary))
+                                .tooltip(help::help(tr("Locked"), p.dark)),
+                        )
+                    })
                     .children(ci)
                     .when(dirty > 0, |d| {
                         d.child(
                             div()
+                                .id(SharedString::from(format!("side-dirty-{shown_path}")))
+                                .tooltip(help::help(trf("%lld uncommitted changes", &[&dirty]), p.dark))
                                 .flex_none()
                                 .min_w(px(16.))
                                 .h(px(16.))
@@ -2046,11 +2144,13 @@ impl HistoryView {
                                 .child(text(dirty.to_string(), 10., p.readable_tint(p.modified)).font_weight(FontWeight::SEMIBOLD)),
                         )
                     })
-                    .when(ahead > 0, |d| d.child(text(format!("↑{ahead}"), 11., p.secondary)))
+                    .children(counts)
                     .into_any_element()
                 }
                 SidebarRow::Stash { index, label } => {
                     let row = self.rows.rows.iter().position(|r| *r == HistoryRow::Stash(index));
+                    let selector = self.repo.stashes.get(index).map(|s| s.selector.clone()).unwrap_or_default();
+                    let stash_help = format!("{selector}: {label}");
                     let selected = row.is_some() && row == self.selected;
                     div()
                         .id(SharedString::from(format!("side-stash-{index}")))
@@ -2074,6 +2174,7 @@ impl HistoryView {
                             let items = this.stash_menu(index);
                             this.open_menu(ev.position, items, cx);
                         }))
+                        .tooltip(help::help(stash_help, p.dark))
                         .child(icon("archive", 13., p.secondary))
                         .child(text(label, 13., p.text).flex_1().min_w_0().truncate())
                         .into_any_element()

@@ -156,6 +156,52 @@ pub struct Worktree {
     /// The first entry.
     pub is_main: bool,
     pub changes: usize,
+    /// WorktreeInfo: commits to push and to pull on its branch.
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+impl Worktree {
+    /// sidebarFolderName: the folder to show next to the branch, shortened:
+    /// "repo-fix-login" → "fix-login", ".codex/worktrees/fix/repo" → "fix".
+    /// None for the main worktree (its name is the window's).
+    pub fn folder_name(&self, repo_name: &str) -> Option<String> {
+        if self.is_main {
+            return None;
+        }
+        let mut name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if repo_name.is_empty() {
+            return Some(name);
+        }
+        if name == repo_name {
+            if let Some(parent) = self.path.parent().and_then(|p| p.file_name()) {
+                name = parent.to_string_lossy().into_owned();
+            }
+        } else if let Some(rest) = name.strip_prefix(&format!("{repo_name}-")) {
+            name = rest.to_string();
+        }
+        Some(name)
+    }
+
+    /// sidebarFolderLabel: `folder_name`, but None when it only repeats the
+    /// branch name.
+    pub fn folder_label(&self, repo_name: &str) -> Option<String> {
+        let name = self.folder_name(repo_name)?;
+        let Some(branch) = &self.branch else { return Some(name) };
+        let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let a = letters(&name);
+        let b = letters(branch.rsplit('/').next().unwrap_or(branch));
+        if a.is_empty() || b.contains(&a) || a.contains(&b) { None } else { Some(name) }
+    }
+
+    /// SidebarWorktreeRow.branchLabel: the branch, or "detached abc1234".
+    pub fn branch_label(&self) -> String {
+        match (&self.branch, &self.head) {
+            (Some(b), _) => b.clone(),
+            (None, Some(h)) => format!("detached {}", &h[..h.len().min(7)]),
+            (None, None) => "detached".into(),
+        }
+    }
 }
 
 pub fn parse_worktrees(output: &str) -> Vec<Worktree> {
@@ -283,12 +329,14 @@ impl Repo {
         // RepoModel.name: the main checkout's folder, in a linked worktree too.
         let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
         for wt in &mut worktrees {
-            wt.changes = if wt.path == path {
-                status.change_count()
+            // WorktreeInfo(status): changes, ahead and behind.
+            (wt.changes, wt.ahead, wt.behind) = if wt.path == path {
+                (status.change_count(), status.ahead, status.behind)
             } else if wt.is_bare || wt.is_prunable {
-                0
+                (0, 0, 0)
             } else {
-                WorkingStatus::load(&wt.path).change_count()
+                let st = WorkingStatus::load(&wt.path);
+                (st.change_count(), st.ahead, st.behind)
             };
         }
 
@@ -318,7 +366,7 @@ impl Repo {
     pub fn set_status(&mut self, status: WorkingStatus) {
         let n = status.change_count();
         if let Some(wt) = self.worktrees.iter_mut().find(|w| w.path == self.path) {
-            wt.changes = n;
+            (wt.changes, wt.ahead, wt.behind) = (n, status.ahead, status.behind);
         }
         self.status = status;
     }
@@ -365,12 +413,10 @@ impl Repo {
         }
         if section(&mut out, "worktrees", tr("Worktrees"), "layers", self.worktrees.iter().filter(|w| !w.is_bare).count()) {
             for wt in self.worktrees.iter().filter(|w| !w.is_bare) {
-                let folder =
-                    (!wt.is_main).then(|| wt.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
                 let current = wt.path == self.path;
                 out.push(SidebarRow::Worktree {
-                    branch: wt.branch.clone().unwrap_or_else(|| "(detached)".into()),
-                    folder,
+                    branch: wt.branch_label(),
+                    folder: wt.folder_label(&self.name),
                     current,
                     dirty: wt.changes,
                     ahead: if current { self.status.ahead } else { 0 },
@@ -460,8 +506,8 @@ impl Repo {
                 .map(|wt| {
                     let current = wt.path == self.path;
                     SidebarRow::Worktree {
-                        branch: wt.branch.clone().unwrap_or_else(|| "(detached)".into()),
-                        folder: (!wt.is_main).then(|| wt.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+                        branch: wt.branch_label(),
+                        folder: wt.folder_label(&self.name),
                         current,
                         dirty: wt.changes,
                         ahead: if current { self.status.ahead } else { 0 },
@@ -744,5 +790,27 @@ mod natural_tests {
         let mut v = vec!["v0.9.0", "v0.10.1-beta", "v0.10.0", "v0.8.0"];
         v.sort_by(|a, b| super::natural_cmp(b, a));
         assert_eq!(v, ["v0.10.1-beta", "v0.10.0", "v0.9.0", "v0.8.0"]);
+    }
+}
+
+#[cfg(test)]
+mod worktree_label_tests {
+    use super::Worktree;
+
+    fn wt(path: &str, branch: Option<&str>, main: bool) -> Worktree {
+        Worktree { path: path.into(), branch: branch.map(str::to_string), head: Some("abcdef1234".into()), is_main: main, ..Default::default() }
+    }
+
+    #[test]
+    fn folder_names_and_labels() {
+        assert_eq!(wt("/w/app", Some("main"), true).folder_name("app"), None);
+        assert_eq!(wt("/w/app-fix-login", Some("claude/fix-login"), false).folder_name("app").as_deref(), Some("fix-login"));
+        assert_eq!(wt("/h/.codex/worktrees/fix/app", Some("x"), false).folder_name("app").as_deref(), Some("fix"));
+        // Only repeats the branch: no label.
+        assert_eq!(wt("/w/app-fix-login", Some("claude/fix-login"), false).folder_label("app"), None);
+        assert_eq!(wt("/w/app-CW-cd34-only", Some("CW-cd34-only-in-a"), false).folder_label("app"), None);
+        assert_eq!(wt("/w/scratch", Some("feature/cache"), false).folder_label("app").as_deref(), Some("scratch"));
+        assert_eq!(wt("/w/scratch", None, false).folder_label("app").as_deref(), Some("scratch"));
+        assert_eq!(wt("/w/scratch", None, false).branch_label(), "detached abcdef1");
     }
 }

@@ -237,6 +237,7 @@ mod tests {
             is_prunable: false,
             is_main: main,
             changes: 0,
+            ..Default::default()
         };
         assert_eq!(local_branch_removal(false, None), LocalBranchRemoval::Delete);
         assert_eq!(local_branch_removal(true, None), LocalBranchRemoval::None);
