@@ -685,11 +685,12 @@ impl WelcomeView {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM).line_height(px(16.)))
+                    // German puts a space before "…": keep it with the word.
+                    .child(text(title.replace(" …", "\u{a0}…"), 13., p.text).font_weight(FontWeight::MEDIUM).line_height(px(16.)))
                     .child(text(subtitle, 11., p.secondary).line_height(px(14.))),
             )
-            // Linux shortcuts are longer than ⇧⌘O: a little smaller.
-            .child(text(shortcut, 10., p.tertiary).flex_none())
+            // Theme.Font.small, tertiary; the content width makes room.
+            .child(text(shortcut, 11., p.tertiary).flex_none())
     }
 
     fn clone_sheet(&self, c: &Clone, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -848,10 +849,16 @@ impl Render for WelcomeView {
         }
         let has_workspaces = !self.workspaces.is_empty();
         let workspace_count = self.workspaces.len();
-        // WelcomeView.Layout.contentWidth is 640; the longer Linux shortcut
-        // labels need a little more for three tiles.
+        // WelcomeView.Layout.contentWidth is 640 with shortcuts like ⇧⌘O
+        // (about 29 pt in the Mac's screenshot 13). Linux's are longer
+        // ("Strg+Umschalt+O"): each tile gets that much more, so the title
+        // column keeps the Mac's width instead of breaking words.
+        let longest = ["Ctrl+O", "Ctrl+Shift+O", "Ctrl+Alt+O"]
+            .map(|k| super::text_width(tr(k), 11., FontWeight::NORMAL, window))
+            .into_iter()
+            .fold(0., f32::max);
         let content = div()
-            .w(px(700.))
+            .w(px(640. + 3. * (longest - 29.).max(0.)))
             .flex()
             .flex_col()
             .gap(px(24.))
@@ -866,7 +873,8 @@ impl Render for WelcomeView {
             .child(
                 div()
                     .flex()
-                    .gap(px(16.))
+                    // HStack(spacing: Theme.Space.l)
+                    .gap(px(12.))
                     .child(self.tile("welcome-open", tr("Open Repository…"), tr("A repository or worktree folder"), "folder", tr("Ctrl+O"), &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
                     .child(
                         self.tile("welcome-clone", tr("Clone Repository…"), tr("From a URL into a new folder"), "circle-arrow-down", tr("Ctrl+Shift+O"), &p)
