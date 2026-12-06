@@ -107,7 +107,7 @@ impl SidebarHost {
     /// SidebarBuilder.pullRows.
     fn rows(&self) -> Vec<SidebarRow> {
         match &self.state {
-            SidebarHostState::SignedOut => vec![SidebarRow::Link { title: "Sign In…", icon: "log-in", key: "signIn" }],
+            SidebarHostState::SignedOut => vec![SidebarRow::Link { title: tr("Sign In to See Them…"), icon: "circle-user", key: "signIn" }],
             SidebarHostState::Loading => vec![SidebarRow::Note(tr("Loading…"))],
             SidebarHostState::Failed(m) => vec![SidebarRow::Message(m.clone())],
             SidebarHostState::Ready if self.pulls.is_empty() => {
@@ -428,7 +428,8 @@ impl Repo {
         }
         // Only for a remote on a host of known kind.
         if let Some(h) = host {
-            if section(&mut out, "pulls", tr("Pull Requests"), "git-pull-request", h.pulls.len()) {
+            // SidebarView: "Merge Requests" on GitLab.
+            if section(&mut out, "pulls", if h.gitlab { tr("Merge Requests") } else { tr("Pull Requests") }, "git-pull-request", h.pulls.len()) {
                 out.extend(h.rows());
             }
         }
@@ -520,7 +521,7 @@ impl Repo {
         ));
         if let Some(h) = host {
             let rows = h.pulls.iter().filter(|p| m(&p.title) || m(&p.branch) || m(&format!("#{}", p.number))).map(|p| h.row(p)).collect();
-            groups.push(("pulls", tr("Pull Requests"), "git-pull-request", rows));
+            groups.push(("pulls", if h.gitlab { tr("Merge Requests") } else { tr("Pull Requests") }, "git-pull-request", rows));
         }
         groups.push((
             "tasks",
