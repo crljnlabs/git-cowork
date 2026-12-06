@@ -105,6 +105,23 @@ impl Tab {
 struct OpenWindows(Vec<WeakEntity<TabsView>>);
 impl Global for OpenWindows {}
 
+fn all_tabs(cx: &App) -> Vec<Entity<TabsView>> {
+    cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default()
+}
+
+/// Every repository tab that has loaded, in every window (LiveRepos.models).
+pub(super) fn open_history_views(cx: &App) -> Vec<Entity<HistoryView>> {
+    all_tabs(cx)
+        .iter()
+        .flat_map(|t| t.read(cx).tabs.iter().filter_map(|tab| if let Content::Repo(v) = &tab.content { Some(v.clone()) } else { None }).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The folders of all tabs, loaded or not (OpenSession.openTargets).
+pub(super) fn open_tab_paths(cx: &App) -> Vec<PathBuf> {
+    all_tabs(cx).iter().flat_map(|t| t.read(cx).tabs.iter().filter_map(|tab| tab.path(cx)).collect::<Vec<_>>()).collect()
+}
+
 /// A tab being dragged (its index), with what the pointer shows.
 #[derive(Clone)]
 struct DraggedTab {

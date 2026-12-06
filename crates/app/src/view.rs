@@ -8,6 +8,7 @@ mod changes;
 mod file_list;
 mod cowork;
 mod cowork_parts;
+mod hub;
 mod log_panel;
 mod inbox;
 mod links;

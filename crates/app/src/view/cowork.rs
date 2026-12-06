@@ -203,6 +203,7 @@ impl HistoryView {
                 this.cowork.remote = remote;
                 this.cowork.repo_id = repo_id;
                 this.reload_cowork(false, cx);
+                super::hub::repository_opened(cx);
                 if auto_sync_enabled() {
                     this.sync_cowork(cx);
                 }
@@ -260,8 +261,12 @@ impl HistoryView {
                         (p.change)(&mut snap);
                     }
                     this.cowork.tip = tip;
+                    let shared = super::hub::has_shared(&snap);
                     this.cowork.snapshot = snap;
                     this.refresh_inbox();
+                    if shared {
+                        super::hub::changed(cx);
+                    }
                 }
                 cx.notify();
             })
