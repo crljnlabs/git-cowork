@@ -76,6 +76,79 @@ pub struct WorkingStatus {
     pub unstaged: Vec<FileChange>,
     pub untracked: Vec<FileChange>,
     pub conflicted: Vec<FileChange>,
+    /// A merge, rebase, cherry-pick or revert waiting to be finished.
+    pub operation: Option<RepoOperation>,
+}
+
+/// RepoOperation (Models.swift): what `git status` alone doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl RepoOperation {
+    /// The Mac's rawValue, also its localization key.
+    pub fn title(self) -> &'static str {
+        match self {
+            RepoOperation::Merge => "Merge",
+            RepoOperation::Rebase => "Rebase",
+            RepoOperation::CherryPick => "Cherry-pick",
+            RepoOperation::Revert => "Revert",
+        }
+    }
+
+    /// RepoActions.continueOperation: label and git arguments.
+    pub fn continue_args(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            RepoOperation::Merge => ("Continue merge", &["commit", "--no-edit"]),
+            RepoOperation::Rebase => ("Continue rebase", &["rebase", "--continue"]),
+            RepoOperation::CherryPick => ("Continue cherry-pick", &["cherry-pick", "--continue"]),
+            RepoOperation::Revert => ("Continue revert", &["revert", "--continue"]),
+        }
+    }
+
+    /// RepoActions.abortOperation.
+    pub fn abort_args(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            RepoOperation::Merge => ("Abort merge", &["merge", "--abort"]),
+            RepoOperation::Rebase => ("Abort rebase", &["rebase", "--abort"]),
+            RepoOperation::CherryPick => ("Abort cherry-pick", &["cherry-pick", "--abort"]),
+            RepoOperation::Revert => ("Abort revert", &["revert", "--abort"]),
+        }
+    }
+
+    /// RepoModel.detectOperation: the marker files in the worktree's git dir.
+    pub fn detect(root: &Path) -> Option<RepoOperation> {
+        let dir = git_dir(root)?;
+        let exists = |name: &str| dir.join(name).exists();
+        if exists("rebase-merge") || exists("rebase-apply") {
+            Some(RepoOperation::Rebase)
+        } else if exists("MERGE_HEAD") {
+            Some(RepoOperation::Merge)
+        } else if exists("CHERRY_PICK_HEAD") {
+            Some(RepoOperation::CherryPick)
+        } else if exists("REVERT_HEAD") {
+            Some(RepoOperation::Revert)
+        } else {
+            None
+        }
+    }
+}
+
+/// The worktree's own git dir without running git: `.git` itself, or the
+/// `gitdir:` a linked worktree's `.git` file points to.
+pub fn git_dir(root: &Path) -> Option<std::path::PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let path = Path::new(target);
+    Some(if path.is_absolute() { path.to_path_buf() } else { root.join(path) })
 }
 
 impl WorkingStatus {
@@ -186,7 +259,9 @@ impl WorkingStatus {
     }
 
     pub fn load(root: &Path) -> WorkingStatus {
-        Self::parse(&run::text(root, &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "-uall"]))
+        let mut st = Self::parse(&run::text(root, &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch", "-uall"]));
+        st.operation = RepoOperation::detect(root);
+        st
     }
 }
 
@@ -466,6 +541,38 @@ mod tests {
         sh(&dir, &["config", "user.email", "t@x"]);
         sh(&dir, &["config", "commit.gpgsign", "false"]);
         TempRepo(dir)
+    }
+
+    /// A conflicting merge, in the main checkout and in a linked worktree
+    /// (whose `.git` is a file), then the same after `merge --abort`.
+    #[test]
+    fn detects_a_merge_in_progress() {
+        let r = temp_repo();
+        let f = r.0.join("a.txt");
+        std::fs::write(&f, "base\n").unwrap();
+        sh(&r.0, &["add", "."]);
+        sh(&r.0, &["commit", "-qm", "base"]);
+        sh(&r.0, &["checkout", "-qb", "other"]);
+        std::fs::write(&f, "other\n").unwrap();
+        sh(&r.0, &["commit", "-qam", "other"]);
+        sh(&r.0, &["checkout", "-q", "main"]);
+        std::fs::write(&f, "main\n").unwrap();
+        sh(&r.0, &["commit", "-qam", "main"]);
+        assert_eq!(WorkingStatus::load(&r.0).operation, None);
+        let wt = r.0.with_extension("wt");
+        let _ = std::fs::remove_dir_all(&wt);
+        sh(&r.0, &["worktree", "add", "-q", "-b", "side", wt.to_str().unwrap(), "main"]);
+        for dir in [r.0.as_path(), wt.as_path()] {
+            let _ = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@x", "merge", "other"]).current_dir(dir).output();
+            let st = WorkingStatus::load(dir);
+            assert_eq!(st.operation, Some(RepoOperation::Merge), "{}", dir.display());
+            assert_eq!(st.conflicted.len(), 1);
+        }
+        // The other worktree's merge isn't this one's.
+        sh(&r.0, &["merge", "--abort"]);
+        assert_eq!(WorkingStatus::load(&r.0).operation, None);
+        assert_eq!(WorkingStatus::load(&wt).operation, Some(RepoOperation::Merge));
+        let _ = std::fs::remove_dir_all(&wt);
     }
 
     #[test]

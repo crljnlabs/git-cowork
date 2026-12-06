@@ -29,12 +29,33 @@ impl HistoryView {
         }));
     }
 
-    fn pop_stash(&mut self, selector: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("Pop stash", Refresh::All, move |root| stash::pop(root, Some(&selector)), |_, _, _, _| {}, window, cx);
+    /// RepoActions.popStash: with conflicts git keeps the stash; Changes
+    /// then says so and offers to drop it.
+    pub(super) fn pop_stash(&mut self, selector: String, window: &mut Window, cx: &mut Context<Self>) {
+        let sha = self.repo.stashes.iter().find(|s| s.selector == selector).map(|s| s.sha.clone());
+        self.run_git("Pop stash", Refresh::All, move |root| stash::pop(root, Some(&selector)), move |this, ok, _, cx| this.note_stash_conflict(ok.is_none(), sha, cx), window, cx);
     }
 
-    fn apply_stash(&mut self, selector: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("Apply stash", Refresh::All, move |root| stash::apply(root, &selector), |_, _, _, _| {}, window, cx);
+    pub(super) fn apply_stash(&mut self, selector: String, window: &mut Window, cx: &mut Context<Self>) {
+        let sha = self.repo.stashes.iter().find(|s| s.selector == selector).map(|s| s.sha.clone());
+        self.run_git("Apply stash", Refresh::All, move |root| stash::apply(root, &selector), move |this, ok, _, cx| this.note_stash_conflict(ok.is_none(), sha, cx), window, cx);
+    }
+
+    /// After a failed pop or apply: remembers the stash if git left conflicts.
+    pub(super) fn note_stash_conflict(&mut self, failed: bool, sha: Option<String>, cx: &mut Context<Self>) {
+        let (true, Some(sha)) = (failed, sha) else { return };
+        let root = self.repo.path.clone();
+        cx.spawn(async move |this, cx| {
+            let st = cx.background_executor().spawn(async move { git_cowork_core::status::WorkingStatus::load(&root) }).await;
+            this.update(cx, |this, cx| {
+                if !st.conflicted.is_empty() {
+                    this.stash_conflict = Some(sha);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// RepoActions.dropStash: asks first.

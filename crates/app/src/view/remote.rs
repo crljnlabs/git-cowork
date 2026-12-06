@@ -182,7 +182,8 @@ impl HistoryView {
         if self.repo.stashes.is_empty() {
             return;
         }
-        self.run_git(tr("Pop"), Refresh::All, |root| stash::pop(root, None), |_, _, _, _| {}, window, cx);
+        let sha = self.repo.stashes.first().map(|s| s.sha.clone());
+        self.run_git(tr("Pop"), Refresh::All, |root| stash::pop(root, None), move |this, ok, _, cx| this.note_stash_conflict(ok.is_none(), sha, cx), window, cx);
     }
 
     pub(super) fn pull_menu(&self) -> Vec<MenuItem> {

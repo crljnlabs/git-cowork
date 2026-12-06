@@ -14,7 +14,6 @@ use git_cowork_core::branch::{self, LocalBranch};
 use git_cowork_core::git::Commit;
 use git_cowork_core::names;
 use git_cowork_core::run::{self, GitError};
-use git_cowork_core::stash;
 use git_cowork_core::undo::{ResetMode, UndoRecord};
 
 use super::HistoryView;
@@ -675,8 +674,8 @@ impl HistoryView {
         let msg = s.message.clone();
         sections(vec![
             vec![
-                MenuItem::new(tr("Apply"), move |this, window, cx| this.simple("Apply stash", move |root| stash::apply(root, &a), window, cx)),
-                MenuItem::new(tr("Pop"), move |this, window, cx| this.simple("Pop stash", move |root| stash::pop(root, Some(&p)), window, cx)),
+                MenuItem::new(tr("Apply"), move |this, window, cx| this.apply_stash(a.clone(), window, cx)),
+                MenuItem::new(tr("Pop"), move |this, window, cx| this.pop_stash(p.clone(), window, cx)),
             ],
             vec![copy_item(tr("Copy Stash Name"), s.selector.clone())],
             vec![MenuItem::new(tr("Delete…"), move |this, _, cx| this.drop_stash(d, msg, cx))],

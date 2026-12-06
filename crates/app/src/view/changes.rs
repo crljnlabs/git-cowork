@@ -811,6 +811,7 @@ impl HistoryView {
             .child(div().flex_1())
             .when(n > 0, |d| d.child(self.file_view_controls(p, cx)));
 
+        let banner = self.changes_banner(p, cx);
         let body: AnyElement = if st.is_clean() {
             empty_state(
                 "circle-check",
@@ -831,6 +832,7 @@ impl HistoryView {
             .h_full()
             .bg(p.content)
             .child(header)
+            .children(banner)
             .child(body)
             .child(div().h(px(1.)).flex_none().bg(p.separator))
             .child(self.composer_view(p, window, cx))
@@ -1006,12 +1008,15 @@ impl HistoryView {
 
     fn stages_all(&self) -> bool {
         let st = &self.repo.status;
-        st.staged.is_empty() && !self.composer.amend && !(st.unstaged.is_empty() && st.untracked.is_empty())
+        st.staged.is_empty() && st.operation.is_none() && !self.composer.amend && !(st.unstaged.is_empty() && st.untracked.is_empty())
     }
 
     fn can_commit(&self, cx: &App) -> bool {
         if self.busy {
             return false;
+        }
+        if self.repo.status.operation == Some(status::RepoOperation::Merge) {
+            return self.repo.status.conflicted.is_empty();
         }
         if self.composer.amend {
             return true;
@@ -1023,6 +1028,9 @@ impl HistoryView {
     fn button_title(&self) -> String {
         let st = &self.repo.status;
         let n = st.staged.len();
+        if st.operation == Some(status::RepoOperation::Merge) {
+            return tr("Commit Merge").into();
+        }
         if self.composer.amend {
             return match n {
                 0 => tr("Amend Previous Commit").into(),
@@ -1045,7 +1053,7 @@ impl HistoryView {
         let remaining = SUMMARY_LIMIT - summary_len;
         let summary_focused = self.composer.summary.focus_handle(cx).is_focused(window);
         let details_focused = self.composer.description.focus_handle(cx).is_focused(window);
-        let can_amend = self.repo.status.head_oid.is_some();
+        let can_amend = self.repo.status.operation.is_none() && self.repo.status.head_oid.is_some();
         let can_commit = self.can_commit(cx);
         let amend = self.composer.amend;
 
@@ -1289,6 +1297,131 @@ impl HistoryView {
             .child(info)
             .child(body)
             .into_any_element()
+    }
+
+    /// ChangesPanel's banners, first that applies: an operation in progress
+    /// (OperationBanner), a stash applied with conflicts
+    /// (StashConflictBanner), HEAD on no branch (DetachedBanner).
+    fn changes_banner(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let st = &self.repo.status;
+        let conflicts = st.conflicted.len();
+        let card = |ic: &'static str, tint: Rgba, title: String, message: String, buttons: Vec<AnyElement>| {
+            div()
+                .flex_none()
+                .px(px(m::PANEL_PADDING))
+                .pt(px(m::PANEL_PADDING))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .bg(alpha(p.modified, 0.12))
+                        .child(icon(ic, 13., tint).flex_none())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD))
+                                .child(text(message, 11., p.secondary)),
+                        )
+                        .children(buttons),
+                )
+                .into_any_element()
+        };
+        let warn_or = |c: Rgba| if conflicts > 0 { ("triangle-alert", p.modified) } else { ("", c) };
+        if let Some(op) = st.operation {
+            let (ic, tint) = match warn_or(p.accent) {
+                ("", c) => ("git-merge", c),
+                x => x,
+            };
+            let message = match conflicts {
+                0 => tr("No conflicts left.").to_string(),
+                1 => tr("1 conflicted file: resolve, then stage.").to_string(),
+                n => trf("%lld conflicted files: resolve, then stage.", &[&n]),
+            };
+            let mut buttons = vec![
+                action_button("op-abort", tr("Abort"), None, p.deleted, p)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let (label, args) = op.abort_args();
+                        this.run_git(label, Refresh::All, move |root| git_cowork_core::remote::perform(root, args), |_, _, _, _| {}, window, cx);
+                    }))
+                    .into_any_element(),
+            ];
+            if op == status::RepoOperation::Rebase {
+                buttons.push(
+                    neutral_button("op-skip", tr("Skip"), p)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_git("Skip commit", Refresh::All, |root| git_cowork_core::remote::perform(root, &["rebase", "--skip"]), |_, _, _, _| {}, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            buttons.push(if conflicts > 0 {
+                disabled_button("op-continue", tr("Continue"), None, p).into_any_element()
+            } else {
+                primary_button("op-continue", tr("Continue"), None, p.accent, p)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let (label, args) = op.continue_args();
+                        this.run_git(label, Refresh::All, move |root| git_cowork_core::remote::perform(root, args), |_, _, _, _| {}, window, cx);
+                    }))
+                    .into_any_element()
+            });
+            return Some(card(ic, tint, trf("%@ in progress", &[&tr(op.title())]), message, buttons));
+        }
+        if let Some(sha) = &self.stash_conflict
+            && let Some(stash) = self.repo.stashes.iter().find(|s| &s.sha == sha)
+        {
+            let (ic, tint) = match warn_or(p.accent) {
+                ("", c) => ("archive", c),
+                x => x,
+            };
+            let message = if conflicts > 0 {
+                tr("Resolve the conflicted files and stage them. The stash is kept until you delete it.")
+            } else {
+                tr("All resolved. The stash is still in the list; delete it if you don't need it anymore.")
+            };
+            let (selector, stash_message) = (stash.selector.clone(), stash.message.clone());
+            let delete = if conflicts > 0 {
+                disabled_button("stash-delete", tr("Delete Stash"), None, p).into_any_element()
+            } else {
+                primary_button("stash-delete", tr("Delete Stash"), None, p.accent, p)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.stash_conflict = None;
+                        this.drop_stash(selector.clone(), stash_message.clone(), cx);
+                    }))
+                    .into_any_element()
+            };
+            let keep = neutral_button("stash-keep", tr("Keep Stash"), p)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.stash_conflict = None;
+                    cx.notify();
+                }))
+                .into_any_element();
+            return Some(card(ic, tint, tr("The stash was applied with conflicts").into(), message.into(), vec![keep, delete]));
+        }
+        if st.branch.is_none()
+            && let Some(sha) = st.head_oid.clone()
+        {
+            let short: String = sha.chars().take(7).collect();
+            let label = short.clone();
+            let create = primary_button("detached-branch", tr("Create Branch Here…"), None, p.accent, p)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_sheet(super::sheets::SheetKind::NewBranch { from: sha.clone(), label: label.clone() }, window, cx)
+                }))
+                .into_any_element();
+            return Some(card(
+                "circle-dot",
+                p.modified,
+                tr("Not on a branch").into(),
+                trf("You're on commit %@. Commits made here belong to no branch and are easy to lose. Create a branch to keep them.", &[&short]),
+                vec![create],
+            ));
+        }
+        None
     }
 
     /// BranchReviewBar.countAhead: commits on HEAD that aren't on the base

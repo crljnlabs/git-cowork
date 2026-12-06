@@ -89,6 +89,9 @@ pub struct HistoryView {
     /// BranchReviewBar: commits on HEAD that aren't on the base, and the base.
     review_ahead: Option<(usize, String)>,
     review_ahead_task: Option<Task<()>>,
+    /// RepoModel.stashConflict: the stash (sha) whose pop or apply left
+    /// conflicts; Changes offers to delete it once they're resolved.
+    stash_conflict: Option<String>,
     wt_task: Option<Task<()>>,
     /// Contents of the selected stash, keyed by its sha.
     stash_contents: Option<(String, git_cowork_core::stash::StashContents)>,
@@ -448,6 +451,7 @@ impl HistoryView {
             wt_status: HashMap::new(),
             review_ahead: None,
             review_ahead_task: None,
+            stash_conflict: None,
             wt_task: None,
             stash_contents: None,
             confirm: None,
