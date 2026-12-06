@@ -103,8 +103,9 @@ pub fn number(n: usize) -> String {
 }
 
 /// Formatters.relative's short date ("d MMM yy") from git's or chrono's
-/// English "6 Nov 26": as it is in English, "6. Nov. 26" in German
-/// (Foundation's German month abbreviations).
+/// English "6 Nov 26": as it is in English, "6. Nov. 26" in German (the
+/// month abbreviations Foundation should use for de; not checked against a
+/// German Mac).
 pub fn short_date(english: &str) -> String {
     if !german() {
         return english.to_string();

@@ -45,7 +45,8 @@ pub struct TaskEditor {
 
 /// Formatters.full (medium date, short time) in local time: "5. Dec 2026
 /// at 04:10" in English as in the Mac's screenshot 03, "05.12.2026, 04:10"
-/// in German (Foundation's de medium style).
+/// in German (what Foundation's de medium style should print; not checked
+/// against a German Mac).
 pub fn full_date(d: Date) -> String {
     use chrono::{Local, TimeZone};
     let format = if git_cowork_core::i18n::german() { "%d.%m.%Y, %H:%M" } else { "%-d. %b %Y at %H:%M" };
