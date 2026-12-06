@@ -1966,9 +1966,28 @@ impl HistoryView {
                     let ci = ci_icon(ci_of.get(&format!("wt:{}", path.display())).copied());
                     div()
                     .id(SharedString::from(format!("side-wt-{}", path.display())))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        let items = this.sidebar_worktree_menu(path.clone());
-                        this.open_menu(ev.position, items, cx);
+                    .on_mouse_down(MouseButton::Right, cx.listener({
+                        let path = path.clone();
+                        move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.sidebar_worktree_menu(path.clone());
+                            this.open_menu(ev.position, items, cx);
+                        }
+                    }))
+                    // SidebarView: a click shows the worktree's commit in the
+                    // history, a double click opens the worktree in this tab.
+                    .cursor_pointer()
+                    .when(!current, |d| d.hover(|s| s.bg(p.hover)))
+                    .on_click(cx.listener({
+                        let path = path.clone();
+                        move |this, ev: &ClickEvent, _, cx| {
+                            if ev.click_count() >= 2 {
+                                if !current {
+                                    this.open_worktree_here(path.clone(), cx);
+                                }
+                            } else if let Some(head) = this.repo.worktrees.iter().find(|w| w.path == path).and_then(|w| w.head.clone()) {
+                                this.show_in_history(head, cx);
+                            }
+                        }
                     }))
                     .flex()
                     .items_center()
