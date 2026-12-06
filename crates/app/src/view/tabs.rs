@@ -39,7 +39,7 @@ pub enum TabEvent {
     LeaveVanished(PathBuf),
 }
 
-actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder]);
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository]);
 
 pub fn bind_tab_keys(cx: &mut App) {
     cx.bind_keys([
@@ -50,6 +50,8 @@ pub fn bind_tab_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Tabs")),
         KeyBinding::new("ctrl-pageup", PreviousTab, Some("Tabs")),
         KeyBinding::new("ctrl-alt-o", ScanFolder, Some("Tabs")),
+        // Clone Repository… (⇧⌘O) from any tab; the welcome screen has its own.
+        KeyBinding::new("ctrl-shift-o", CloneRepository, Some("Tabs")),
     ]);
 }
 
@@ -1017,6 +1019,7 @@ impl Render for TabsView {
             .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| this.drag_dropped(cx)))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &CloneRepository, window, cx| this.show_clone(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
                 let n = this.tabs.len();

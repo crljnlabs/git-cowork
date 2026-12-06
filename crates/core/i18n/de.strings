@@ -18,7 +18,7 @@
 
 /* Linux wording: keyboard shortcuts (Strg, Umschalt as in German KDE and GNOME). */
 "Show or hide the workspace (Ctrl+Alt+P)" = "Projektmappe ein- oder ausblenden (Strg+Alt+P)";
-"Show or hide the sidebar" = "Seitenleiste ein- oder ausblenden";
+"Show or hide the sidebar (Ctrl+Alt+S)" = "Seitenleiste ein- oder ausblenden (Strg+Alt+S)";
 "Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)" = "Alle Remotes abrufen (git fetch --all --prune, Strg+Umschalt+F)";
 "Hide command log (Ctrl+J)" = "Befehlsprotokoll ausblenden (Strg+J)";
 "Show command log (Ctrl+J)" = "Befehlsprotokoll zeigen (Strg+J)";

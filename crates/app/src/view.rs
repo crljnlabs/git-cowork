@@ -382,7 +382,7 @@ actions!(
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
-        ToggleWorkspace, DiffCopy, DiffSelectAll
+        ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar
     ]
 );
 
@@ -759,6 +759,15 @@ impl HistoryView {
         self.menu.is_some() || self.sheet.is_some() || self.confirm.is_some()
     }
 
+    /// Show Uncommitted Changes: History, the working copy selected, no diff.
+    fn show_uncommitted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_center(CenterMode::History, window, cx);
+        self.close_diff(cx);
+        if let Some(ix) = self.rows.rows.iter().position(|r| matches!(r, HistoryRow::Wip)) {
+            self.select(ix, cx);
+        }
+    }
+
     fn shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>)) {
         if !self.modal_open() {
             f(self, window, cx)
@@ -906,6 +915,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-2", ShowBoard, Some("History")),
         KeyBinding::new("ctrl-3", ShowReviews, Some("History")),
         KeyBinding::new("ctrl-shift-t", NewTask, Some("History")),
+        // AppCommands: Show Uncommitted Changes (⌘0), Request Review (⇧⌘R),
+        // and RepoToolbar's sidebar button (⌃⌘S).
+        KeyBinding::new("ctrl-0", ShowUncommitted, Some("History")),
+        KeyBinding::new("ctrl-shift-r", RequestReview, Some("History")),
+        KeyBinding::new("ctrl-alt-s", ToggleSidebar, Some("History")),
         KeyBinding::new("ctrl-,", OpenSettings, Some("History")),
     ]);
 }
@@ -1418,6 +1432,20 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &ShowBoard, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Board, window, cx))))
             .on_action(cx.listener(|this, _: &ShowReviews, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Reviews, window, cx))))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| settings_window::open_settings(this.force_dark, cx)))
+            .on_action(cx.listener(|this, _: &ShowUncommitted, window, cx| this.shortcut(window, cx, |this, window, cx| this.show_uncommitted(window, cx))))
+            .on_action(cx.listener(|this, _: &RequestReview, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| {
+                    if let Some(b) = this.repo.status.branch.clone() {
+                        this.request_review_sheet(b, window, cx)
+                    }
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.shortcut(window, cx, |this, _, cx| {
+                    this.sidebar_visible = !this.sidebar_visible;
+                    cx.notify();
+                })
+            }))
             .on_action(cx.listener(|this, _: &NewTask, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| {
                     this.set_center(CenterMode::Board, window, cx);
@@ -1627,7 +1655,7 @@ impl HistoryView {
                         this.sidebar_visible = !this.sidebar_visible;
                         cx.notify();
                     }))
-                    .tooltip(tip(tr("Show or hide the sidebar").into()))
+                    .tooltip(tip(tr("Show or hide the sidebar (Ctrl+Alt+S)").into()))
                     .child(icon("panel-left", 17., p.secondary)),
             )
             .child(picker(tr("repository"), self.repo.name.clone()).tooltip(tip(main_path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -2367,7 +2395,7 @@ impl HistoryView {
                     .hover(|s| s.bg(p.hover))
                     .on_click(cx.listener(move |this, _, window, cx| match key {
                         "team" => this.open_sheet(sheets::SheetKind::Team, window, cx),
-                        // Accounts aren't in Settings yet; it opens where they will be.
+                        // SidebarLink.signIn: Settings, where the accounts are.
                         "signIn" => settings_window::open_settings(this.force_dark, cx),
                         "reviews" => this.set_center(CenterMode::Reviews, window, cx),
                         _ => this.set_center(CenterMode::Board, window, cx),
