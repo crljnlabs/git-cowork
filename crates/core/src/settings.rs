@@ -40,6 +40,9 @@ pub struct Settings {
     pub workspace_width: f32,
     /// How deep Scan Folder and Add Repository look (Prefs.scanDepth).
     pub scan_depth: usize,
+    /// The checked-out branch as a badge on each row of the workspace tree
+    /// (Prefs.workspaceShowBranch, git-cowork PR #45).
+    pub workspace_show_branch: bool,
     /// The widths the dividers were dragged to (Prefs.sidebarWidth /
     /// inspectorWidth; shared by every tab).
     pub sidebar_width: f32,
@@ -48,7 +51,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, sidebar_width: 300., inspector_width: 440. }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, sidebar_width: 300., inspector_width: 440. }
     }
 }
 
@@ -103,6 +106,7 @@ impl Settings {
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
+                "workspace_show_branch" => s.workspace_show_branch = flag(&v).unwrap_or(true),
                 "scan_depth" => s.scan_depth = v.parse::<usize>().map(|d| d.clamp(1, 5)).unwrap_or(1),
                 "file_view" => s.file_view = if v == "tree" { FileViewMode::Tree } else { FileViewMode::Path },
                 "file_sort" => {
@@ -134,7 +138,7 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nsidebar_width = {}\ninspector_width = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nsidebar_width = {}\ninspector_width = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -144,6 +148,7 @@ impl Settings {
             self.workspace_visible,
             self.workspace_width,
             self.scan_depth,
+            self.workspace_show_branch,
             self.sidebar_width,
             self.inspector_width
         )
@@ -215,6 +220,7 @@ mod tests {
             workspace_visible: false,
             workspace_width: 312.5,
             scan_depth: 3,
+            workspace_show_branch: false,
             sidebar_width: 250.5,
             inspector_width: 600.,
         };

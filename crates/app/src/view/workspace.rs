@@ -139,6 +139,32 @@ impl WorkspaceState {
     }
 }
 
+/// WorkspaceBranchBadge (PR #45): the branch a repository or worktree has
+/// checked out, or the commit of a detached HEAD, tinted on the current row
+/// (Theme.Tint.chip 0.15, Radius.badge 4). Nothing while the status isn't known.
+fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> Option<Stateful<Div>> {
+    let detached = info.branch.is_none();
+    let name = info.branch.clone().or_else(|| info.detached_at.clone())?;
+    let tip = if detached { format!("Detached HEAD at {name}") } else { format!("On branch {name}") };
+    let tint = if current { p.accent } else { p.secondary };
+    Some(
+        div()
+            .id(("ws-branch", ix))
+            .flex()
+            .flex_shrink(1.)
+            .min_w(px(24.))
+            .items_center()
+            .gap(px(3.))
+            .px(px(5.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(crate::theme::alpha(tint, 0.15))
+            .tooltip(super::help::help(tip, p.dark))
+            .child(icon(if detached { "circle-dot" } else { "git-branch" }, 9., p.secondary))
+            .child(text(name, 11., p.secondary).min_w_0().truncate()),
+    )
+}
+
 /// WorktreeBadges: uncommitted changes (orange), then ↑ ahead ↓ behind.
 fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>>, p: &Palette) -> Div {
     let ahead = unpushed.map(|b| b.iter().map(|(_, n)| n).sum()).unwrap_or(info.ahead);
@@ -398,6 +424,7 @@ impl HistoryView {
         let here = ws::real(&self.repo.path.to_string_lossy());
         status.insert(here, WorktreeInfo::from_status(&self.repo.status));
         let unpushed = s.unpushed.clone();
+        let show_branch = git_cowork_core::settings::current().workspace_show_branch;
         let open_flags: Vec<bool> = rows.iter().map(|r| s.is_open(&r.node)).collect();
 
         let header = div()
@@ -501,12 +528,18 @@ impl HistoryView {
                     .child(chevron)
                     .child(icon(if gone { "triangle-alert" } else { symbol(node.kind) }, 14., color))
                     .child(
+                        // The name stays readable; a long branch name is cut first.
                         text(node.name.clone(), 13., if gone { p.tertiary } else if is_current { p.text } else { p.text })
                             .when(is_current, |t| t.font_weight(FontWeight::SEMIBOLD))
-                            .flex_1()
+                            .flex_shrink_0()
+                            .max_w(relative(0.7))
                             .min_w_0()
                             .truncate(),
                     )
+                    .when(show_branch && node.kind != Kind::Folder && !gone, |d| {
+                        d.children(status.get(&node.id).and_then(|info| branch_badge(ix, info, is_current, p)))
+                    })
+                    .child(div().flex_1())
                     .when(node.kind != Kind::Folder && !gone, |d| {
                         // A repository's ↑ counts every branch with commits to push.
                         let branches = if node.kind == Kind::Repo { unpushed.get(&node.id) } else { None };

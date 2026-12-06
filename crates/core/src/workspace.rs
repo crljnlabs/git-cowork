@@ -529,16 +529,21 @@ pub fn linked_worktrees(repo: &str) -> Vec<String> {
 
 /// WorktreeInfo: the tree's badges, files not committed (each once) and
 /// commits to push and pull.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorktreeInfo {
     pub changes: usize,
     pub ahead: usize,
     pub behind: usize,
+    /// The branch checked out; None when detached or not known.
+    pub branch: Option<String>,
+    /// The short commit of a detached HEAD; None on a branch.
+    pub detached_at: Option<String>,
 }
 
 impl WorktreeInfo {
     pub fn from_status(st: &crate::status::WorkingStatus) -> Self {
-        WorktreeInfo { changes: st.change_count(), ahead: st.ahead, behind: st.behind }
+        let detached_at = if st.branch.is_none() { st.head_oid.as_ref().map(|o| o.chars().take(7).collect()) } else { None };
+        WorktreeInfo { changes: st.change_count(), ahead: st.ahead, behind: st.behind, branch: st.branch.clone(), detached_at }
     }
 }
 
@@ -674,8 +679,22 @@ mod tests {
     #[test]
     fn worktree_info_from_status() {
         let out = ["# branch.oid abc", "# branch.head main", "# branch.upstream origin/main", "# branch.ab +2 -1", "1 MM N... 100644 100644 100644 h1 h2 a.swift", "? new.txt", ""].join("\0");
-        assert_eq!(WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out)), WorktreeInfo { changes: 2, ahead: 2, behind: 1 });
-        assert_eq!(WorktreeInfo::from_status(&crate::status::WorkingStatus::parse("# branch.oid abc\0# branch.head main\0")), WorktreeInfo::default());
+        assert_eq!(WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out)), WorktreeInfo { changes: 2, ahead: 2, behind: 1, branch: Some("main".into()), detached_at: None });
+        assert_eq!(
+            WorktreeInfo::from_status(&crate::status::WorkingStatus::parse("# branch.oid abc\0# branch.head main\0")),
+            WorktreeInfo { branch: Some("main".into()), ..Default::default() }
+        );
+    }
+
+    /// WorkspaceTests.worktreeInfoBranch (PR #45): the branch, or the commit of a detached HEAD.
+    #[test]
+    fn worktree_info_branch() {
+        let detached = WorktreeInfo::from_status(&crate::status::WorkingStatus::parse("# branch.oid 0123456789abcdef\0# branch.head (detached)\0"));
+        assert_eq!(detached.branch, None);
+        assert_eq!(detached.detached_at.as_deref(), Some("0123456"));
+        let unborn = WorktreeInfo::from_status(&crate::status::WorkingStatus::parse("# branch.oid (initial)\0# branch.head main\0"));
+        assert_eq!(unborn.branch.as_deref(), Some("main"));
+        assert_eq!(unborn.detached_at, None);
     }
 
     /// WorkspaceTests.unpushedBranches

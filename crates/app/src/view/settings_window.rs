@@ -1,6 +1,6 @@
 //! SettingsView.swift: one window (Ctrl+,), changes apply at once and are
 //! saved in core::settings. Shown are the settings that do something here:
-//! Language, Scan depth and the update check aren't ported (updates come
+//! Language and the update check aren't ported (updates come
 //! with the package manager). Accounts (AccountsSettings.swift) has browser
 //! sign-in, Add Token and Create SSH Key; no SSH Host Entry (see ssh_keys).
 
@@ -993,6 +993,38 @@ impl Render for SettingsView {
                 "One per line: host = github | gitlab | gitea | forgejo. Used for \"Open on…\" and \"Create Pull/Merge Request\" links. github.com, and hosts with gitlab, gitea or forgejo in their name, are detected automatically.",
                 &p,
             ));
+        // Workspaces: Scan depth (a stepper, RepoScan.depthRange 1…5) and the tree's branch badge.
+        let depth = s.scan_depth;
+        let step = |id: &'static str, ic: &'static str, enabled: bool, to: usize| {
+            div()
+                .id(id)
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .bg(f.segment)
+                .when(enabled, |d| d.cursor_pointer().on_click(move |_, _, cx| change(|s| s.scan_depth = to, cx)))
+                .child(super::icon(ic, 11., if enabled { p.text } else { p.tertiary }))
+        };
+        let stepper = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(text(if depth == 1 { "1 folder level".to_string() } else { format!("{depth} folder levels") }, 13., p.secondary))
+            .child(step("depth-down", "minus", depth > 1, depth.saturating_sub(1).max(1)))
+            .child(step("depth-up", "plus", depth < 5, (depth + 1).min(5)));
+        let workspaces = card(&f)
+            .child(row("Scan depth", stepper, &p))
+            .child(separator(&f))
+            .child(note(
+                "How deep Scan Folder looks for repositories below the folder you pick. 1 finds the folder itself and its direct subfolders. Each scan can still choose its own depth.",
+                &p,
+            ))
+            .child(separator(&f))
+            .child(row("Show the current branch", switch("show-branch", s.workspace_show_branch, &f, &p, |s, v| s.workspace_show_branch = v), &p))
+            .child(separator(&f))
+            .child(note("Each repository and worktree in the workspace tree shows the branch it has checked out as a badge.", &p));
         let cowork = card(&f)
             .child(row("Sync tasks automatically", switch("sync", s.cowork_auto_sync, &f, &p, |s, v| s.cowork_auto_sync = v), &p))
             .child(separator(&f))
@@ -1049,6 +1081,7 @@ impl Render for SettingsView {
                     .child(section("Accounts", accounts_card, &p))
                     .child(section("Apps", apps, &p))
                     .child(section("Self-hosted servers", servers, &p))
+                    .child(section("Workspaces", workspaces, &p))
                     .child(section("Cowork", cowork, &p))
                     .child(section("Git", git, &p))
                     .child(section("Updates", updates, &p)),
