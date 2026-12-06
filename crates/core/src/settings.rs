@@ -16,6 +16,16 @@ pub enum Appearance {
     Dark,
 }
 
+/// AppLanguage: the UI language, used from the next launch on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Language {
+    /// The system's (LANG and friends).
+    #[default]
+    System,
+    En,
+    De,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
@@ -43,6 +53,8 @@ pub struct Settings {
     /// The checked-out branch as a badge on each row of the workspace tree
     /// (Prefs.workspaceShowBranch, git-cowork PR #45).
     pub workspace_show_branch: bool,
+    /// Prefs.language.
+    pub language: Language,
     /// The widths the dividers were dragged to (Prefs.sidebarWidth /
     /// inspectorWidth; shared by every tab).
     pub sidebar_width: f32,
@@ -51,7 +63,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, sidebar_width: 300., inspector_width: 440. }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440. }
     }
 }
 
@@ -106,6 +118,13 @@ impl Settings {
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
+                "language" => {
+                    s.language = match v.as_str() {
+                        "en" => Language::En,
+                        "de" => Language::De,
+                        _ => Language::System,
+                    }
+                }
                 "workspace_show_branch" => s.workspace_show_branch = flag(&v).unwrap_or(true),
                 "scan_depth" => s.scan_depth = v.parse::<usize>().map(|d| d.clamp(1, 5)).unwrap_or(1),
                 "file_view" => s.file_view = if v == "tree" { FileViewMode::Tree } else { FileViewMode::Path },
@@ -132,13 +151,18 @@ impl Settings {
             FileViewMode::Path => "path",
             FileViewMode::Tree => "tree",
         };
+        let lang = match self.language {
+            Language::System => "system",
+            Language::En => "en",
+            Language::De => "de",
+        };
         let sort = match self.file_sort {
             FileSortMode::Path => "path",
             FileSortMode::Name => "name",
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nsidebar_width = {}\ninspector_width = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -221,6 +245,7 @@ mod tests {
             workspace_width: 312.5,
             scan_depth: 3,
             workspace_show_branch: false,
+            language: Language::De,
             sidebar_width: 250.5,
             inspector_width: 600.,
         };

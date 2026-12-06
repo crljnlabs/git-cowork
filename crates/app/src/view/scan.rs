@@ -2,6 +2,7 @@
 //! as a workspace. Shows what it finds while the depth changes; a folder
 //! that already has a workspace offers that one instead.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::PathBuf;
 
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -66,7 +67,7 @@ impl ScanSheet {
     pub fn new(folder: String, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let n = last_component(&folder);
         let name = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("Workspace name");
+            let mut s = InputState::new(window, cx).placeholder(tr("Workspace name"));
             s.set_value(&n, window, cx);
             s
         });
@@ -126,7 +127,7 @@ impl ScanSheet {
 
     /// Another folder; a name the person didn't change follows it.
     fn choose(&mut self, cx: &mut Context<Self>) {
-        let pick = pick_folders(cx, "Choose", false);
+        let pick = pick_folders(cx, tr("Choose"), false);
         cx.spawn(async move |this, cx| {
             let Some(paths) = pick.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -192,7 +193,7 @@ impl Render for ScanSheet {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(small(tilde(&self.folder), p.secondary).truncate()))
-                    .child(push_button("scan-choose", "Choose…", false, true, &p).on_click(cx.listener(|this, _, _, cx| this.choose(cx)))),
+                    .child(push_button("scan-choose", tr("Choose…"), false, true, &p).on_click(cx.listener(|this, _, _, cx| this.choose(cx)))),
             );
         if let Some(w) = existing.clone() {
             let id = w.id.clone();
@@ -205,8 +206,8 @@ impl Render for ScanSheet {
                     .rounded(px(8.))
                     .bg(alpha(p.accent, 0.10))
                     .child(icon("layers", 14., p.accent))
-                    .child(div().flex_1().min_w_0().child(small(format!("This folder already has the workspace {}.", w.name), p.text)))
-                    .child(push_button("scan-open-it", "Open It", false, true, &p).on_click(cx.listener(move |_, _, _, cx| cx.emit(ScanEvent::Open(id.clone()))))),
+                    .child(div().flex_1().min_w_0().child(small(trf("This folder already has the workspace %@.", &[&w.name]), p.text)))
+                    .child(push_button("scan-open-it", tr("Open It"), false, true, &p).on_click(cx.listener(move |_, _, _, cx| cx.emit(ScanEvent::Open(id.clone()))))),
             );
         }
         body = body.child(field(&self.name, &p)).child(
@@ -214,7 +215,7 @@ impl Render for ScanSheet {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(text(if depth == 1 { "Look in subfolders, 1 level deep".to_string() } else { format!("Look in subfolders, {depth} levels deep") }, 13., p.text))
+                .child(text(if depth == 1 { tr("Look in subfolders, 1 level deep").to_string() } else { trf("Look in subfolders, %lld levels deep", &[&depth]) }, 13., p.text))
                 .child(
                     div()
                         .flex()
@@ -224,14 +225,14 @@ impl Render for ScanSheet {
                 ),
         );
         match &self.found {
-            Some(found) if found.is_empty() => body = body.child(small("No git repositories found. Try looking deeper.".into(), p.secondary)),
+            Some(found) if found.is_empty() => body = body.child(small(tr("No git repositories found. Try looking deeper.").into(), p.secondary)),
             Some(found) => {
                 let n = found.len();
                 let mut list = div().id("scan-found").flex().flex_col().gap(px(4.)).p(px(8.)).max_h(px(140.)).overflow_y_scroll().rounded(px(6.)).bg(p.card_fill);
                 for r in found {
                     list = list.child(small(self.relative(r), p.text).truncate());
                 }
-                body = body.child(small(if n == 1 { "Found 1 repository".into() } else { format!("Found {n} repositories") }, p.secondary)).child(list);
+                body = body.child(small(if n == 1 { tr("Found 1 repository").into() } else { trf("Found %lld repositories", &[&n]) }, p.secondary)).child(list);
             }
             None => {}
         }
@@ -250,17 +251,17 @@ impl Render for ScanSheet {
             .font_family(theme::FONT)
             .text_color(p.text)
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(text("Scan Folder", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Scan Folder"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(body)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .when(self.found.is_none(), |d| d.child(icon("loader-circle", 12., p.secondary)).child(text("Looking for repositories…", 11., p.secondary)))
+                    .when(self.found.is_none(), |d| d.child(icon("loader-circle", 12., p.secondary)).child(text(tr("Looking for repositories…"), 11., p.secondary)))
                     .child(div().flex_1())
-                    .child(push_button("scan-cancel", "Cancel", false, true, &p).on_click(cx.listener(|_, _, _, cx| cx.emit(ScanEvent::Cancel))))
-                    .child(push_button("scan-create", "Create Workspace", true, ok, &p).when(ok, |d| d.on_click(cx.listener(|this, _, _, cx| this.create(cx))))),
+                    .child(push_button("scan-cancel", tr("Cancel"), false, true, &p).on_click(cx.listener(|_, _, _, cx| cx.emit(ScanEvent::Cancel))))
+                    .child(push_button("scan-create", tr("Create Workspace"), true, ok, &p).when(ok, |d| d.on_click(cx.listener(|this, _, _, cx| this.create(cx))))),
             );
         div()
             .id("scan-backdrop")

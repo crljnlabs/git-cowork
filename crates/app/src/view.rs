@@ -32,6 +32,7 @@ pub mod workspace;
 pub mod host;
 pub mod scan;
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -211,13 +212,13 @@ impl RowMarks {
     fn tooltip(&self) -> String {
         let mut lines: Vec<String> = self.tasks.iter().map(|(id, title, status, _)| format!("{id}  {title} ({status})")).collect();
         if let Some((branch, _, title, _)) = &self.review {
-            lines.push(format!("Review of {branch}: {title}"));
+            lines.push(trf("Review of %@: %@", &[&branch, &title]));
         }
         if let Some((n, title, _)) = &self.pull {
             lines.push(format!("#{n}  {title}"));
         }
         if let Some((_, title)) = self.ci {
-            lines.push(format!("CI: {title}"));
+            lines.push(trf("CI: %@", &[&title]));
         }
         lines.join("\n")
     }
@@ -532,7 +533,7 @@ impl HistoryView {
                     args: vec!["push".into()],
                     message: "To github.com:o/r.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'github.com:o/r.git'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally.".into(),
                 };
-                view.report("Push", e, cx);
+                view.report(tr("Push"), e, cx);
                 if let Some(c) = view.confirm.as_mut() {
                     c.show_details = true;
                 }
@@ -923,7 +924,7 @@ impl HistoryView {
             .filter(|c| c.shows_picker())
             .map(|choice| {
                 let enabled = !self.busy;
-                let help_text = format!("Account this repository uses on {}", choice.host);
+                let help_text = trf("Account this repository uses on %@", &[&choice.host]);
                 div()
                     .id(SharedString::from(format!("account-{}", choice.host)))
                     .flex()
@@ -958,7 +959,7 @@ impl HistoryView {
         let key = git_cowork_core::host::repo_accounts::config_key(&account.host);
         let name = account.username.clone();
         self.run_git(
-            "Switch account",
+            tr("Switch account"),
             changes::Refresh::Status,
             move |root| git_cowork_core::log::run(root, &["config", "--local", &key, &name], None).map(|_| ()),
             |this, done, _, cx| {
@@ -1011,7 +1012,7 @@ impl HistoryView {
             for t in snap.tasks.iter().filter(|t| t.branch.as_deref() == Some(*name)) {
                 if !marks.tasks.iter().any(|m| m.0 == t.id) {
                     let (_, c) = cowork_parts::status_style(t.status);
-                    marks.tasks.push((t.id.clone(), t.title.clone(), t.status.title(), c));
+                    marks.tasks.push((t.id.clone(), t.title.clone(), tr(t.status.title()), c));
                 }
             }
             if marks.review.is_none() {
@@ -1427,16 +1428,16 @@ impl HistoryView {
         let dark = p.dark;
         let tip = move |t: String| help::help(t, dark);
         let pull_help = match (&st.upstream, behind) {
-            (None, _) => "Pull (no upstream set)".to_string(),
-            (Some(up), 0) => format!("Pull from {up}"),
-            (Some(up), 1) => format!("Pull 1 commit from {up}"),
-            (Some(up), n) => format!("Pull {n} commits from {up}"),
+            (None, _) => tr("Pull (no upstream set)").to_string(),
+            (Some(up), 0) => trf("Pull from %@", &[&up]),
+            (Some(up), 1) => trf("Pull 1 commit from %@", &[&up]),
+            (Some(up), n) => trf("Pull %lld commits from %@", &[&n, &up]),
         };
         let push_help = match (&st.upstream, ahead) {
-            (None, _) => "Push and set upstream".to_string(),
-            (Some(up), 0) => format!("Push to {up}"),
-            (Some(up), 1) => format!("Push 1 commit to {up}"),
-            (Some(up), n) => format!("Push {n} commits to {up}"),
+            (None, _) => tr("Push and set upstream").to_string(),
+            (Some(up), 0) => trf("Push to %@", &[&up]),
+            (Some(up), 1) => trf("Push 1 commit to %@", &[&up]),
+            (Some(up), n) => trf("Push %lld commits to %@", &[&n, &up]),
         };
         let main_path = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
 
@@ -1460,7 +1461,7 @@ impl HistoryView {
                         .cursor_pointer()
                         .hover(|s| s.bg(p.hover))
                         .on_click(cx.listener(|_, _, _, cx| toggle_workspace_column(cx)))
-                        .tooltip(tip("Show or hide the workspace (Ctrl+Alt+P)".into()))
+                        .tooltip(tip(tr("Show or hide the workspace (Ctrl+Alt+P)").into()))
                         .child(icon("layers", 17., p.secondary)),
                 )
             })
@@ -1475,10 +1476,10 @@ impl HistoryView {
                         this.sidebar_visible = !this.sidebar_visible;
                         cx.notify();
                     }))
-                    .tooltip(tip("Show or hide the sidebar".into()))
+                    .tooltip(tip(tr("Show or hide the sidebar").into()))
                     .child(icon("panel-left", 17., p.secondary)),
             )
-            .child(picker("repository", self.repo.name.clone()).tooltip(tip(main_path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .child(picker(tr("repository"), self.repo.name.clone()).tooltip(tip(main_path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.repository_menu();
                 this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             })))
@@ -1504,19 +1505,19 @@ impl HistoryView {
                                     .rounded(px(4.))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(p.hover))
-                                    .tooltip(tip("Leave worktree, back to the main worktree".into()))
+                                    .tooltip(tip(tr("Leave worktree, back to the main worktree").into()))
                                     .on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(main.clone(), cx)))
                                     .child(icon("x", 10., p.secondary)),
                             )
                         })
-                        .child(picker("worktree", self.worktree_title()).tooltip(tip(self.repo.path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        .child(picker(tr("worktree"), self.worktree_title()).tooltip(tip(self.repo.path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             let items = this.worktree_menu();
                             this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
                         }))),
                 )
             })
             .child(icon("chevron-right", 12., p.tertiary))
-            .child(picker("branch", self.branch_title()).tooltip(tip("Switch branch".into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .child(picker(tr("branch"), self.branch_title()).tooltip(tip(tr("Switch branch").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.branch_menu();
                 this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             })))
@@ -1529,19 +1530,19 @@ impl HistoryView {
                     .p(px(2.))
                     .rounded(px(8.))
                     .bg(p.control)
-                    .child(segment("History", "git-fork", CenterMode::History))
-                    .child(segment("Board", "kanban", CenterMode::Board))
-                    .child(segment("Reviews", "message-square-text", CenterMode::Reviews)),
+                    .child(segment(tr("History"), "git-fork", CenterMode::History))
+                    .child(segment(tr("Board"), "kanban", CenterMode::Board))
+                    .child(segment(tr("Reviews"), "message-square-text", CenterMode::Reviews)),
             )
             .child(div().flex_1())
-            .child(tool("tb-fetch", "Fetch", "refresh-cw", 0, !busy).tooltip(tip("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)".into())).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
+            .child(tool("tb-fetch", tr("Fetch"), "refresh-cw", 0, !busy).tooltip(tip(tr("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)").into())).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
             .child(
                 div()
                     .flex()
-                    .child(tool("tb-pull", "Pull", "arrow-down-to-line", behind, !busy).tooltip(tip(pull_help)).on_click(cx.listener(|this, _, window, cx| {
+                    .child(tool("tb-pull", tr("Pull"), "arrow-down-to-line", behind, !busy).tooltip(tip(pull_help)).on_click(cx.listener(|this, _, window, cx| {
                         this.pull(git_cowork_core::remote::PullMode::Default, window, cx)
                     })))
-                    .child(chevron("tb-pull-menu", !busy).tooltip(tip("More Pull options".into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    .child(chevron("tb-pull-menu", !busy).tooltip(tip(tr("More Pull options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let items = this.pull_menu();
                         this.open_menu(below(ev), items, cx);
                     }))),
@@ -1549,31 +1550,31 @@ impl HistoryView {
             .child(
                 div()
                     .flex()
-                    .child(tool("tb-push", "Push", "arrow-up-from-line", ahead, !busy).tooltip(tip(push_help)).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
-                    .child(chevron("tb-push-menu", !busy).tooltip(tip("More Push options".into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    .child(tool("tb-push", tr("Push"), "arrow-up-from-line", ahead, !busy).tooltip(tip(push_help)).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
+                    .child(chevron("tb-push-menu", !busy).tooltip(tip(tr("More Push options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let items = this.push_menu();
                         this.open_menu(below(ev), items, cx);
                     }))),
             )
-            .child(tool("tb-branch", "Branch", "git-branch", 0, !busy).tooltip(tip("New branch".into())).on_click(cx.listener(|this, _, window, cx| {
+            .child(tool("tb-branch", tr("Branch"), "git-branch", 0, !busy).tooltip(tip(tr("New branch").into())).on_click(cx.listener(|this, _, window, cx| {
                 let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
                 this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
             })))
-            .child(tool("tb-worktree", "Worktree", "folder-git", 0, !busy).tooltip(tip("Add worktree".into())).on_click(cx.listener(|this, _, window, cx| {
+            .child(tool("tb-worktree", tr("Worktree"), "folder-git", 0, !busy).tooltip(tip(tr("Add worktree").into())).on_click(cx.listener(|this, _, window, cx| {
                 let base = this.repo.status.branch.clone();
                 this.open_sheet(sheets::SheetKind::AddWorktree { base }, window, cx)
             })))
-            .child(tool("tb-stash", "Stash", "archive", 0, !busy && !self.repo.status.is_clean()).tooltip(tip("Stash changes".into())).when(!busy && !self.repo.status.is_clean(), |d| {
+            .child(tool("tb-stash", tr("Stash"), "archive", 0, !busy && !self.repo.status.is_clean()).tooltip(tip(tr("Stash changes").into())).when(!busy && !self.repo.status.is_clean(), |d| {
                 d.on_click(cx.listener(|this, _, window, cx| this.open_sheet(sheets::SheetKind::Stash, window, cx)))
             }))
             .child(
-                tool("tb-pop", "Pop", "archive-restore", 0, !busy && !self.repo.stashes.is_empty())
-                    .tooltip(tip("Pop latest stash".into()))
+                tool("tb-pop", tr("Pop"), "archive-restore", 0, !busy && !self.repo.stashes.is_empty())
+                    .tooltip(tip(tr("Pop latest stash").into()))
                     .on_click(cx.listener(|this, _, window, cx| this.pop_latest(window, cx))),
             )
             .child(div().w(px(1.)).h(px(28.)).mx(px(6.)).bg(p.separator))
-            .child(tool("tb-terminal", "Terminal", "square-terminal", 0, true).tooltip(tip(format!("Open in {}", crate::external::terminal_name().unwrap_or_else(|| "a terminal".into())))).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
-            .child(tool("tb-editor", "Editor", "code-xml", 0, true).tooltip(tip(format!("Open in {}", crate::external::editor_name().unwrap_or_else(|| "an editor".into())))).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
+            .child(tool("tb-terminal", tr("Terminal"), "square-terminal", 0, true).tooltip(tip(trf("Open in %@", &[&crate::external::terminal_name().unwrap_or_else(|| tr("a terminal").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
+            .child(tool("tb-editor", tr("Editor"), "code-xml", 0, true).tooltip(tip(trf("Open in %@", &[&crate::external::editor_name().unwrap_or_else(|| tr("an editor").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
             .child(div().flex_1())
             .child(self.inbox_bell(p, cx))
             .child(self.search_field(p, cx))
@@ -1590,11 +1591,11 @@ impl HistoryView {
         let (rows, matches) =
             if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&self.collapsed, &mine, host.as_ref()), 0) };
         let count_label = if !filtering {
-            format!("Viewing {}", self.repo.sidebar_total())
+            trf("Viewing %lld", &[&self.repo.sidebar_total()])
         } else if matches == 1 {
-            "1 match".to_string()
+            tr("1 match").to_string()
         } else {
-            format!("{matches} matches")
+            trf("%lld matches", &[&matches])
         };
         let sidebar_input = self.search.sidebar_input.clone();
         let on_board = self.center != CenterMode::History;
@@ -1655,7 +1656,7 @@ impl HistoryView {
         let ci_icon = |state: Option<git_cowork_core::host::CIState>| {
             state.map(|st| {
                 let (_, _, title) = host::ci_style(st, &p);
-                div().id(SharedString::from(format!("ci-{title}"))).flex_none().child(host::ci_badge(st, 12., 1., &p)).tooltip(help::help(format!("CI: {title}"), p.dark))
+                div().id(SharedString::from(format!("ci-{title}"))).flex_none().child(host::ci_badge(st, 12., 1., &p)).tooltip(help::help(trf("CI: %@", &[&title]), p.dark))
             })
         };
         let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
@@ -1692,9 +1693,9 @@ impl HistoryView {
                         // SidebarSectionHeader: Theme.Font.caption (11 semibold), secondary.
                         .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).flex_1())
                         .when_some(match key {
-                            "remote" => Some("Add remote"),
-                            "worktrees" => Some("Add worktree"),
-                            "tasks" => Some("New task"),
+                            "remote" => Some(tr("Add remote")),
+                            "worktrees" => Some(tr("Add worktree")),
+                            "tasks" => Some(tr("New task")),
                             _ => None,
                         }, |d, _help| {
                             // HeaderAddButton.
@@ -1905,7 +1906,7 @@ impl HistoryView {
                     };
                     let sha = pull.head_sha.clone();
                     let url = pull.web_url.clone();
-                    let help = format!("#{} {}\n{} → {} · {}", pull.number, pull.title, pull.branch, pull.base, pull.author);
+                    let help = trf("#%lld %@\n%@ → %@ · %@", &[&pull.number, &pull.title, &pull.branch, &pull.base, &pull.author]);
                     div()
                         .id(SharedString::from(format!("side-pull-{}", pull.number)))
                         .on_mouse_down(MouseButton::Right, {
@@ -1938,7 +1939,7 @@ impl HistoryView {
                         .child(lead)
                         .child(text(format!("#{}", pull.number), 11., p.secondary).font_family(theme::MONO).flex_none())
                         .child(text(pull.title.clone(), 13., p.text).flex_1().min_w_0().truncate())
-                        .when(pull.is_draft, |d| d.child(text("Draft", 11., p.tertiary).flex_none()))
+                        .when(pull.is_draft, |d| d.child(text(tr("Draft"), 11., p.tertiary).flex_none()))
                         .into_any_element()
                 }
                 SidebarRow::Link { title, icon: ic, key } => div()
@@ -1977,7 +1978,7 @@ impl HistoryView {
                     .child(text(cowork::display_name(&member), 13., p.text).flex_none().max_w(px(150.)).truncate())
                     .when(!member.handle.is_empty(), |d| d.child(text(format!("@{}", member.handle), 11., p.secondary).min_w_0().truncate()))
                     .child(div().flex_1())
-                    .when(me, |d| d.child(text("you", 11., p.tertiary)))
+                    .when(me, |d| d.child(text(tr("you"), 11., p.tertiary)))
                     .into_any_element(),
                 // SidebarTaskRow: [status icon] CW-a3f9 Title.
                 SidebarRow::Task(t) => {
@@ -2074,13 +2075,13 @@ impl HistoryView {
             .h(px(m::PANEL_HEADER + 1.))
             .border_b_1()
             .border_color(p.separator)
-            .child(div().w(px(g::BADGE_COLUMN)).pl(px(g::BADGE_LEAD)).child(head("Branch / tag")))
+            .child(div().w(px(g::BADGE_COLUMN)).pl(px(g::BADGE_LEAD)).child(head(tr("Branch / tag"))))
             .child(hairline_v(p).h(px(18.)))
-            .child(div().w(px(gw - 1.)).pl(px(10.)).child(head("Graph")))
+            .child(div().w(px(gw - 1.)).pl(px(10.)).child(head(tr("Graph"))))
             .child(hairline_v(p).h(px(18.)))
-            .child(div().flex_1().pl(px(10.)).child(head("Commit message")))
+            .child(div().flex_1().pl(px(10.)).child(head(tr("Commit message"))))
             .child(hairline_v(p).h(px(18.)))
-            .child(div().w(px(g::DATE_COLUMN)).pl(px(10.)).flex().items_center().child(head("Date").flex_1()).child(
+            .child(div().w(px(g::DATE_COLUMN)).pl(px(10.)).flex().items_center().child(head(tr("Date")).flex_1()).child(
                 div().pr(px(10.)).child(icon("settings", 11., p.tertiary)),
             ));
 
@@ -2583,9 +2584,9 @@ impl HistoryView {
                 .whitespace_nowrap()
                 .child(match st.title() {
                     Some(t) => text(t.to_string(), 13., primary).min_w_0().truncate(),
-                    None => text("Stashed changes", 12., primary).italic(),
+                    None => text(tr("Stashed changes"), 12., primary).italic(),
                 })
-                .when_some(st.branch().map(str::to_string), |d, b| d.child(text(format!("on {b}"), 11., secondary).flex_none()))
+                .when_some(st.branch().map(str::to_string), |d, b| d.child(text(trf("on %@", &[&b]), 11., secondary).flex_none()))
                 .into_any_element(),
             (None, None) => {
                 let summary = self.composer.summary.read(cx).value();
@@ -2682,7 +2683,7 @@ impl HistoryView {
                     .w_full()
                     .flex_none()
                     .flex()
-                    .child(changes::empty_state("git-commit-horizontal", "Select a commit", None, p))
+                    .child(changes::empty_state("git-commit-horizontal", tr("Select a commit"), None, p))
                     .into_any_element();
             }
         };
@@ -2714,7 +2715,7 @@ impl HistoryView {
                     .min_w_0()
                     .cursor_pointer()
                     .child(icon("square-arrow-up-right", 12., p.accent))
-                    .child(text(format!("Open on {}", l.host), 11., p.accent).truncate())
+                    .child(text(trf("Open on %@", &[&l.host]), 11., p.accent).truncate())
                     .on_click(move |_, _, _| {
                         let _ = crate::external::open(&url);
                     })
@@ -2791,7 +2792,7 @@ impl HistoryView {
                         .gap(px(5.))
                         .when(!self.busy, |d| d.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
                         .child(icon("triangle-alert", 11., p.modified))
-                        .child(text("Auto-fetch paused", 11., p.secondary)),
+                        .child(text(tr("Auto-fetch paused"), 11., p.secondary)),
                 )
             })
             .child(self.cowork_sync_status(p, cx))
@@ -2801,7 +2802,7 @@ impl HistoryView {
                 let st = &self.repo.status;
                 match &st.upstream {
                     Some(up) => {
-                        let sync_help = if st.ahead == 0 && st.behind == 0 { format!("Up to date with {up}") } else { format!("{} ahead, {} behind {up}", st.ahead, st.behind) };
+                        let sync_help = if st.ahead == 0 && st.behind == 0 { trf("Up to date with %@", &[&up]) } else { trf("%lld ahead, %lld behind %@", &[&st.ahead, &st.behind, &up]) };
                         let mut d = div().id("upstream-status").flex().items_center().gap(px(6.)).tooltip(help::help(sync_help, p.dark));
                         if st.ahead == 0 && st.behind == 0 {
                             d = d.child(icon("check", 11., p.tertiary));
@@ -2815,12 +2816,12 @@ impl HistoryView {
                         }
                         d.child(text(up.clone(), 11., p.secondary)).into_any_element()
                     }
-                    None if st.branch.is_some() => text("No upstream", 11., p.tertiary).into_any_element(),
+                    None if st.branch.is_some() => text(tr("No upstream"), 11., p.tertiary).into_any_element(),
                     None => div().into_any_element(),
                 }
             })
             .children(self.account_pickers(p, cx))
-            .child(text(format!("{} commits", self.repo.commits.len()), 11., p.tertiary))
+            .child(text(trf("%@ commits", &[&self.repo.commits.len()]), 11., p.tertiary))
             .child(
                 div()
                     .id("repo-path")
@@ -2831,7 +2832,7 @@ impl HistoryView {
             .child(
                 div()
                     .id("toggle-log")
-                    .tooltip(help::help(if self.show_log { "Hide command log (Ctrl+J)" } else { "Show command log (Ctrl+J)" }, p.dark))
+                    .tooltip(help::help(if self.show_log { tr("Hide command log (Ctrl+J)") } else { tr("Show command log (Ctrl+J)") }, p.dark))
                     .cursor_pointer()
                     .child(icon("scroll-text", 12., if self.show_log { p.accent } else { p.secondary }))
                     .on_click(cx.listener(|this, _, _, cx| {

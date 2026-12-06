@@ -2,6 +2,7 @@
 //! MessageCard, AuthorBlock; FileRows.swift: ChangeSummary) and the overlay
 //! for confirmations (RepoModel.confirmation, shown as an alert on the Mac).
 
+use git_cowork_core::i18n::{tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -62,11 +63,11 @@ pub fn author_block(name: &str, email: &str, stamp: &str, parent: Option<&str>, 
                                 .flex()
                                 .flex_none()
                                 .gap(px(4.))
-                                .child(text("parent:", 12., p.secondary))
+                                .child(text(tr("parent:"), 12., p.secondary))
                                 .child(text(parent[..7.min(parent.len())].to_string(), 12., p.accent).font_family(theme::MONO))
                         })),
                 )
-                .child(text(format!("authored {stamp}"), 12., p.secondary).whitespace_nowrap()),
+                .child(text(trf("authored %@", &[&stamp]), 12., p.secondary).whitespace_nowrap()),
         )
 }
 
@@ -74,16 +75,16 @@ pub fn author_block(name: &str, email: &str, stamp: &str, parent: Option<&str>, 
 pub fn change_summary(files: &[FileChange], p: &Palette) -> Div {
     let mut row = div().flex().items_center().gap(px(12.)).flex_1().min_w_0();
     if files.is_empty() {
-        return row.child(text("No file changes", 11., p.secondary));
+        return row.child(text(tr("No file changes"), 11., p.secondary));
     }
     for (st, n) in ChangeCounts::new(files).groups() {
         let (ic, col) = p.status(st);
         let label = match st {
-            FileStatus::Conflicted => "conflicted",
-            FileStatus::Added => "added",
-            FileStatus::Deleted => "deleted",
-            FileStatus::Renamed => "renamed",
-            _ => "modified",
+            FileStatus::Conflicted => tr("conflicted"),
+            FileStatus::Added => tr("added"),
+            FileStatus::Deleted => tr("deleted"),
+            FileStatus::Renamed => tr("renamed"),
+            _ => tr("modified"),
         };
         row = row.child(div().flex().items_center().gap(px(4.)).child(icon(ic, 11., col)).child(text(format!("{n} {label}"), 11., p.secondary)));
     }
@@ -173,7 +174,7 @@ impl HistoryView {
         action: impl FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.alert(title, message, None, vec![AlertButton::cancel("Cancel"), AlertButton::new(confirm_title, Role::Destructive, action)], cx);
+        self.alert(title, message, None, vec![AlertButton::cancel(tr("Cancel")), AlertButton::new(confirm_title, Role::Destructive, action)], cx);
     }
 
     pub(super) fn alert(&mut self, title: String, message: String, details: Option<(Option<String>, String)>, buttons: Vec<AlertButton>, cx: &mut Context<Self>) {
@@ -191,7 +192,7 @@ impl HistoryView {
         actions: Vec<AlertButton>,
         cx: &mut Context<Self>,
     ) {
-        let mut buttons = vec![AlertButton::cancel(if actions.is_empty() { "OK" } else { "Cancel" })];
+        let mut buttons = vec![AlertButton::cancel(if actions.is_empty() { "OK" } else { tr("Cancel") })];
         buttons.extend(actions);
         self.confirm = Some(Confirm { title, message, details, show_details: false, problem: Some(info), buttons });
         cx.notify();
@@ -239,7 +240,7 @@ impl HistoryView {
         let mut row = div().flex().justify_end().items_center().gap(px(8.)).pt(px(if problem.is_some() { 0. } else { 8. }));
         if problem.is_some() {
             row = row
-                .child(neutral_button("alert-log", "Command Log", p).on_click(cx.listener(|this, _, _, cx| {
+                .child(neutral_button("alert-log", tr("Command Log"), p).on_click(cx.listener(|this, _, _, cx| {
                     this.confirm = None;
                     this.show_log = true;
                     cx.notify();
@@ -269,7 +270,7 @@ impl HistoryView {
                         .gap(px(4.))
                         .cursor_pointer()
                         .child(icon(if open { "chevron-down" } else { "chevron-right" }, 11., p.secondary))
-                        .child(text("Details from git", 11., p.secondary))
+                        .child(text(tr("Details from git"), 11., p.secondary))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(c) = this.confirm.as_mut() {
                                 c.show_details = !c.show_details;

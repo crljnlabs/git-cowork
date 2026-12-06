@@ -2,6 +2,7 @@
 //! FolderRow, FileViewControls.swift) and the Changes panel's file menu
 //! (ChangesPanel.swift's FileLists.menu, ignoreItems).
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::Path;
 
 use gpui_kit::prelude::*;
@@ -38,7 +39,7 @@ impl HistoryView {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let mut items = vec![MenuItem::Header("Sort by".into())];
+                    let mut items = vec![MenuItem::Header(tr("Sort by").into())];
                     for mode in FileSortMode::ALL {
                         items.push(MenuItem::new(mode.title(), move |_, _, cx| set_file_view(|s| s.file_sort = mode, cx)).checked(s.file_sort == mode));
                     }
@@ -46,7 +47,7 @@ impl HistoryView {
                 }),
             );
         let mut seg = div().flex().flex_none().p(px(2.)).rounded(px(7.)).bg(p.control);
-        for (i, (label, mode)) in [("Path", FileViewMode::Path), ("Tree", FileViewMode::Tree)].into_iter().enumerate() {
+        for (i, (label, mode)) in [(tr("Path"), FileViewMode::Path), (tr("Tree"), FileViewMode::Tree)].into_iter().enumerate() {
             let on = s.file_view == mode;
             seg = seg.child(
                 div()
@@ -176,10 +177,10 @@ impl HistoryView {
 
         let mut toggle = vec![];
         if !other.is_empty() {
-            toggle.push(MenuItem::new(if conflicted_only { "Mark Resolved" } else { "Stage" }, move |this, window, cx| this.stage(other.clone(), window, cx)));
+            toggle.push(MenuItem::new(if conflicted_only { tr("Mark Resolved") } else { tr("Stage") }, move |this, window, cx| this.stage(other.clone(), window, cx)));
         }
         if !staged.is_empty() {
-            toggle.push(MenuItem::new("Unstage", move |this, window, cx| this.unstage(staged.clone(), window, cx)));
+            toggle.push(MenuItem::new(tr("Unstage"), move |this, window, cx| this.unstage(staged.clone(), window, cx)));
         }
         let mut resolve = vec![];
         if let (None, [c]) = (folder, changes)
@@ -187,7 +188,7 @@ impl HistoryView {
         {
             // During a rebase "mine" is the commit being replayed (git's --theirs).
             let rebasing = self.rebasing();
-            for (title, mine) in [(if rebasing { "Use My Commit" } else { "Use Mine" }, true), (if rebasing { "Use Upstream" } else { "Use Theirs" }, false)] {
+            for (title, mine) in [(if rebasing { tr("Use My Commit") } else { tr("Use Mine") }, true), (if rebasing { tr("Use Upstream") } else { tr("Use Theirs") }, false)] {
                 let c = c.clone();
                 resolve.push(MenuItem::new(title, move |this, window, cx| this.resolve_conflict(c.clone(), mine, rebasing, window, cx)));
             }
@@ -196,7 +197,7 @@ impl HistoryView {
         let discard = if discardable.is_empty() {
             vec![]
         } else {
-            vec![MenuItem::new("Discard Changes…", move |this, _, cx| this.discard(discardable.clone(), cx))]
+            vec![MenuItem::new(tr("Discard Changes…"), move |this, _, cx| this.discard(discardable.clone(), cx))]
         };
         let root = self.repo.path.clone();
         let places = match folder {
@@ -204,10 +205,10 @@ impl HistoryView {
                 let full = root.join(dir);
                 let copy = dir.to_string();
                 vec![
-                    MenuItem::new("Show in Files", move |_, _, _| {
+                    MenuItem::new(tr("Show in Files"), move |_, _, _| {
                         let _ = crate::external::open(&full.to_string_lossy());
                     }),
-                    MenuItem::new("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                    MenuItem::new(tr("Copy Path"), move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                 ]
             }
             None => {
@@ -216,15 +217,15 @@ impl HistoryView {
                 let parent = full.parent().map(Path::to_path_buf).unwrap_or_else(|| root.clone());
                 let copy = c.path.clone();
                 vec![
-                    MenuItem::new("Open in Editor", move |this, _, cx| {
+                    MenuItem::new(tr("Open in Editor"), move |this, _, cx| {
                         if let Err(e) = crate::external::open_editor(&root, &full) {
-                            this.inform("Couldn't open the editor".into(), e, cx);
+                            this.inform(tr("Couldn't open the editor").into(), e, cx);
                         }
                     }),
-                    MenuItem::new("Show in Files", move |_, _, _| {
+                    MenuItem::new(tr("Show in Files"), move |_, _, _| {
                         let _ = crate::external::open(&parent.to_string_lossy());
                     }),
-                    MenuItem::new("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                    MenuItem::new(tr("Copy Path"), move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                 ]
             }
         };
@@ -246,7 +247,7 @@ impl HistoryView {
     fn resolve_conflict(&mut self, c: FileChange, mine: bool, rebasing: bool, window: &mut Window, cx: &mut Context<Self>) {
         let side = if rebasing == mine { "--theirs" } else { "--ours" };
         self.run_git(
-            "Resolve",
+            tr("Resolve"),
             Refresh::Status,
             move |root| {
                 git_cowork_core::log::run(root, &["checkout", side, "--", &c.path], None)?;
@@ -272,7 +273,7 @@ impl HistoryView {
         let r = std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| std::io::Write::write_all(&mut f, &added));
         match r {
             Ok(()) => self.refresh(Refresh::Status, cx),
-            Err(e) => self.inform("Couldn't change .gitignore".into(), e.to_string(), cx),
+            Err(e) => self.inform(tr("Couldn't change .gitignore").into(), e.to_string(), cx),
         }
     }
 }
@@ -283,27 +284,27 @@ impl HistoryView {
 fn ignore_items(files: &[FileChange], folder: Option<&str>) -> Vec<MenuItem> {
     let item = |title: String, patterns: Vec<String>| MenuItem::new(title, move |this, _, cx| this.ignore(patterns.clone(), cx));
     if let Some(dir) = folder {
-        return vec![item("Ignore Folder".into(), vec![gitignore::pattern_for_folder(dir)])];
+        return vec![item(tr("Ignore Folder").into(), vec![gitignore::pattern_for_folder(dir)])];
     }
     if let [f] = files {
         let mut sub = vec![item(f.file_name().to_string(), vec![gitignore::pattern_for_file(&f.path)])];
         if let Some(pattern) = gitignore::pattern_for_extension_of(&f.path) {
-            sub.push(item(format!("All .{} Files", gitignore::file_extension(&f.path)), vec![pattern]));
+            sub.push(item(trf("All .%@ Files", &[&gitignore::file_extension(&f.path)]), vec![pattern]));
         }
         if let Some(dir) = gitignore::folder_of(&f.path) {
-            sub.push(item(format!("Folder {dir}/"), vec![gitignore::pattern_for_folder(dir)]));
+            sub.push(item(trf("Folder %@/", &[&dir]), vec![gitignore::pattern_for_folder(dir)]));
         }
-        return vec![MenuItem::Submenu { title: "Ignore".into(), items: sub }];
+        return vec![MenuItem::Submenu { title: tr("Ignore").into(), items: sub }];
     }
-    vec![item(format!("Ignore {} Files", files.len()), files.iter().map(|f| gitignore::pattern_for_file(&f.path)).collect())]
+    vec![item(trf("Ignore %lld Files", &[&files.len()]), files.iter().map(|f| gitignore::pattern_for_file(&f.path)).collect())]
 }
 
 /// The hover button: Stage for unstaged files, Unstage for staged ones.
 pub(super) fn row_action(files: &[FileChange], p: &Palette) -> Option<(&'static str, Rgba, bool)> {
     Some(match files.first()?.area {
-        Area::Staged => ("Unstage", p.deleted, false),
-        Area::Conflicted => ("Mark Resolved", p.added, true),
-        _ => ("Stage", p.added, true),
+        Area::Staged => (tr("Unstage"), p.deleted, false),
+        Area::Conflicted => (tr("Mark Resolved"), p.added, true),
+        _ => (tr("Stage"), p.added, true),
     })
 }
 

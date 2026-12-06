@@ -2,6 +2,7 @@
 //! SearchNote): words filter the loaded commits, file: and change: ask git
 //! over the whole history, after a pause in typing.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -32,25 +33,25 @@ pub struct Search {
 
 impl Search {
     pub fn new(window: &mut Window, cx: &mut Context<HistoryView>) -> Search {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter commits")));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
             if let InputEvent::Change = e {
                 this.search_changed(cx);
             }
         });
-        let task_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks"));
+        let task_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search tasks")));
         let task_sub = cx.subscribe_in(&task_input, window, |_, _, e: &InputEvent, _, cx| {
             if let InputEvent::Change = e {
                 cx.notify();
             }
         });
-        let review_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search reviews"));
+        let review_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search reviews")));
         let review_sub = cx.subscribe_in(&review_input, window, |_, _, e: &InputEvent, _, cx| {
             if let InputEvent::Change = e {
                 cx.notify();
             }
         });
-        let sidebar_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter (Ctrl+Alt+F)"));
+        let sidebar_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter (Ctrl+Alt+F)")));
         let sidebar_sub = cx.subscribe_in(&sidebar_input, window, |_, _, e: &InputEvent, _, cx| {
             if let InputEvent::Change = e {
                 cx.notify();
@@ -173,22 +174,20 @@ impl HistoryView {
         }
         let (title, message) = if q.searches_history() {
             if self.search.running {
-                ("Searching the whole history…".to_string(), None)
+                (tr("Searching the whole history…").to_string(), None)
             } else {
                 let m = match (&q.file, &q.change, q.text.is_empty()) {
-                    (Some(f), None, true) => format!("No commit on any branch changed a file with “{f}” in its path."),
-                    (None, Some(c), true) => format!("No commit on any branch added or removed “{c}”."),
-                    _ => "No commit on any branch matches every part of the search.".to_string(),
+                    (Some(f), None, true) => trf("No commit on any branch changed a file with “%@” in its path.", &[&f]),
+                    (None, Some(c), true) => trf("No commit on any branch added or removed “%@”.", &[&c]),
+                    _ => tr("No commit on any branch matches every part of the search.").to_string(),
                 };
-                ("No commits found".to_string(), Some(m))
+                (tr("No commits found").to_string(), Some(m))
             }
         } else {
             let n = self.repo.commits.len();
             (
-                "No commits match".to_string(),
-                Some(format!(
-                    "Words look at the message, author and SHA of the newest {n} commits.\n\nType file:name to find commits that changed a file, or change:text to find commits that added or removed that text, anywhere in the history."
-                )),
+                tr("No commits match").to_string(),
+                Some(trf("Words look at the message, author and SHA of the newest %lld commits.\n\nType file:name to find commits that changed a file, or change:text to find commits that added or removed that text, anywhere in the history.", &[&n])),
             )
         };
         Some(

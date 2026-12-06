@@ -1,6 +1,7 @@
 //! CoworkComponents.swift and the Theme extensions for tasks: status and
 //! verdict icons and colors, chips, avatars.
 
+use git_cowork_core::i18n::tr;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -30,10 +31,10 @@ pub fn status_style(s: TaskStatus) -> (&'static str, Rgba) {
 /// ReviewVerdict.symbol / .color / .title.
 pub fn verdict_style(v: ReviewVerdict, p: &Palette) -> (&'static str, Rgba, &'static str) {
     match v {
-        ReviewVerdict::Requested => ("clock", system_gray(), "Waiting"),
-        ReviewVerdict::Approved => ("circle-check", p.added, "Approved"),
-        ReviewVerdict::ChangesRequested => ("circle-alert", p.modified, "Changes requested"),
-        ReviewVerdict::Commented => ("message-square-text", p.renamed, "Commented"),
+        ReviewVerdict::Requested => ("clock", system_gray(), tr("Waiting")),
+        ReviewVerdict::Approved => ("circle-check", p.added, tr("Approved")),
+        ReviewVerdict::ChangesRequested => ("circle-alert", p.modified, tr("Changes requested")),
+        ReviewVerdict::Commented => ("message-square-text", p.renamed, tr("Commented")),
     }
 }
 
@@ -64,7 +65,7 @@ pub fn label_chip(label: &str, p: &Palette) -> Div {
 
 pub fn status_chip(s: TaskStatus, p: &Palette) -> Div {
     let (ic, c) = status_style(s);
-    chip(s.title(), Some(ic), c, p)
+    chip(tr(s.title()), Some(ic), c, p)
 }
 
 /// PersonAvatar: initials on the person's color, or a grey "nobody" icon.

@@ -1,6 +1,7 @@
 //! Reads what the history view needs from a repository with the `git` CLI.
 //! Prototype quality: synchronous, no error UI.
 
+use crate::i18n::{tr, trf};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -110,7 +111,7 @@ impl SidebarHost {
             SidebarHostState::Loading => vec![SidebarRow::Note("Loading…")],
             SidebarHostState::Failed(m) => vec![SidebarRow::Message(m.clone())],
             SidebarHostState::Ready if self.pulls.is_empty() => {
-                vec![SidebarRow::Note(if self.gitlab { "No open merge requests" } else { "No open pull requests" })]
+                vec![SidebarRow::Note(if self.gitlab { tr("No open merge requests") } else { tr("No open pull requests") })]
             }
             SidebarHostState::Ready => self.pulls.iter().map(|p| self.row(p)).collect(),
         }
@@ -332,7 +333,7 @@ impl Repo {
             !c
         };
 
-        if section(&mut out, "local", "Local", "laptop", self.locals.len()) {
+        if section(&mut out, "local", tr("Local"), "laptop", self.locals.len()) {
             tree(&mut out, &self.locals, 0, |name| SidebarRow::Branch {
                 name: name.leaf.clone(),
                 full: name.full.clone(),
@@ -342,7 +343,7 @@ impl Repo {
                 ahead: if name.full == self.head_branch { self.status.ahead } else { 0 },
             });
         }
-        if section(&mut out, "remote", "Remote", "cloud", self.remotes.len()) {
+        if section(&mut out, "remote", tr("Remote"), "cloud", self.remotes.len()) {
             for remote in &self.remote_names {
                 out.push(SidebarRow::Folder { name: remote.clone(), depth: 0, remote: Some(remote.clone()) });
                 let prefix = format!("{remote}/");
@@ -358,7 +359,7 @@ impl Repo {
                 });
             }
         }
-        if section(&mut out, "worktrees", "Worktrees", "layers", self.worktrees.iter().filter(|w| !w.is_bare).count()) {
+        if section(&mut out, "worktrees", tr("Worktrees"), "layers", self.worktrees.iter().filter(|w| !w.is_bare).count()) {
             for wt in self.worktrees.iter().filter(|w| !w.is_bare) {
                 let folder =
                     (!wt.is_main).then(|| wt.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
@@ -375,38 +376,38 @@ impl Repo {
         }
         // Only for a remote on a host of known kind.
         if let Some(h) = host {
-            if section(&mut out, "pulls", "Pull Requests", "git-pull-request", h.pulls.len()) {
+            if section(&mut out, "pulls", tr("Pull Requests"), "git-pull-request", h.pulls.len()) {
                 out.extend(h.rows());
             }
         }
-        if section(&mut out, "tasks", "Tasks", "list-todo", cowork.tasks.len()) {
+        if section(&mut out, "tasks", tr("Tasks"), "list-todo", cowork.tasks.len()) {
             out.extend(cowork.tasks.iter().cloned().map(SidebarRow::Task));
             if cowork.tasks.is_empty() {
                 out.push(SidebarRow::Note("Nothing assigned to you"));
             }
-            out.push(SidebarRow::Link { title: "All Tasks…", icon: "kanban", key: "board" });
+            out.push(SidebarRow::Link { title: tr("All Tasks…"), icon: "kanban", key: "board" });
         }
-        if section(&mut out, "reviews", "Reviews", "message-square-text", cowork.waiting.len()) {
+        if section(&mut out, "reviews", tr("Reviews"), "message-square-text", cowork.waiting.len()) {
             out.extend(cowork.waiting.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: true }));
             out.extend(cowork.requested.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: false }));
             if cowork.waiting.is_empty() && cowork.requested.is_empty() {
-                out.push(SidebarRow::Note("No open reviews"));
+                out.push(SidebarRow::Note(tr("No open reviews")));
             }
-            out.push(SidebarRow::Link { title: "All Reviews…", icon: "list", key: "reviews" });
+            out.push(SidebarRow::Link { title: tr("All Reviews…"), icon: "list", key: "reviews" });
         }
-        if section(&mut out, "stashes", "Stashes", "archive", self.stashes.len()) {
+        if section(&mut out, "stashes", tr("Stashes"), "archive", self.stashes.len()) {
             for (index, s) in self.stashes.iter().enumerate() {
                 out.push(SidebarRow::Stash { index, label: s.message.clone() });
             }
         }
-        if section(&mut out, "tags", "Tags", "tag", self.tags.len()) {
+        if section(&mut out, "tags", tr("Tags"), "tag", self.tags.len()) {
             for t in &self.tags {
                 out.push(SidebarRow::Tag { name: t.clone() });
             }
         }
-        if section(&mut out, "team", "Team", "users", cowork.people.len()) {
+        if section(&mut out, "team", tr("Team"), "users", cowork.people.len()) {
             out.extend(cowork.people.iter().map(|m| SidebarRow::Person { member: m.clone(), me: m.id() == cowork.me }));
-            out.push(SidebarRow::Link { title: "Edit Team…", icon: "pencil", key: "team" });
+            out.push(SidebarRow::Link { title: tr("Edit Team…"), icon: "pencil", key: "team" });
         }
         out
     }
@@ -437,11 +438,11 @@ impl Repo {
         };
         let repo_name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut groups: Vec<(&'static str, &'static str, &'static str, Vec<SidebarRow>)> = Vec::new();
-        groups.push(("local", "Local", "laptop", by_name(&self.locals).iter().map(|n| branch(n, false)).collect()));
-        groups.push(("remote", "Remote", "cloud", by_name(&self.remotes).iter().map(|n| branch(n, true)).collect()));
+        groups.push(("local", tr("Local"), "laptop", by_name(&self.locals).iter().map(|n| branch(n, false)).collect()));
+        groups.push(("remote", tr("Remote"), "cloud", by_name(&self.remotes).iter().map(|n| branch(n, true)).collect()));
         groups.push((
             "worktrees",
-            "Worktrees",
+            tr("Worktrees"),
             "layers",
             self.worktrees
                 .iter()
@@ -467,11 +468,11 @@ impl Repo {
         ));
         if let Some(h) = host {
             let rows = h.pulls.iter().filter(|p| m(&p.title) || m(&p.branch) || m(&format!("#{}", p.number))).map(|p| h.row(p)).collect();
-            groups.push(("pulls", "Pull Requests", "git-pull-request", rows));
+            groups.push(("pulls", tr("Pull Requests"), "git-pull-request", rows));
         }
         groups.push((
             "tasks",
-            "Tasks",
+            tr("Tasks"),
             "list-todo",
             cowork.tasks.iter().filter(|t| m(&t.title) || m(&t.id) || m(t.branch.as_deref().unwrap_or(""))).cloned().map(SidebarRow::Task).collect(),
         ));
@@ -483,17 +484,17 @@ impl Repo {
             .filter(|(r, _)| m(&r.branch) || m(&r.title))
             .map(|(r, waiting)| SidebarRow::Review { review: r.clone(), waiting })
             .collect();
-        groups.push(("reviews", "Reviews", "message-square-text", review_rows));
+        groups.push(("reviews", tr("Reviews"), "message-square-text", review_rows));
         groups.push((
             "stashes",
-            "Stashes",
+            tr("Stashes"),
             "archive",
             self.stashes.iter().enumerate().filter(|(_, s)| m(&s.message)).map(|(index, s)| SidebarRow::Stash { index, label: s.message.clone() }).collect(),
         ));
-        groups.push(("tags", "Tags", "tag", self.tags.iter().filter(|t| m(t)).map(|t| SidebarRow::Tag { name: t.clone() }).collect()));
+        groups.push(("tags", tr("Tags"), "tag", self.tags.iter().filter(|t| m(t)).map(|t| SidebarRow::Tag { name: t.clone() }).collect()));
         groups.push((
             "team",
-            "Team",
+            tr("Team"),
             "users",
             cowork
                 .people
@@ -513,7 +514,7 @@ impl Repo {
             out.extend(rows);
         }
         if out.is_empty() {
-            out.push(SidebarRow::Note("No matches"));
+            out.push(SidebarRow::Note(tr("No matches")));
         }
         (out, count)
     }
@@ -659,13 +660,13 @@ pub fn relative(time: i64, short_date: &str) -> String {
         .unwrap_or(0);
     let s = now - time;
     if s < 60 {
-        "now".into()
+        tr("now").into()
     } else if s < 3600 {
-        format!("{}m ago", s / 60)
+        trf("%lldm ago", &[&(s / 60)])
     } else if s < 86_400 {
-        format!("{}h ago", s / 3600)
+        trf("%lldh ago", &[&(s / 3600)])
     } else if s < 7 * 86_400 {
-        format!("{}d ago", s / 86_400)
+        trf("%lldd ago", &[&(s / 86_400)])
     } else {
         short_date.to_string()
     }

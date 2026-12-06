@@ -3,6 +3,7 @@
 //! already notified is remembered per repository under $XDG_STATE_HOME;
 //! new items show as desktop notifications through `notify-send`.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -153,7 +154,7 @@ impl HistoryView {
         let n = self.inbox.unseen();
         div()
             .id("tb-inbox")
-            .tooltip(super::help::help(if n > 0 { format!("Inbox: {n} new") } else { "Inbox".to_string() }, p.dark))
+            .tooltip(super::help::help(if n > 0 { trf("Inbox: %lld new", &[&n]) } else { tr("Inbox").to_string() }, p.dark))
             .relative()
             .p(px(6.))
             .rounded(px(6.))
@@ -196,7 +197,7 @@ impl HistoryView {
             .px(px(m::PANEL_PADDING + 4.))
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Inbox", 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Inbox"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .when(unread > 0, |d| d.child(text(format!("{unread} new"), 11., p.accent).font_weight(FontWeight::MEDIUM)))
             .child(div().flex_1())
             .child(
@@ -209,13 +210,13 @@ impl HistoryView {
                             cx.notify();
                         }))
                     })
-                    .child(text("Mark All as Read", 11., if unread > 0 { p.accent } else { p.tertiary })),
+                    .child(text(tr("Mark All as Read"), 11., if unread > 0 { p.accent } else { p.tertiary })),
             );
         let body = if items.is_empty() {
             div()
                 .h(px(220.))
                 .flex()
-                .child(empty_state("inbox", "Nothing new", Some("Assignments, review requests, @mentions and comments on your things show up here."), p))
+                .child(empty_state("inbox", tr("Nothing new"), Some(tr("Assignments, review requests, @mentions and comments on your things show up here.")), p))
                 .into_any_element()
         } else {
             let mut list = div().flex().flex_col().py(px(4.));
@@ -226,16 +227,16 @@ impl HistoryView {
         };
         let c = &self.cowork;
         let status = if c.syncing {
-            "Syncing…".to_string()
+            tr("Syncing…").to_string()
         } else if c.sync_error.is_some() {
-            "Sync failed".to_string()
+            tr("Sync failed").to_string()
         } else if let Some(t) = c.last_sync {
             let s = t.elapsed().as_secs();
-            if s < 60 { "Synced now".into() } else if s < 3600 { format!("Synced {}m ago", s / 60) } else { format!("Synced {}h ago", s / 3600) }
+            if s < 60 { tr("Synced now").into() } else if s < 3600 { trf("Synced %lldm ago", &[&(s / 60)]) } else { trf("Synced %lldh ago", &[&(s / 3600)]) }
         } else if c.remote.is_none() {
-            "No remote: tasks stay on this computer".into()
+            tr("No remote: tasks stay on this computer").into()
         } else {
-            "Not synced yet".into()
+            tr("Not synced yet").into()
         };
         let can_sync = !c.syncing && c.remote.is_some();
         let footer = div()
@@ -253,7 +254,7 @@ impl HistoryView {
                 div()
                     .id("inbox-sync")
                     .when(can_sync, |d| d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.sync_cowork(cx))))
-                    .child(text("Sync Now", 11., if can_sync { p.accent } else { p.tertiary })),
+                    .child(text(tr("Sync Now"), 11., if can_sync { p.accent } else { p.tertiary })),
             );
         let card = div()
             .id("inbox-card")

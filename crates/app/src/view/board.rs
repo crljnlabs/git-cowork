@@ -2,6 +2,7 @@
 //! the center (History | Board | Reviews). One column per status; cards
 //! drag between and within columns; right-click for Move To, Assign To…
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -211,12 +212,12 @@ impl HistoryView {
                 .gap(px(12.))
                 .child(empty_state(
                     "kanban",
-                    "No tasks yet",
-                    Some("Tasks are stored in this repository on refs/cowork/main and sync with your teammates through the remote."),
+                    tr("No tasks yet"),
+                    Some(tr("Tasks are stored in this repository on refs/cowork/main and sync with your teammates through the remote.")),
                     p,
                 ))
                 .child(
-                    primary_button("board-first", "Create First Task", None, p.accent, p)
+                    primary_button("board-first", tr("Create First Task"), None, p.accent, p)
                         .on_click(cx.listener(|this, _, window, cx| this.new_task_sheet(TaskStatus::Todo, window, cx))),
                 )
                 .into_any_element()
@@ -235,9 +236,9 @@ impl HistoryView {
 
     fn board_header(&self, data: &BoardData, p: &Palette, cx: &mut Context<Self>) -> Div {
         let who = match self.board.assignee.as_str() {
-            "" => "Everyone".to_string(),
-            "me" => "Mine".to_string(),
-            "unassigned" => "Unassigned".to_string(),
+            "" => tr("Everyone").to_string(),
+            "me" => tr("Mine").to_string(),
+            "unassigned" => tr("Unassigned").to_string(),
             email => self.cowork.person(Some(email)).map(|m| display_name(&m)).unwrap_or_else(|| email.to_string()),
         };
         let filtered = !self.board.assignee.is_empty();
@@ -253,7 +254,7 @@ impl HistoryView {
             .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Tasks", 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Tasks"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(text(data.visible.to_string(), 11., p.secondary).mr(px(4.)))
             .child(
                 div()
@@ -294,14 +295,14 @@ impl HistoryView {
                     })
                     .child(icon("tag", 11., if label_on { p.accent } else { p.secondary }))
                     .child(
-                        text(self.board.label.clone().unwrap_or_else(|| "Labels".into()), 11., if label_on { p.readable_tint(p.accent) } else { p.text })
+                        text(self.board.label.clone().unwrap_or_else(|| tr("Labels").into()), 11., if label_on { p.readable_tint(p.accent) } else { p.text })
                             .font_weight(FontWeight::MEDIUM),
                     )
                     .child(icon("chevron-down", 10., p.secondary)),
             )
             .child(div().flex_1())
             .child(
-                primary_button("board-new", "New Task", Some("plus"), p.accent, p)
+                primary_button("board-new", tr("New Task"), Some("plus"), p.accent, p)
                     .on_click(cx.listener(|this, _, window, cx| this.new_task_sheet(TaskStatus::Todo, window, cx))),
             )
     }
@@ -312,9 +313,9 @@ impl HistoryView {
             this.board.assignee = v;
             cx.notify();
         };
-        let mut people = vec![MenuItem::new("Unassigned", set("unassigned".into())).checked(cur == "unassigned")];
+        let mut people = vec![MenuItem::new(tr("Unassigned"), set("unassigned".into())).checked(cur == "unassigned")];
         if !self.cowork.me.email.is_empty() {
-            people.push(MenuItem::new(format!("Me ({})", display_name(&self.cowork.me)), set("me".into())).checked(cur == "me"));
+            people.push(MenuItem::new(trf("Me (%@)", &[&display_name(&self.cowork.me)]), set("me".into())).checked(cur == "me"));
         }
         let others: Vec<MenuItem> = self
             .cowork
@@ -325,12 +326,12 @@ impl HistoryView {
                 MenuItem::new(display_name(&o), set(id.clone())).checked(cur == id)
             })
             .collect();
-        sections(vec![vec![MenuItem::new("Everyone", set(String::new())).checked(cur.is_empty())], people, others])
+        sections(vec![vec![MenuItem::new(tr("Everyone"), set(String::new())).checked(cur.is_empty())], people, others])
     }
 
     fn label_filter_menu(&self, labels: &[String]) -> Vec<MenuItem> {
         let cur = self.board.label.clone();
-        let all = vec![MenuItem::new("All Labels", |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+        let all = vec![MenuItem::new(tr("All Labels"), |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
             this.board.label = None;
             cx.notify();
         })];
@@ -362,7 +363,7 @@ impl HistoryView {
             .pl(px(8. + CARD_PADDING))
             .pr(px(4.))
             .child(div().w(px(14.)).flex().justify_center().child(icon(ic, 13., color)))
-            .child(text(status.title(), 13., p.text).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap())
+            .child(text(tr(status.title()), 13., p.text).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap())
             .child(text(all.len().to_string(), 11., p.secondary))
             .child(div().flex_1())
             .child(
@@ -383,7 +384,7 @@ impl HistoryView {
             cards = cards.child(self.board_card(t, i, data, w - 16., p, cx));
         }
         if status == TaskStatus::Done && all.len() > DONE_LIMIT {
-            let label = if self.board.show_all_done { "Show fewer".to_string() } else { format!("Show all {}", all.len()) };
+            let label = if self.board.show_all_done { tr("Show fewer").to_string() } else { trf("Show all %lld", &[&all.len()]) };
             cards = cards.child(
                 div()
                     .id("done-all")
@@ -541,7 +542,7 @@ impl HistoryView {
             .into_iter()
             .map(|s| {
                 let id = t.id.clone();
-                MenuItem::new(s.title(), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.move_task(&id, s, cx))
+                MenuItem::new(tr(s.title()), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.move_task(&id, s, cx))
                     .checked(s == t.status)
             })
             .collect();
@@ -550,11 +551,11 @@ impl HistoryView {
             let id = t.id.clone();
             move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.assign_task(&id, email, cx)
         };
-        let mut people = vec![MenuItem::new("Unassigned", assign(None)).checked(cur.is_none())];
+        let mut people = vec![MenuItem::new(tr("Unassigned"), assign(None)).checked(cur.is_none())];
         if !self.cowork.me.email.is_empty() {
             let me = self.cowork.me.clone();
             people.push(
-                MenuItem::new(format!("Me ({})", display_name(&me)), assign(Some(me.email.clone()))).checked(cur.as_deref() == Some(me.id().as_str())),
+                MenuItem::new(trf("Me (%@)", &[&display_name(&me)]), assign(Some(me.email.clone()))).checked(cur.as_deref() == Some(me.id().as_str())),
             );
         }
         let others: Vec<MenuItem> = self
@@ -567,13 +568,13 @@ impl HistoryView {
         let del = t.id.clone();
         sections(vec![
             vec![
-                MenuItem::Submenu { title: "Move To".into(), items: moves },
-                MenuItem::Submenu { title: "Assign To".into(), items: sections(vec![people, others]) },
+                MenuItem::Submenu { title: tr("Move To").into(), items: moves },
+                MenuItem::Submenu { title: tr("Assign To").into(), items: sections(vec![people, others]) },
             ],
-            vec![MenuItem::new("Copy ID", move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+            vec![MenuItem::new(tr("Copy ID"), move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_id))
             })],
-            vec![MenuItem::new("Delete…", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.confirm_delete_task(&del, cx))],
+            vec![MenuItem::new(tr("Delete…"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.confirm_delete_task(&del, cx))],
         ])
     }
 
@@ -583,14 +584,14 @@ impl HistoryView {
         let n = self.cowork.comments_on(&t.comment_parent()).len();
         let extra = match n {
             0 => String::new(),
-            1 => " and its comment".to_string(),
-            n => format!(" and its {n} comments"),
+            1 => tr(" and its comment").to_string(),
+            n => trf(" and its %lld comments", &[&n]),
         };
         let id = t.id.clone();
         self.ask(
-            format!("Delete {}?", t.id),
-            format!("“{}”{extra} will be removed for everyone on the next sync.", t.title),
-            "Delete",
+            trf("Delete %@?", &[&t.id]),
+            trf("“%@”%@ will be removed for everyone on the next sync.", &[&t.title, &extra]),
+            tr("Delete"),
             move |this, _, cx| {
                 if this.cowork_selection == Some(CoworkSelection::Task(id.clone())) {
                     this.cowork_selection = None;
@@ -666,22 +667,22 @@ impl HistoryView {
             .gap(px(8.))
             .bg(p.content)
             .child(icon("columns-3", 34., p.tertiary))
-            .child(text("No task selected", 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text("Pick a card to see its details and comments.", 13., p.secondary))
+            .child(text(tr("No task selected"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Pick a card to see its details and comments."), 13., p.secondary))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .mt(px(8.))
-                    .child(text("New task", 13., p.secondary))
+                    .child(text(tr("New task"), 13., p.secondary))
                     .child(
                         div()
                             .px(px(4.))
                             .rounded(px(4.))
                             .border_1()
                             .border_color(p.separator)
-                            .child(text("Ctrl+Shift+T", 11., p.secondary)),
+                            .child(text(tr("Ctrl+Shift+T"), 11., p.secondary)),
                     ),
             )
             .into_any_element()

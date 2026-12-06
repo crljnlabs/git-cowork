@@ -3,6 +3,7 @@
 //! a remote. Without accounts (not ported), a pull request is always made on
 //! the host's page. Self-hosted servers' kinds come from Settings.
 
+use git_cowork_core::i18n::{tr, trf};
 use gpui_kit::*;
 
 use git_cowork_core::host::HostPull;
@@ -50,7 +51,7 @@ impl HistoryView {
         let term = l.pull_request_term();
         let on_default = remote.is_none() || remote.map(str::to_string) == self.default_remote();
         if on_default && let Some(pull) = self.menu_pull(branch) {
-            return pull.web_url.clone().map(|u| vec![browse_item(format!("Open {term} #{} on {}", pull.number, l.host), u)]).unwrap_or_default();
+            return pull.web_url.clone().map(|u| vec![browse_item(trf("Open %@ #%lld on %@", &[&term, &pull.number, &l.host]), u)]).unwrap_or_default();
         }
         let base = self.base_branch_name();
         if branch == base {
@@ -59,12 +60,12 @@ impl HistoryView {
         if self.can_create_pull(remote) {
             return vec![self.create_pull_item(branch, term)];
         }
-        vec![browse_item(format!("Create {term} on {}", l.host), l.new_pull_request_url(branch, Some(&base)))]
+        vec![browse_item(trf("Create %@ on %@", &[&term, &l.host]), l.new_pull_request_url(branch, Some(&base)))]
     }
 
     fn create_pull_item(&self, branch: &str, term: &str) -> MenuItem {
         let b = branch.to_string();
-        MenuItem::new(format!("Create {term}…"), move |this, window, cx| this.open_sheet(SheetKind::CreatePull { branch: b.clone() }, window, cx))
+        MenuItem::new(trf("Create %@…", &[&term]), move |this, window, cx| this.open_sheet(SheetKind::CreatePull { branch: b.clone() }, window, cx))
     }
 
     /// The history menu's pull request item: open it, or create one in the app.
@@ -72,7 +73,7 @@ impl HistoryView {
         let Some(l) = self.links(None) else { return Vec::new() };
         let term = l.pull_request_term();
         if let Some(pull) = self.menu_pull(branch) {
-            return pull.web_url.clone().map(|u| vec![browse_item(format!("Open {term} #{} on {}", pull.number, l.host), u)]).unwrap_or_default();
+            return pull.web_url.clone().map(|u| vec![browse_item(trf("Open %@ #%lld on %@", &[&term, &pull.number, &l.host]), u)]).unwrap_or_default();
         }
         if branch != self.base_branch_name() && self.can_create_pull(None) {
             return vec![self.create_pull_item(branch, term)];
@@ -84,7 +85,7 @@ impl HistoryView {
     pub(super) fn copy_pull_items(&self, branch: &str) -> Vec<MenuItem> {
         let Some(l) = self.links(None) else { return Vec::new() };
         let Some(pull) = self.menu_pull(branch) else { return Vec::new() };
-        pull.web_url.clone().map(|u| vec![copy_link_item(format!("Copy Link to {} #{}", l.pull_request_term(), pull.number), u)]).unwrap_or_default()
+        pull.web_url.clone().map(|u| vec![copy_link_item(trf("Copy Link to %@ #%lld", &[&l.pull_request_term(), &pull.number]), u)]).unwrap_or_default()
     }
 
     /// SidebarMenu.pullMenu: open it, check out or open its branch, copy its link.
@@ -93,34 +94,34 @@ impl HistoryView {
         let Some(l) = self.links(None) else { return Vec::new() };
         let mut first = Vec::new();
         if let Some(u) = pull.web_url.clone() {
-            first.push(browse_item(format!("Open on {}", l.host), u));
+            first.push(browse_item(trf("Open on %@", &[&l.host]), u));
         }
         // Only by a ref that exists: the name comes from the host.
         if !pull.is_from_fork {
             let b = pull.branch.clone();
             if let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(b.as_str()) && w.path != self.repo.path) {
                 let path = wt.path.clone();
-                first.push(MenuItem::new(format!("Open Worktree for {b}"), move |this, _, cx| this.open_worktree_here(path.clone(), cx)));
+                first.push(MenuItem::new(trf("Open Worktree for %@", &[&b]), move |this, _, cx| this.open_worktree_here(path.clone(), cx)));
             } else if self.repo.locals.contains(&b) {
                 if self.repo.status.branch.as_deref() != Some(b.as_str()) {
                     let n = b.clone();
-                    first.push(MenuItem::new(format!("Checkout {b}"), move |this, window, cx| this.checkout_local(n.clone(), window, cx)));
+                    first.push(MenuItem::new(trf("Checkout %@", &[&b]), move |this, window, cx| this.checkout_local(n.clone(), window, cx)));
                 }
             } else if let Some(r) = self.repo.remotes.iter().find(|r| git_cowork_core::names::split_remote(r, &self.repo.remote_names).is_some_and(|(_, n)| n == b)) {
                 let r = r.clone();
-                first.push(MenuItem::new(format!("Checkout {b}"), move |this, window, cx| this.checkout_remote(r.clone(), window, cx)));
+                first.push(MenuItem::new(trf("Checkout %@", &[&b]), move |this, window, cx| this.checkout_remote(r.clone(), window, cx)));
             }
         }
         let mut copy = Vec::new();
         if let Some(u) = pull.web_url {
-            copy.push(copy_link_item("Copy Link".into(), u));
+            copy.push(copy_link_item(tr("Copy Link").into(), u));
         }
         super::menu::sections(vec![first, copy])
     }
 
     /// branchLink: "Open Branch on github.com".
     pub(super) fn branch_link_items(&self, branch: &str, remote: Option<&str>) -> Vec<MenuItem> {
-        self.links(remote).map(|l| vec![browse_item(format!("Open Branch on {}", l.host), l.branch_url(branch))]).unwrap_or_default()
+        self.links(remote).map(|l| vec![browse_item(trf("Open Branch on %@", &[&l.host]), l.branch_url(branch))]).unwrap_or_default()
     }
 
     /// SidebarMenu.cowork(branch:): "Request Review…" and "Open Task CW-…"
@@ -130,7 +131,7 @@ impl HistoryView {
         let mut items = vec![MenuItem::new(request_title, move |this, window, cx| this.open_sheet(SheetKind::RequestReview { branch: b.clone() }, window, cx))];
         for t in self.cowork.snapshot.tasks.iter().filter(|t| git_cowork_core::names::linked_branch(t) == Some(branch)) {
             let id = t.id.clone();
-            items.push(MenuItem::new(format!("Open Task {id}"), move |this, _, cx| this.show_task(&id, cx)));
+            items.push(MenuItem::new(trf("Open Task %@", &[&id]), move |this, _, cx| this.show_task(&id, cx)));
         }
         items
     }

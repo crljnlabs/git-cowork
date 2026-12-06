@@ -3,6 +3,7 @@
 //! once (optimistic) and are written as commits in the background, one at a
 //! time; after each write the ref is synced with the remote.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -294,7 +295,7 @@ impl HistoryView {
                 this.cowork.last_sync = Some(Instant::now());
                 this.cowork.sync_error = match result {
                     Ok(true) => None,
-                    Ok(false) => Some("Couldn't push cowork changes: the remote kept moving. Will retry.".into()),
+                    Ok(false) => Some(tr("Couldn't push cowork changes: the remote kept moving. Will retry.").into()),
                     Err(e) => Some(e.0),
                 };
                 if std::mem::take(&mut this.cowork.sync_again) {
@@ -387,30 +388,32 @@ impl HistoryView {
     pub(super) fn cowork_sync_status(&self, p: &crate::theme::Palette, cx: &mut Context<Self>) -> impl IntoElement {
         use super::{icon, text};
         let c = &self.cowork;
+        let mut when_synced = String::new();
         let (ic, color, label) = if c.syncing {
-            ("loader-circle", p.tertiary, "Syncing tasks…".to_string())
+            ("loader-circle", p.tertiary, tr("Syncing tasks…").to_string())
         } else if c.sync_error.is_some() {
-            ("triangle-alert", p.modified, "Task sync failed".to_string())
+            ("triangle-alert", p.modified, tr("Task sync failed").to_string())
         } else if let Some(t) = c.last_sync {
             let ago = t.elapsed().as_secs();
             let when = match ago {
-                0..60 => "now".to_string(),
-                60..3600 => format!("{}m ago", ago / 60),
-                3600..86_400 => format!("{}h ago", ago / 3600),
-                _ => format!("{}d ago", ago / 86_400),
+                0..60 => tr("now").to_string(),
+                60..3600 => trf("%lldm ago", &[&(ago / 60)]),
+                3600..86_400 => trf("%lldh ago", &[&(ago / 3600)]),
+                _ => trf("%lldd ago", &[&(ago / 86_400)]),
             };
-            ("refresh-cw", p.tertiary, format!("Tasks synced {when}"))
+            when_synced = when.clone();
+            ("refresh-cw", p.tertiary, trf("Tasks synced %@", &[&when]))
         } else {
-            ("refresh-cw", p.tertiary, "Tasks not synced".to_string())
+            ("refresh-cw", p.tertiary, tr("Tasks not synced").to_string())
         };
         let syncing = c.syncing;
         // StatusBar.help(store), whole sentences.
         let help = match (&c.sync_error, &c.remote, c.last_sync.is_some()) {
-            (Some(e), _, _) => format!("Task sync failed: {e}\nClick to try again."),
-            (None, Some(r), true) => format!("Tasks and reviews synced with {r} ({}). Click to sync now.", label.trim_start_matches("Tasks synced ")),
-            (None, None, true) => "Tasks and reviews saved. No remote: tasks stay on this computer.".to_string(),
-            (None, Some(r), false) => format!("Sync tasks and reviews with {r} now"),
-            (None, None, false) => "No remote: tasks stay on this computer".to_string(),
+            (Some(e), _, _) => trf("Task sync failed: %@\nClick to try again.", &[&e]),
+            (None, Some(r), true) => trf("Tasks and reviews synced with %@ (%@). Click to sync now.", &[&r, &when_synced]),
+            (None, None, true) => tr("Tasks and reviews saved. No remote: tasks stay on this computer.").to_string(),
+            (None, Some(r), false) => trf("Sync tasks and reviews with %@ now", &[&r]),
+            (None, None, false) => tr("No remote: tasks stay on this computer").to_string(),
         };
         div()
             .id("cowork-sync")

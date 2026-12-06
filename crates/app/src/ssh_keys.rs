@@ -9,6 +9,7 @@
 //! Mac, which uses Apple's `UseKeychain`: ssh in the terminal can't use the
 //! key, so there is no "SSH Host Entry…".
 
+use git_cowork_core::i18n::{tr, trf};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -43,7 +44,7 @@ pub fn planned_path(account: &HostAccount) -> Option<String> {
 /// 32 random bytes as hex: long, and nothing ssh-keygen could trip over.
 fn new_passphrase() -> Result<String, KeyError> {
     let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| KeyError::new(format!("Couldn't make a passphrase: {e}")))?;
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| KeyError::new(trf("Couldn't make a passphrase: %@", &[&e])))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -60,7 +61,7 @@ fn run(tool: &str, args: &[&str], input: &[u8]) -> (bool, String) {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn();
-    let Ok(mut child) = child else { return (false, format!("{tool} couldn't be started.")) };
+    let Ok(mut child) = child else { return (false, trf("%@ couldn't be started.", &[&tool])) };
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input);
     }
@@ -102,21 +103,18 @@ pub fn create(account: &HostAccount) -> Result<String, KeyError> {
     let version = Command::new("ssh").arg("-V").output().map(|o| String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout)).unwrap_or_default();
     if !ssh_key::askpass_require_supported(&version) {
         let found = version.trim();
-        return Err(KeyError::new(format!(
-            "SSH keys need OpenSSH 8.4 or later (for SSH_ASKPASS_REQUIRE). Found: {}",
-            if found.is_empty() { "no ssh" } else { found }
-        )));
+        return Err(KeyError::new(trf("SSH keys need OpenSSH 8.4 or later (for SSH_ASKPASS_REQUIRE). Found: %@", &[&if found.is_empty() { "no ssh" } else { found }])));
     }
-    let dir = ssh_dir().ok_or_else(|| KeyError::new("No home folder (HOME isn't set)."))?;
+    let dir = ssh_dir().ok_or_else(|| KeyError::new(tr("No home folder (HOME isn't set).")))?;
     if !dir.exists() {
         use std::os::unix::fs::DirBuilderExt;
         let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
     }
-    let path = planned_path(account).ok_or_else(|| KeyError::new("Couldn't find a free file name for the key in ~/.ssh."))?;
+    let path = planned_path(account).ok_or_else(|| KeyError::new(tr("Couldn't find a free file name for the key in ~/.ssh.")))?;
     // ssh shows at most 100 bytes of the path when it asks for the
     // passphrase; git-cowork couldn't tell a longer one from another key.
     if path.len() > 100 {
-        return Err(KeyError::new(format!("The key's path is too long for ssh to name it in full ({path}). git-cowork needs a home folder path under about 60 characters.")));
+        return Err(KeyError::new(trf("The key's path is too long for ssh to name it in full (%@). git-cowork needs a home folder path under about 60 characters.", &[&path])));
     }
 
     // 1. Make the key. ssh-keygen won't replace a file that appeared meanwhile.
@@ -130,13 +128,13 @@ pub fn create(account: &HostAccount) -> Result<String, KeyError> {
         if ok {
             remove_files(&path); // never delete a file ssh-keygen refused to replace
         }
-        return Err(KeyError::new(format!("ssh-keygen failed: {}", if err.is_empty() { "no key was written".to_string() } else { err })));
+        return Err(KeyError::new(trf("ssh-keygen failed: %@", &[&if err.is_empty() { tr("no key was written").to_string() } else { err }])));
     };
     // 2. The key must not open without the passphrase.
     let (opens_empty, _) = run("ssh-keygen", &["-y", "-P", "", "-f", &path], b"");
     if opens_empty {
         remove_files(&path);
-        return Err(KeyError::new("ssh-keygen wrote the key without a passphrase, so it was removed."));
+        return Err(KeyError::new(tr("ssh-keygen wrote the key without a passphrase, so it was removed.")));
     }
     // 3. The passphrase into the keyring, where git-cowork's askpass finds it.
     if let Err(e) = accounts::store_ssh_passphrase(&path, &passphrase) {
@@ -157,23 +155,23 @@ pub fn create(account: &HostAccount) -> Result<String, KeyError> {
 fn upload(public_key: &str, account: &HostAccount, token: &str) -> Result<(), KeyError> {
     let title = ssh_key::title(&machine_name());
     let (Some(scope), Some(request)) = (account.kind.ssh_key_scope(), host::add_ssh_key_request(account.kind, &account.host, token, &title, public_key)) else {
-        return Err(KeyError::new(format!("{} servers can't take an SSH key from git-cowork.", accounts::kind_title(account.kind))));
+        return Err(KeyError::new(trf("%@ servers can't take an SSH key from git-cowork.", &[&accounts::kind_title(account.kind)])));
     };
-    let r = crate::net::send(&request).map_err(|e| KeyError::new(format!("Couldn't reach {}: {e}", account.host)))?;
+    let r = crate::net::send(&request).map_err(|e| KeyError::new(trf("Couldn't reach %@: %@", &[&account.host, &e])))?;
     match host::parse_add_ssh_key(r.status, &r.body, account.kind, r.header("x-oauth-scopes")) {
         AddKeyResult::Added => Ok(()),
         AddKeyResult::MissingScope => {
             let fix = if account.method == AuthMethod::Oauth {
-                "Sign in again to allow it.".to_string()
+                tr("Sign in again to allow it.").to_string()
             } else if account.method == AuthMethod::GhCli {
-                format!("Run gh auth refresh --hostname {} --scopes admin:public_key in a terminal, then try again.", account.host)
+                trf("Run gh auth refresh --hostname %@ --scopes admin:public_key in a terminal, then try again.", &[&account.host])
             } else {
-                format!("Make a new token with the scopes {} and add it with Add Token.", accounts::scopes_hint(account.kind))
+                trf("Make a new token with the scopes %@ and add it with Add Token.", &[&accounts::scopes_hint(account.kind)])
             };
-            Err(KeyError { message: format!("Your sign-in on {} isn't allowed to add SSH keys (needs the {scope} scope). {fix}", account.host), needs_sign_in: true })
+            Err(KeyError { message: trf("Your sign-in on %@ isn't allowed to add SSH keys (needs the %@ scope). %@", &[&account.host, &scope, &fix]), needs_sign_in: true })
         }
         AddKeyResult::SignedOut => Err(KeyError { message: accounts::token_rejected(&account.host), needs_sign_in: true }),
-        AddKeyResult::Failed(reason) => Err(KeyError::new(format!("{} didn't add the key: {reason}", account.host))),
+        AddKeyResult::Failed(reason) => Err(KeyError::new(trf("%@ didn't add the key: %@", &[&account.host, &reason]))),
     }
 }
 

@@ -1,6 +1,7 @@
 //! CommandLogView.swift: every git command the app ran that changed
 //! something, with its output; and the status bar's "what's running".
 
+use git_cowork_core::i18n::tr;
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
@@ -83,7 +84,7 @@ impl HistoryView {
             .px(px(m::PANEL_PADDING))
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Command log", 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Command log"), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
             .child(text(entries.len().to_string(), 11., p.tertiary))
             .child(div().flex_1())
             .child(
@@ -104,7 +105,7 @@ impl HistoryView {
                             .when(!only, |d| d.border_1().border_color(p.tertiary))
                             .when(only, |d| d.child(icon("check", 10., theme::white(1., 1.)))),
                     )
-                    .child(text("This worktree only", 11., p.text))
+                    .child(text(tr("This worktree only"), 11., p.text))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.log_this_worktree_only = !this.log_this_worktree_only;
                         cx.notify();
@@ -115,14 +116,14 @@ impl HistoryView {
                     .id("log-clear")
                     .ml(px(8.))
                     .cursor_pointer()
-                    .child(text("Clear", 11., p.accent))
+                    .child(text(tr("Clear"), 11., p.accent))
                     .on_click(cx.listener(|_, _, _, cx| {
                         log::clear();
                         cx.notify();
                     })),
             );
         let body: AnyElement = if entries.is_empty() {
-            empty_state("square-terminal", "No commands yet", Some("Fetch, push, commit and other actions show up here with git's output."), p).into_any_element()
+            empty_state("square-terminal", tr("No commands yet"), Some(tr("Fetch, push, commit and other actions show up here with git's output.")), p).into_any_element()
         } else {
             let mut list = div().id("log-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).py(px(4.));
             for e in entries.iter() {

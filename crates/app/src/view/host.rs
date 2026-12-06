@@ -7,6 +7,7 @@
 //! GIT_COWORK_DEBUG_HOST=1 fills in the Mac's sample data
 //! (DebugSnapshot.applyHostDemo) and never asks.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -312,11 +313,11 @@ impl HostStatus {
         cx.background_executor().spawn(async move {
             let token = accounts::tokens(&acc)?.ok_or_else(|| accounts::no_token(&acc.host))?.access;
             let request = api::create_release_request(acc.kind, &acc.host, &path, &token, &tag, &title, &notes, draft, prerelease)
-                .ok_or_else(|| format!("{path} isn't a repository path {} can use.", acc.host))?;
-            let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {}: {e}", acc.host))?;
+                .ok_or_else(|| trf("%@ isn't a repository path %@ can use.", &[&path, &acc.host]))?;
+            let r = crate::net::send(&request).map_err(|e| trf("Couldn't reach %@: %@", &[&acc.host, &e]))?;
             match api::parse_created_release(r.status, &r.body, acc.kind) {
                 api::CreateReleaseResult::Created(page) => Ok(page),
-                api::CreateReleaseResult::AlreadyExists => Err(format!("{tag} already has a release on {host}.")),
+                api::CreateReleaseResult::AlreadyExists => Err(trf("%@ already has a release on %@.", &[&tag, &host])),
                 api::CreateReleaseResult::SignedOut => Err(accounts::token_rejected(&acc.host)),
                 api::CreateReleaseResult::Failed(m) => Err(m),
             }
@@ -337,8 +338,8 @@ impl HostStatus {
                 .spawn(async move {
                     let token = accounts::tokens(&acc)?.ok_or_else(|| accounts::no_token(&acc.host))?.access;
                     let request = api::create_pull_request(acc.kind, &acc.host, &path, &token, &title, &description, &branch, &base, draft)
-                        .ok_or_else(|| format!("{path} isn't a repository path {} can use.", acc.host))?;
-                    let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {}: {e}", acc.host))?;
+                        .ok_or_else(|| trf("%@ isn't a repository path %@ can use.", &[&path, &acc.host]))?;
+                    let r = crate::net::send(&request).map_err(|e| trf("Couldn't reach %@: %@", &[&acc.host, &e]))?;
                     match api::parse_created_pull(r.status, &r.body, acc.kind) {
                         CreatePullResult::Created(p) => Ok(p),
                         CreatePullResult::SignedOut => Err(accounts::token_rejected(&acc.host)),
@@ -368,7 +369,7 @@ fn fetch_pulls(account: &HostAccount, path: &str, token: &str) -> Result<Option<
         if pages >= api::MAX_PULL_PAGES {
             break;
         }
-        let resp = crate::net::send(&r).map_err(|e| Problem(format!("Couldn't reach {host}: {e}"), false))?;
+        let resp = crate::net::send(&r).map_err(|e| Problem(trf("Couldn't reach %@: %@", &[&host, &e]), false))?;
         if resp.status == 401 {
             return Err(Problem(accounts::token_rejected(host), true));
         }
@@ -377,7 +378,7 @@ fn fetch_pulls(account: &HostAccount, path: &str, token: &str) -> Result<Option<
         }
         let page = (200..300).contains(&resp.status).then(|| api::parse_pulls(&resp.body, kind)).flatten();
         let Some(page) = page else {
-            let msg = api::error_message(&resp.body).unwrap_or_else(|| format!("{host} didn't return a list (HTTP {}).", resp.status));
+            let msg = api::error_message(&resp.body).unwrap_or_else(|| trf("%@ didn't return a list (HTTP %lld).", &[&host, &resp.status]));
             return Err(Problem(msg, false));
         };
         found.extend(page);
@@ -470,9 +471,9 @@ pub fn demo_data(branches: &[(String, String, String)], base: &str, base_tip: Op
 /// filled SF Symbols.
 pub fn ci_style(s: CIState, p: &Palette) -> (&'static str, Rgba, &'static str) {
     match s {
-        CIState::Success => ("circle-check", p.added, "Passed"),
-        CIState::Failure => ("circle-x", p.deleted, "Failed"),
-        CIState::Pending => ("clock", p.modified, "Running"),
+        CIState::Success => ("circle-check", p.added, tr("Passed")),
+        CIState::Failure => ("circle-x", p.deleted, tr("Failed")),
+        CIState::Pending => ("clock", p.modified, tr("Running")),
     }
 }
 
@@ -578,7 +579,7 @@ impl HistoryView {
                 let (ic, c) = cowork_parts::status_style(t.status);
                 let id = t.id.clone();
                 rows.push(
-                    row(format!("link-task-{}", t.id).into(), "Task", cowork_parts::chip(t.status.title(), Some(ic), c, p), Some(t.id.clone()), t.title.clone(), format!("Show {} on the board", t.id), p)
+                    row(format!("link-task-{}", t.id).into(), tr("Task"), cowork_parts::chip(tr(t.status.title()), Some(ic), c, p), Some(t.id.clone()), t.title.clone(), trf("Show %@ on the board", &[&t.id]), p)
                         .on_click(cx.listener(move |this, _, _, cx| this.show_task(&id, cx)))
                         .into_any_element(),
                 );
@@ -587,7 +588,7 @@ impl HistoryView {
                 let (ic, c, title) = cowork_parts::verdict_style(r.overall(), p);
                 let id = r.id.clone();
                 rows.push(
-                    row(format!("link-review-{}", r.id).into(), "Review", cowork_parts::chip(title, Some(ic), c, p), None, r.title.clone(), format!("Show the review of {}", r.branch), p)
+                    row(format!("link-review-{}", r.id).into(), tr("Review"), cowork_parts::chip(title, Some(ic), c, p), None, r.title.clone(), trf("Show the review of %@", &[&r.branch]), p)
                         .on_click(cx.listener(move |this, _, _, cx| this.show_review(&id, cx)))
                         .into_any_element(),
                 );
@@ -595,12 +596,12 @@ impl HistoryView {
         }
         if let Some(h) = &self.host {
             let h = h.read(cx);
-            let open_on = format!("Open on {}", h.links.host);
+            let open_on = trf("Open on %@", &[&h.links.host]);
             let mut pulls: Vec<&HostPull> = branches.iter().filter_map(|b| h.pull_for_branch(b)).collect();
             pulls.sort_by_key(|pl| pl.number);
             pulls.dedup_by_key(|pl| pl.number);
             for pl in pulls {
-                let chip = if pl.is_draft { cowork_parts::chip("Draft", Some("pencil"), p.secondary, p) } else { cowork_parts::chip("Open", Some("circle"), p.accent, p) };
+                let chip = if pl.is_draft { cowork_parts::chip(tr("Draft"), Some("pencil"), p.secondary, p) } else { cowork_parts::chip(tr("Open"), Some("circle"), p.accent, p) };
                 let url = pl.web_url.clone();
                 rows.push(
                     row(format!("link-pull-{}", pl.number).into(), if h.is_gitlab() { "MR" } else { "PR" }, chip, Some(format!("#{}", pl.number)), pl.title.clone(), open_on.clone(), p)
@@ -619,7 +620,7 @@ impl HistoryView {
                 let open: Vec<&CICheck> = result.checks.iter().filter(|ch| ch.state != CIState::Success).collect();
                 let target = open.first().and_then(|ch| ch.url.clone()).unwrap_or_else(|| h.links.commit_url(sha));
                 rows.push(
-                    row("link-ci".into(), "CI", cowork_parts::chip(title, Some(ic), c, p), None, ci_summary(result), open_on.clone(), p)
+                    row("link-ci".into(), tr("CI"), cowork_parts::chip(title, Some(ic), c, p), None, ci_summary(result), open_on.clone(), p)
                         .on_click(move |_, _, _| {
                             let _ = crate::external::open(&target);
                         })

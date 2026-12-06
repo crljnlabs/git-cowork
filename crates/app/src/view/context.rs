@@ -4,6 +4,7 @@
 //! copying, removing). One branch shares the sections with the commit;
 //! several get a submenu each.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::prelude::*;
@@ -91,7 +92,7 @@ impl HistoryView {
             self.open_worktree_here(path, cx);
             return;
         }
-        self.undoable("Checkout", move |root| branch::checkout_local(root, &name), window, cx);
+        self.undoable(tr("Checkout"), move |root| branch::checkout_local(root, &name), window, cx);
     }
 
     pub(super) fn checkout_remote(&mut self, remote_ref: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -101,7 +102,7 @@ impl HistoryView {
             return;
         }
         let exists = self.repo.locals.contains(&local);
-        self.undoable("Checkout", move |root| branch::checkout_remote(root, &remote_ref, &local, exists), window, cx);
+        self.undoable(tr("Checkout"), move |root| branch::checkout_remote(root, &remote_ref, &local, exists), window, cx);
     }
 
     /// RepoActions.pull(branch:from:): the checked-out one pulls as the
@@ -121,7 +122,7 @@ impl HistoryView {
         let on_it = self.repo.status.branch.as_deref() == Some(local.as_str());
         let (l2, r2) = (local.clone(), remote.clone());
         self.run_git(
-            "Pull",
+            tr("Pull"),
             Refresh::All,
             move |root| {
                 let undo = if on_it { None } else { branch::checkout_local(root, &l2)? };
@@ -135,12 +136,12 @@ impl HistoryView {
                 match pulled {
                     Ok(git_cowork_core::remote::PullResult::Diverged { ahead, behind }) => this.ask_merge_or_rebase(&remote_ref, Some((remote_ref.clone(), local.clone())), ahead, behind, cx),
                     Ok(git_cowork_core::remote::PullResult::UpstreamGone) => this.inform(
-                        format!("{remote_ref} doesn't exist anymore"),
-                        "It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.".into(),
+                        trf("%@ doesn't exist anymore", &[&remote_ref]),
+                        tr("It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.").into(),
                         cx,
                     ),
                     Ok(_) => {}
-                    Err(e) => this.report("Pull", e, cx),
+                    Err(e) => this.report(tr("Pull"), e, cx),
                 }
             },
             window,
@@ -156,7 +157,7 @@ impl HistoryView {
         let Some((remote, b)) = names::split_remote(&source, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string())) else { return };
         let (l2, s2) = (local.clone(), source.clone());
         self.run_git(
-            "Pull",
+            tr("Pull"),
             Refresh::All,
             move |root| match branch::pull_other(root, &remote, &b, &l2) {
                 Ok(()) => Ok(None),
@@ -173,18 +174,16 @@ impl HistoryView {
                 if let Some(Some((ahead, behind))) = r {
                     let l3 = local.clone();
                     this.alert(
-                        format!("{local} and {source} both have new commits"),
-                        format!(
-                            "{local} has {ahead} commits that {source} doesn't, and {source} has {behind} new ones. That needs a merge or a rebase, which only works on the checked-out branch. Check out {local} to choose one."
-                        ),
+                        trf("%@ and %@ both have new commits", &[&local, &source]),
+                        trf("%@ has %lld commits that %@ doesn't, and %@ has %lld new ones. That needs a merge or a rebase, which only works on the checked-out branch. Check out %@ to choose one.", &[&local, &ahead, &source, &source, &behind, &local]),
                         None,
                         vec![
-                            AlertButton::cancel("Cancel"),
-                            AlertButton::new(format!("Checkout {local}"), Role::Primary, move |this, window, cx| {
+                            AlertButton::cancel(tr("Cancel")),
+                            AlertButton::new(trf("Checkout %@", &[&local]), Role::Primary, move |this, window, cx| {
                                 // Then catch up with the remote branch, where merge or rebase can run.
                                 let l4 = l3.clone();
                                 this.run_git(
-                                    "Checkout",
+                                    tr("Checkout"),
                                     Refresh::All,
                                     move |root| branch::checkout_local(root, &l4),
                                     |this, rec, window, cx| {
@@ -219,7 +218,7 @@ impl HistoryView {
         }
         let fallback = self.repo.remote_names.iter().find(|r| *r == "origin").or(self.repo.remote_names.first()).cloned();
         let Some(args) = branch::push_arguments(&name, info.upstream.as_deref(), &self.repo.remote_names, fallback.as_deref()) else { return };
-        self.simple("Push", move |root| branch::push_args(root, &args), window, cx);
+        self.simple(tr("Push"), move |root| branch::push_args(root, &args), window, cx);
     }
 
     /// Always asks first. `detach`: the main worktree that has the branch
@@ -228,10 +227,11 @@ impl HistoryView {
         let Some(info) = self.repo.branches.get(&name).cloned() else { return };
         let mut message = branch::only_on_branch_message(&self.repo.path, &name);
         if let Some(main) = &detach {
-            message = format!(
-                "{name} is checked out in the main worktree {}. It stays on the same commit there, without a branch (detached HEAD). Its files and uncommitted changes stay as they are. {message}",
-                main.display()
+            let detached = trf(
+                tr("%@ is checked out in the main worktree %@. It stays on the same commit there, without a branch (detached HEAD). Its files and uncommitted changes stay as they are."),
+                &[&name, &main.display()],
             );
+            message = format!("{detached} {message}");
         }
         message.push_str(" Undo (Ctrl+Z) brings the branch back until you run another git command.");
         let remote = info.upstream.clone().filter(|u| !info.upstream_gone && self.repo.remotes.contains(u));
@@ -249,12 +249,12 @@ impl HistoryView {
                 )
             }
         };
-        let mut buttons = vec![AlertButton::cancel("Cancel")];
+        let mut buttons = vec![AlertButton::cancel(tr("Cancel"))];
         if let Some(up) = remote
             && let Some((r, b)) = names::split_remote(&up, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string()))
         {
             let (name, info, detach) = (name.clone(), info.clone(), detach.clone());
-            buttons.push(AlertButton::new(format!("Delete Here and on {r}"), Role::Normal, move |this, window, cx| {
+            buttons.push(AlertButton::new(trf("Delete Here and on %@", &[&r]), Role::Normal, move |this, window, cx| {
                 this.run_git(
                     "Delete branch",
                     Refresh::All,
@@ -272,7 +272,7 @@ impl HistoryView {
                                 this.last_undo = Some(r);
                             }
                             if let Some(e) = remote_err {
-                                this.report("Delete remote branch", e, cx);
+                                this.report(tr("Delete remote branch"), e, cx);
                             }
                         }
                     },
@@ -281,17 +281,17 @@ impl HistoryView {
                 )
             }));
         }
-        buttons.push(AlertButton::new("Delete", Role::Destructive, delete));
-        self.alert(format!("Delete {name}?"), message, None, buttons, cx);
+        buttons.push(AlertButton::new(tr("Delete"), Role::Destructive, delete));
+        self.alert(trf("Delete %@?", &[&name]), message, None, buttons, cx);
     }
 
     fn delete_remote_branch(&mut self, remote_ref: String, cx: &mut Context<Self>) {
         let Some((r, b)) = names::split_remote(&remote_ref, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string())) else { return };
         self.ask(
-            format!("Delete {remote_ref} on {r}?"),
-            "This deletes the branch on the server for everyone.".into(),
-            "Delete Remote Branch",
-            move |this, window, cx| this.simple("Delete remote branch", move |root| branch::delete_remote(root, &r, &b), window, cx),
+            trf("Delete %@ on %@?", &[&remote_ref, &r]),
+            tr("This deletes the branch on the server for everyone.").into(),
+            tr("Delete Remote Branch"),
+            move |this, window, cx| this.simple(tr("Delete remote branch"), move |root| branch::delete_remote(root, &r, &b), window, cx),
             cx,
         );
     }
@@ -299,18 +299,18 @@ impl HistoryView {
     fn cherry_pick(&mut self, c: &Commit, cx: &mut Context<Self>, window: &mut Window) {
         let sha = c.id.clone();
         if c.parents.len() < 2 {
-            self.simple("Cherry-pick", move |root| branch::cherry_pick(root, &sha, false), window, cx);
+            self.simple(tr("Cherry-pick"), move |root| branch::cherry_pick(root, &sha, false), window, cx);
             return;
         }
         let current = self.current();
         self.alert(
-            format!("Cherry-pick the merge {}?", &sha[..7]),
-            format!("{}\n\nThis copies everything the merge brought in onto {current} as one new commit.", c.subject),
+            trf("Cherry-pick the merge %@?", &[&&sha[..7]]),
+            trf("%@\n\nThis copies everything the merge brought in onto %@ as one new commit.", &[&c.subject, &current]),
             None,
             vec![
-                AlertButton::cancel("Cancel"),
-                AlertButton::new("Cherry-pick", Role::Primary, move |this, window, cx| {
-                    this.simple("Cherry-pick", move |root| branch::cherry_pick(root, &sha, true), window, cx)
+                AlertButton::cancel(tr("Cancel")),
+                AlertButton::new(tr("Cherry-pick"), Role::Primary, move |this, window, cx| {
+                    this.simple(tr("Cherry-pick"), move |root| branch::cherry_pick(root, &sha, true), window, cx)
                 }),
             ],
             cx,
@@ -320,19 +320,16 @@ impl HistoryView {
     fn revert(&mut self, c: &Commit, cx: &mut Context<Self>, window: &mut Window) {
         let sha = c.id.clone();
         if c.parents.len() < 2 {
-            self.simple("Revert", move |root| branch::revert(root, &sha, false), window, cx);
+            self.simple(tr("Revert"), move |root| branch::revert(root, &sha, false), window, cx);
             return;
         }
         self.alert(
-            format!("Revert the merge {}?", &sha[..7]),
-            format!(
-                "{}\n\nThis adds a commit that takes out everything the merge brought in. Merging the same branch again later won't bring those changes back; revert this revert for that.",
-                c.subject
-            ),
+            trf("Revert the merge %@?", &[&&sha[..7]]),
+            trf("%@\n\nThis adds a commit that takes out everything the merge brought in. Merging the same branch again later won't bring those changes back; revert this revert for that.", &[&c.subject]),
             None,
             vec![
-                AlertButton::cancel("Cancel"),
-                AlertButton::new("Revert", Role::Primary, move |this, window, cx| this.simple("Revert", move |root| branch::revert(root, &sha, true), window, cx)),
+                AlertButton::cancel(tr("Cancel")),
+                AlertButton::new(tr("Revert"), Role::Primary, move |this, window, cx| this.simple(tr("Revert"), move |root| branch::revert(root, &sha, true), window, cx)),
             ],
             cx,
         );
@@ -340,17 +337,15 @@ impl HistoryView {
 
     fn reset_to(&mut self, sha: String, mode: ResetMode, window: &mut Window, cx: &mut Context<Self>) {
         if mode != ResetMode::Hard {
-            self.undoable("Reset", move |root| branch::reset(root, &sha, mode), window, cx);
+            self.undoable(tr("Reset"), move |root| branch::reset(root, &sha, mode), window, cx);
             return;
         }
         let short = sha[..7.min(sha.len())].to_string();
         self.ask(
-            format!("Hard reset {} to {short}?", self.current()),
-            format!(
-                "All uncommitted changes are lost, and commits after {short} leave the branch. Undo (Ctrl+Z) can move the branch back, but not restore uncommitted changes."
-            ),
-            "Reset",
-            move |this, window, cx| this.undoable("Reset", move |root| branch::reset(root, &sha, ResetMode::Hard), window, cx),
+            trf("Hard reset %@ to %@?", &[&self.current(), &short]),
+            trf("All uncommitted changes are lost, and commits after %@ leave the branch. Undo (Ctrl+Z) can move the branch back, but not restore uncommitted changes.", &[&short]),
+            tr("Reset"),
+            move |this, window, cx| this.undoable(tr("Reset"), move |root| branch::reset(root, &sha, ResetMode::Hard), window, cx),
             cx,
         );
     }
@@ -363,16 +358,16 @@ impl HistoryView {
         let dirty = wt.changes > 0;
         let b = wt.branch.clone().unwrap_or_default();
         let message = if dirty {
-            format!("It has uncommitted changes. They will be lost. The branch {b} stays.")
+            trf("It has uncommitted changes. They will be lost. The branch %@ stays.", &[&b])
         } else {
-            format!("Deletes the folder {}. The branch {b} stays.", wt.path.display())
+            trf("Deletes the folder %@. The branch %@ stays.", &[&wt.path.display(), &b])
         };
         let main = self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
         let name = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.ask(
-            format!("Remove worktree {name}?"),
+            trf("Remove worktree %@?", &[&name]),
             message,
-            "Remove",
+            tr("Remove"),
             move |this, window, cx| this.simple("Remove worktree", move |_| branch::remove_worktree(&main, &wt.path, dirty), window, cx),
             cx,
         );
@@ -389,9 +384,9 @@ impl HistoryView {
         }
         let dirty = wt.changes > 0;
         let mut message = if dirty {
-            format!("Deletes the folder {}. It has uncommitted changes, they will be lost for good.", wt.path.display())
+            trf("Deletes the folder %@. It has uncommitted changes, they will be lost for good.", &[&wt.path.display()])
         } else {
-            format!("Deletes the folder {}.", wt.path.display())
+            trf("Deletes the folder %@.", &[&wt.path.display()])
         };
         message.push(' ');
         message.push_str(&branch::only_on_branch_message(&self.repo.path, &name));
@@ -399,9 +394,9 @@ impl HistoryView {
         let main = self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
         let folder = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.ask(
-            format!("Remove worktree {folder} and delete {name}?"),
+            trf("Remove worktree %@ and delete %@?", &[&folder, &name]),
             message,
-            "Remove and Delete",
+            tr("Remove and Delete"),
             move |this, window, cx| {
                 this.undoable(
                     "Delete branch",
@@ -443,37 +438,37 @@ impl HistoryView {
             let elsewhere = self.other_worktree(&name);
             if let Some(path) = &elsewhere {
                 let p2 = path.clone();
-                s.branch.push(MenuItem::new(format!("Open Worktree for {name}"), move |this, _, cx| this.open_worktree_here(p2, cx)));
+                s.branch.push(MenuItem::new(trf("Open Worktree for %@", &[&name]), move |this, _, cx| this.open_worktree_here(p2, cx)));
                 let p3 = path.clone();
-                s.branch.push(MenuItem::new(format!("Open Worktree for {name} in New Tab"), move |this, _, cx| this.open_in_tab(p3, cx)));
+                s.branch.push(MenuItem::new(trf("Open Worktree for %@ in New Tab", &[&name]), move |this, _, cx| this.open_in_tab(p3, cx)));
                 if !self.repo.worktrees.iter().any(|w| w.path == *path && w.is_main) {
                     let p4 = path.clone();
-                    s.remove.push(MenuItem::new(format!("Remove Worktree for {name}…"), move |this, _, cx| this.remove_worktree(p4, cx)));
+                    s.remove.push(MenuItem::new(trf("Remove Worktree for %@…", &[&name]), move |this, _, cx| this.remove_worktree(p4, cx)));
                     let (p5, n5) = (path.clone(), name.clone());
-                    s.remove.push(MenuItem::new(format!("Remove Worktree and Delete {name}…"), move |this, _, cx| this.remove_worktree_and_delete(p5, n5, cx)));
+                    s.remove.push(MenuItem::new(trf("Remove Worktree and Delete %@…", &[&name]), move |this, _, cx| this.remove_worktree_and_delete(p5, n5, cx)));
                 }
             } else if !is_head {
                 let n = name.clone();
-                s.branch.push(MenuItem::new(format!("Checkout {name}"), move |this, window, cx| this.checkout_local(n, window, cx)));
+                s.branch.push(MenuItem::new(trf("Checkout %@", &[&name]), move |this, window, cx| this.checkout_local(n, window, cx)));
             }
             if let Some(source) = self.pull_source(&name, &info)
                 && (is_head || elsewhere.is_none())
             {
                 let n = name.clone();
-                s.branch.push(MenuItem::new(format!("Pull {name}"), move |this, window, cx| this.pull_branch(n, source, window, cx)));
+                s.branch.push(MenuItem::new(trf("Pull %@", &[&name]), move |this, window, cx| this.pull_branch(n, source, window, cx)));
             }
             let n = name.clone();
-            s.branch.push(MenuItem::new(format!("Push {name}"), move |this, window, cx| this.push_branch(n, window, cx)));
+            s.branch.push(MenuItem::new(trf("Push %@", &[&name]), move |this, window, cx| this.push_branch(n, window, cx)));
             if info.upstream.is_none() || info.upstream_gone {
                 for candidate in self.repo.remotes.iter().filter(|r| names::split_remote(r, &self.repo.remote_names).map(|(_, b)| b) == Some(name.as_str())) {
                     let (n, cand) = (name.clone(), candidate.clone());
-                    s.branch.push(MenuItem::new(format!("Set Upstream to {candidate}"), move |this, window, cx| {
+                    s.branch.push(MenuItem::new(trf("Set Upstream to %@", &[&candidate]), move |this, window, cx| {
                         this.simple("Set upstream", move |root| branch::set_upstream(root, &n, &cand), window, cx)
                     }));
                 }
             }
             let n = name.clone();
-            s.branch.push(MenuItem::new(format!("Rename {name}…"), move |this, window, cx| this.open_sheet(SheetKind::RenameBranch(n), window, cx)));
+            s.branch.push(MenuItem::new(trf("Rename %@…", &[&name]), move |this, window, cx| this.open_sheet(SheetKind::RenameBranch(n), window, cx)));
         } else if let Some(r) = &remote_ref {
             if self.repo.locals.contains(&short_name) {
                 let other = short_name.clone();
@@ -481,35 +476,35 @@ impl HistoryView {
                 if !other_head {
                     let at = self.repo.branches.get(&other).map(|b| b.target[..7.min(b.target.len())].to_string()).unwrap_or_default();
                     let o = other.clone();
-                    s.branch.push(MenuItem::new(format!("Checkout {other} (local, at {at})"), move |this, window, cx| this.checkout_local(o, window, cx)));
+                    s.branch.push(MenuItem::new(trf("Checkout %@ (local, at %@)", &[&other, &at]), move |this, window, cx| this.checkout_local(o, window, cx)));
                 }
                 if other_head || self.other_worktree(&other).is_none() {
                     let (o, src) = (other.clone(), r.clone());
-                    s.branch.push(MenuItem::new(format!("Pull {other}"), move |this, window, cx| this.pull_branch(o, src, window, cx)));
+                    s.branch.push(MenuItem::new(trf("Pull %@", &[&other]), move |this, window, cx| this.pull_branch(o, src, window, cx)));
                 }
             } else {
                 let r2 = r.clone();
-                s.branch.push(MenuItem::new(format!("Checkout {r}"), move |this, window, cx| this.checkout_remote(r2, window, cx)));
+                s.branch.push(MenuItem::new(trf("Checkout %@", &[&r]), move |this, window, cx| this.checkout_remote(r2, window, cx)));
             }
         }
         if !is_head {
             let target = if local { badge_name.to_string() } else { remote_ref.clone().unwrap_or(badge_name.to_string()) };
             let (t1, t2) = (target.clone(), target.clone());
-            s.integrate.push(MenuItem::new(format!("Merge {target} into {current}"), move |this, window, cx| {
-                this.simple("Merge", move |root| branch::merge(root, &t1), window, cx)
+            s.integrate.push(MenuItem::new(trf("Merge %@ into %@", &[&target, &current]), move |this, window, cx| {
+                this.simple(tr("Merge"), move |root| branch::merge(root, &t1), window, cx)
             }));
-            s.integrate.push(MenuItem::new(format!("Rebase {current} onto {target}"), move |this, window, cx| {
-                this.simple("Rebase", move |root| branch::rebase(root, &t2), window, cx)
+            s.integrate.push(MenuItem::new(trf("Rebase %@ onto %@", &[&current, &target]), move |this, window, cx| {
+                this.simple(tr("Rebase"), move |root| branch::rebase(root, &t2), window, cx)
             }));
         }
         s.collaborate.extend(self.history_pull_items(&short_name));
-        s.collaborate.extend(self.branch_cowork_items(&short_name, &format!("Request Review of {short_name}…")));
-        s.copy.push(copy_item("Copy Branch Name", short_name.clone()));
+        s.collaborate.extend(self.branch_cowork_items(&short_name, &trf("Request Review of %@…", &[&short_name])));
+        s.copy.push(copy_item(tr("Copy Branch Name"), short_name.clone()));
         // Only for a branch the server has.
         let info = self.repo.branches.get(badge_name).cloned().unwrap_or_default();
         let on_server = remote_ref.is_some() || (local && info.upstream.is_some() && !info.upstream_gone);
         if on_server && let Some(l) = self.links(None) {
-            s.copy.push(super::links::copy_link_item("Copy Link to Branch".into(), l.branch_url(&short_name)));
+            s.copy.push(super::links::copy_link_item(tr("Copy Link to Branch").into(), l.branch_url(&short_name)));
         }
         s.copy.extend(self.copy_pull_items(&short_name));
         // Not for the checked-out branch or one in a linked worktree (that
@@ -519,12 +514,12 @@ impl HistoryView {
         if let Some(r @ (Removal::Delete | Removal::DetachMainWorktree(_))) = removal {
             let n = badge_name.to_string();
             let detach = if let Removal::DetachMainWorktree(p) = r { Some(p) } else { None };
-            s.remove.push(MenuItem::new(format!("Delete {badge_name}…"), move |this, _, cx| this.delete_local_branch(n, detach, cx)));
+            s.remove.push(MenuItem::new(trf("Delete %@…", &[&badge_name]), move |this, _, cx| this.delete_local_branch(n, detach, cx)));
         } else if !local && let Some(r) = remote_ref {
             let (remote_name, b) = names::split_remote(&r, &self.repo.remote_names).map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
             let default = run::text(&self.repo.path, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote_name}/HEAD")]);
             if default.trim() != format!("{remote_name}/{b}") {
-                s.remove.push(MenuItem::new(format!("Delete {r}…"), move |this, _, cx| this.delete_remote_branch(r, cx)));
+                s.remove.push(MenuItem::new(trf("Delete %@…", &[&r]), move |this, _, cx| this.delete_remote_branch(r, cx)));
             }
         }
         s
@@ -543,17 +538,17 @@ impl HistoryView {
         let short = c.short().to_string();
         let branches: Vec<_> = c.badges.iter().filter(|b| !b.tag && only_badge.is_none_or(|o| o == b.name)).cloned().collect();
         let c1 = c.clone();
-        let integrate = vec![MenuItem::new(format!("Cherry-pick into {current}"), move |this, window, cx| this.cherry_pick(&c1, cx, window))];
+        let integrate = vec![MenuItem::new(trf("Cherry-pick into %@", &[&current]), move |this, window, cx| this.cherry_pick(&c1, cx, window))];
         let (s1, s2, s3, s4) = (sha.clone(), sha.clone(), sha.clone(), sha.clone());
         let mut create = vec![
-            MenuItem::new("Create Branch Here…", {
+            MenuItem::new(tr("Create Branch Here…"), {
                 let short = short.clone();
                 move |this, window, cx| this.open_sheet(SheetKind::NewBranch { from: s1, label: short }, window, cx)
             }),
-            MenuItem::new("Create Worktree Here…", move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(s2) }, window, cx)),
-            MenuItem::new("Create Tag Here…", move |this, window, cx| this.open_sheet(SheetKind::NewTag { sha: s3 }, window, cx)),
-            MenuItem::new(format!("Checkout {short} (detached)"), move |this, window, cx| {
-                this.undoable("Checkout", move |root| branch::checkout_detached(root, &s4), window, cx)
+            MenuItem::new(tr("Create Worktree Here…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(s2) }, window, cx)),
+            MenuItem::new(tr("Create Tag Here…"), move |this, window, cx| this.open_sheet(SheetKind::NewTag { sha: s3 }, window, cx)),
+            MenuItem::new(trf("Checkout %@ (detached)", &[&short]), move |this, window, cx| {
+                this.undoable(tr("Checkout"), move |root| branch::checkout_detached(root, &s4), window, cx)
             }),
         ];
         let c2 = c.clone();
@@ -562,39 +557,39 @@ impl HistoryView {
             MenuItem::new(title, move |this, window, cx| this.reset_to(sha, mode, window, cx))
         };
         let history = vec![
-            MenuItem::new("Revert Commit", move |this, window, cx| this.revert(&c2, cx, window)),
+            MenuItem::new(tr("Revert Commit"), move |this, window, cx| this.revert(&c2, cx, window)),
             MenuItem::Submenu {
-                title: format!("Reset {current} to this commit"),
+                title: trf("Reset %@ to this commit", &[&current]),
                 items: vec![
-                    reset(ResetMode::Soft, "Soft – keep all changes"),
-                    reset(ResetMode::Mixed, "Mixed – keep working copy but reset index"),
-                    reset(ResetMode::Hard, "Hard – discard all changes…"),
+                    reset(ResetMode::Soft, tr("Soft – keep all changes")),
+                    reset(ResetMode::Mixed, tr("Mixed – keep working copy but reset index")),
+                    reset(ResetMode::Hard, tr("Hard – discard all changes…")),
                 ],
             },
         ];
-        let mut copy = vec![copy_item("Copy SHA", sha.clone()), copy_item("Copy Message", c.subject.clone())];
+        let mut copy = vec![copy_item(tr("Copy SHA"), sha.clone()), copy_item(tr("Copy Message"), c.subject.clone())];
         // A release for each tag here (in the app when signed in, else on the
         // host's page); without a tag, one with a new tag.
         let mut releases = vec![];
         let can_release = self.host_menu.can_create;
         if let Some(l) = self.links(None) {
-            copy.push(super::links::copy_link_item("Copy Link to Commit".into(), l.commit_url(&sha)));
-            copy.push(super::links::browse_item(format!("Open Commit on {}", l.host), l.commit_url(&sha)));
+            copy.push(super::links::copy_link_item(tr("Copy Link to Commit").into(), l.commit_url(&sha)));
+            copy.push(super::links::browse_item(trf("Open Commit on %@", &[&l.host]), l.commit_url(&sha)));
             let mut tags: Vec<&str> = c.badges.iter().filter(|b| b.tag).map(|b| b.name.as_str()).collect();
             tags.sort();
             for t in &tags {
                 if can_release {
                     let (t2, s2) = (t.to_string(), sha.clone());
-                    releases.push(MenuItem::new(format!("Create Release for {t}…"), move |this, window, cx| {
+                    releases.push(MenuItem::new(trf("Create Release for %@…", &[&t]), move |this, window, cx| {
                         this.open_sheet(SheetKind::CreateRelease { tag: Some(t2.clone()), sha: s2.clone() }, window, cx)
                     }));
                 } else {
-                    releases.push(super::links::browse_item(format!("Create Release for {t} on {}", l.host), l.new_release_url(t)));
+                    releases.push(super::links::browse_item(trf("Create Release for %@ on %@", &[&t, &l.host]), l.new_release_url(t)));
                 }
             }
             if tags.is_empty() && can_release {
                 let s2 = sha.clone();
-                create.push(MenuItem::new("Create Release Here…", move |this, window, cx| this.open_sheet(SheetKind::CreateRelease { tag: None, sha: s2.clone() }, window, cx)));
+                create.push(MenuItem::new(tr("Create Release Here…"), move |this, window, cx| this.open_sheet(SheetKind::CreateRelease { tag: None, sha: s2.clone() }, window, cx)));
             }
         }
         if branches.len() <= 1 {
@@ -630,10 +625,10 @@ impl HistoryView {
 
     pub(super) fn wip_menu(&self) -> Vec<MenuItem> {
         vec![
-            MenuItem::new("Write Commit Message", |this, window, cx| {
+            MenuItem::new(tr("Write Commit Message"), |this, window, cx| {
                 this.composer.summary.update(cx, |s, cx| s.focus(window, cx));
             }),
-            MenuItem::new("Stash Changes…", |this, window, cx| this.open_sheet(SheetKind::Stash, window, cx)),
+            MenuItem::new(tr("Stash Changes…"), |this, window, cx| this.open_sheet(SheetKind::Stash, window, cx)),
         ]
     }
 
@@ -642,21 +637,21 @@ impl HistoryView {
         let (p1, p2, p3, p4, p5, p6) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
         let mut remove = vec![];
         if !wt.is_main {
-            remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(p6, cx)));
+            remove.push(MenuItem::new(tr("Remove Worktree…"), move |this, _, cx| this.remove_worktree(p6, cx)));
         }
         sections(vec![
             vec![
-                MenuItem::new("Open Worktree", move |this, _, cx| this.open_worktree_here(p1, cx)),
-                MenuItem::new("Open Worktree in New Tab", move |this, _, cx| this.open_in_tab(p2, cx)),
+                MenuItem::new(tr("Open Worktree"), move |this, _, cx| this.open_worktree_here(p1, cx)),
+                MenuItem::new(tr("Open Worktree in New Tab"), move |this, _, cx| this.open_in_tab(p2, cx)),
             ],
             vec![
-                MenuItem::new("Open in Terminal", move |_, _, _| {
+                MenuItem::new(tr("Open in Terminal"), move |_, _, _| {
                     let _ = external::open_terminal(&p3);
                 }),
-                MenuItem::new("Open in Editor", move |_, _, _| {
+                MenuItem::new(tr("Open in Editor"), move |_, _, _| {
                     let _ = external::open_editor(&p4, &p4);
                 }),
-                MenuItem::new("Show in Files", move |_, _, _| {
+                MenuItem::new(tr("Show in Files"), move |_, _, _| {
                     let _ = external::open(&p5.to_string_lossy());
                 }),
             ],
@@ -669,7 +664,7 @@ impl HistoryView {
     fn worktree_link_section(&self, path: &Path) -> Vec<MenuItem> {
         let branch = self.repo.worktrees.iter().find(|w| w.path == path).and_then(|w| w.branch.clone());
         let mut v = branch.as_deref().map(|b| self.pull_link_items(b, None)).unwrap_or_default();
-        v.push(copy_item("Copy Path", path.to_string_lossy().into_owned()));
+        v.push(copy_item(tr("Copy Path"), path.to_string_lossy().into_owned()));
         v.extend(branch.as_deref().map(|b| self.branch_link_items(b, None)).unwrap_or_default());
         v
     }
@@ -680,11 +675,11 @@ impl HistoryView {
         let msg = s.message.clone();
         sections(vec![
             vec![
-                MenuItem::new("Apply", move |this, window, cx| this.simple("Apply stash", move |root| stash::apply(root, &a), window, cx)),
-                MenuItem::new("Pop", move |this, window, cx| this.simple("Pop stash", move |root| stash::pop(root, Some(&p)), window, cx)),
+                MenuItem::new(tr("Apply"), move |this, window, cx| this.simple("Apply stash", move |root| stash::apply(root, &a), window, cx)),
+                MenuItem::new(tr("Pop"), move |this, window, cx| this.simple("Pop stash", move |root| stash::pop(root, Some(&p)), window, cx)),
             ],
-            vec![copy_item("Copy Stash Name", s.selector.clone())],
-            vec![MenuItem::new("Delete…", move |this, _, cx| this.drop_stash(d, msg, cx))],
+            vec![copy_item(tr("Copy Stash Name"), s.selector.clone())],
+            vec![MenuItem::new(tr("Delete…"), move |this, _, cx| this.drop_stash(d, msg, cx))],
         ])
     }
 }
@@ -702,46 +697,46 @@ impl HistoryView {
         let mut first = vec![];
         if let Some(path) = &other {
             let (p1, p2) = (path.clone(), path.clone());
-            first.push(MenuItem::new("Open Worktree", move |this, _, cx| this.open_worktree_here(p1, cx)));
-            first.push(MenuItem::new("Open Worktree in New Tab", move |this, _, cx| this.open_in_tab(p2, cx)));
+            first.push(MenuItem::new(tr("Open Worktree"), move |this, _, cx| this.open_worktree_here(p1, cx)));
+            first.push(MenuItem::new(tr("Open Worktree in New Tab"), move |this, _, cx| this.open_in_tab(p2, cx)));
             let n1 = n();
-            first.push(MenuItem::new("Push", move |this, window, cx| this.push_branch(n1, window, cx)));
+            first.push(MenuItem::new(tr("Push"), move |this, window, cx| this.push_branch(n1, window, cx)));
         } else if !is_head {
             let n1 = n();
-            first.push(MenuItem::new("Checkout", move |this, window, cx| this.checkout_local(n1, window, cx)));
+            first.push(MenuItem::new(tr("Checkout"), move |this, window, cx| this.checkout_local(n1, window, cx)));
             if let Some(source) = self.pull_source(&name, &info) {
                 let n2 = n();
-                first.push(MenuItem::new("Pull", move |this, window, cx| this.pull_branch(n2, source, window, cx)));
+                first.push(MenuItem::new(tr("Pull"), move |this, window, cx| this.pull_branch(n2, source, window, cx)));
             }
             let n3 = n();
-            first.push(MenuItem::new("Push", move |this, window, cx| this.push_branch(n3, window, cx)));
+            first.push(MenuItem::new(tr("Push"), move |this, window, cx| this.push_branch(n3, window, cx)));
         } else {
-            first.push(MenuItem::new("Pull", |this, window, cx| this.pull(git_cowork_core::remote::PullMode::Default, window, cx)));
-            first.push(MenuItem::new("Push", |this, window, cx| this.push(false, window, cx)));
+            first.push(MenuItem::new(tr("Pull"), |this, window, cx| this.pull(git_cowork_core::remote::PullMode::Default, window, cx)));
+            first.push(MenuItem::new(tr("Push"), |this, window, cx| this.push(false, window, cx)));
         }
         let n4 = n();
-        first.push(MenuItem::new("Rename…", move |this, window, cx| this.open_sheet(SheetKind::RenameBranch(n4), window, cx)));
+        first.push(MenuItem::new(tr("Rename…"), move |this, window, cx| this.open_sheet(SheetKind::RenameBranch(n4), window, cx)));
         let mut integrate = vec![];
         if !is_head {
             let (a, b) = (n(), n());
-            integrate.push(MenuItem::new(format!("Merge {name} into {current}"), move |this, window, cx| {
-                this.simple("Merge", move |root| branch::merge(root, &a), window, cx)
+            integrate.push(MenuItem::new(trf("Merge %@ into %@", &[&name, &current]), move |this, window, cx| {
+                this.simple(tr("Merge"), move |root| branch::merge(root, &a), window, cx)
             }));
-            integrate.push(MenuItem::new(format!("Rebase {current} onto {name}"), move |this, window, cx| {
-                this.simple("Rebase", move |root| branch::rebase(root, &b), window, cx)
+            integrate.push(MenuItem::new(trf("Rebase %@ onto %@", &[&current, &name]), move |this, window, cx| {
+                this.simple(tr("Rebase"), move |root| branch::rebase(root, &b), window, cx)
             }));
         }
         let (a, b) = (n(), n());
         let upstream_remote = info.upstream.as_deref().and_then(|u| names::split_remote(u, &self.repo.remote_names)).map(|(r, _)| r.to_string());
         let mut collab = self.pull_link_items(&name, upstream_remote.as_deref());
-        collab.extend(self.branch_cowork_items(&name, "Request Review…"));
-        let mut create = vec![MenuItem::new(format!("New Branch from {name}…"), move |this, window, cx| {
+        collab.extend(self.branch_cowork_items(&name, tr("Request Review…")));
+        let mut create = vec![MenuItem::new(trf("New Branch from %@…", &[&name]), move |this, window, cx| {
             this.open_sheet(SheetKind::NewBranch { from: a.clone(), label: a }, window, cx)
         })];
         if !self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(name.as_str())) {
-            create.push(MenuItem::new("Create Worktree…", move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(b) }, window, cx)));
+            create.push(MenuItem::new(tr("Create Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(b) }, window, cx)));
         }
-        let mut copy = vec![copy_item("Copy Name", n())];
+        let mut copy = vec![copy_item(tr("Copy Name"), n())];
         copy.extend(self.branch_link_items(&name, upstream_remote.as_deref()));
         let mut remove = vec![];
         if let Some(path) = other {
@@ -750,16 +745,16 @@ impl HistoryView {
             if main {
                 if !bare {
                     let n6 = n();
-                    remove.push(MenuItem::new("Delete…", move |this, _, cx| this.delete_local_branch(n6, Some(path), cx)));
+                    remove.push(MenuItem::new(tr("Delete…"), move |this, _, cx| this.delete_local_branch(n6, Some(path), cx)));
                 }
             } else {
                 let (p2, n2) = (path.clone(), n());
-                remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(path, cx)));
-                remove.push(MenuItem::new(format!("Remove Worktree and Delete {name}…"), move |this, _, cx| this.remove_worktree_and_delete(p2, n2, cx)));
+                remove.push(MenuItem::new(tr("Remove Worktree…"), move |this, _, cx| this.remove_worktree(path, cx)));
+                remove.push(MenuItem::new(trf("Remove Worktree and Delete %@…", &[&name]), move |this, _, cx| this.remove_worktree_and_delete(p2, n2, cx)));
             }
         } else if !is_head {
             let n5 = n();
-            remove.push(MenuItem::new("Delete…", move |this, _, cx| this.delete_local_branch(n5, None, cx)));
+            remove.push(MenuItem::new(tr("Delete…"), move |this, _, cx| this.delete_local_branch(n5, None, cx)));
         }
         sections(vec![first, integrate, collab, create, copy, remove])
     }
@@ -769,34 +764,34 @@ impl HistoryView {
         let (remote, local) = names::split_remote(&full, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string())).unwrap_or_default();
         let f = || full.clone();
         let first = match self.other_worktree(&local) {
-            Some(path) => vec![MenuItem::new(format!("Open Worktree for {local}"), move |this, _, cx| this.open_worktree_here(path, cx))],
+            Some(path) => vec![MenuItem::new(trf("Open Worktree for %@", &[&local]), move |this, _, cx| this.open_worktree_here(path, cx))],
             None => {
                 let f1 = f();
-                vec![MenuItem::new("Checkout as Local Branch", move |this, window, cx| this.checkout_remote(f1, window, cx))]
+                vec![MenuItem::new(tr("Checkout as Local Branch"), move |this, window, cx| this.checkout_remote(f1, window, cx))]
             }
         };
         let (a, b, c, d, e) = (f(), f(), f(), f(), f());
         let mut collab = self.pull_link_items(&local, Some(&remote));
-        collab.extend(self.branch_cowork_items(&local, "Request Review…"));
-        let mut copy = vec![copy_item("Copy Name", f())];
+        collab.extend(self.branch_cowork_items(&local, tr("Request Review…")));
+        let mut copy = vec![copy_item(tr("Copy Name"), f())];
         copy.extend(self.branch_link_items(&local, Some(&remote)));
         sections(vec![
             first,
             vec![
-                MenuItem::new(format!("Merge {full} into {current}"), move |this, window, cx| this.simple("Merge", move |root| branch::merge(root, &a), window, cx)),
-                MenuItem::new(format!("Rebase {current} onto {full}"), move |this, window, cx| {
-                    this.simple("Rebase", move |root| branch::rebase(root, &b), window, cx)
+                MenuItem::new(trf("Merge %@ into %@", &[&full, &current]), move |this, window, cx| this.simple(tr("Merge"), move |root| branch::merge(root, &a), window, cx)),
+                MenuItem::new(trf("Rebase %@ onto %@", &[&current, &full]), move |this, window, cx| {
+                    this.simple(tr("Rebase"), move |root| branch::rebase(root, &b), window, cx)
                 }),
             ],
             collab,
             vec![
-                MenuItem::new(format!("New Branch from {full}…"), move |this, window, cx| {
+                MenuItem::new(trf("New Branch from %@…", &[&full]), move |this, window, cx| {
                     this.open_sheet(SheetKind::NewBranch { from: c.clone(), label: c }, window, cx)
                 }),
-                MenuItem::new("Create Worktree…", move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(d) }, window, cx)),
+                MenuItem::new(tr("Create Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(d) }, window, cx)),
             ],
             copy,
-            vec![MenuItem::new(format!("Delete on {remote}…"), move |this, _, cx| this.delete_remote_branch(e, cx))],
+            vec![MenuItem::new(trf("Delete on %@…", &[&remote]), move |this, _, cx| this.delete_remote_branch(e, cx))],
         ])
     }
 
@@ -807,34 +802,34 @@ impl HistoryView {
         let mut open = vec![];
         if !current {
             let (a, b) = (p(), p());
-            open.push(MenuItem::new("Open Here", move |this, _, cx| this.open_worktree_here(a, cx)));
-            open.push(MenuItem::new("Open in New Tab", move |this, _, cx| this.open_in_tab(b, cx)));
+            open.push(MenuItem::new(tr("Open Here"), move |this, _, cx| this.open_worktree_here(a, cx)));
+            open.push(MenuItem::new(tr("Open in New Tab"), move |this, _, cx| this.open_in_tab(b, cx)));
         }
         let (t, e, f) = (p(), p(), p());
         let mut remove = vec![];
         if !wt.is_main {
-            remove.push(MenuItem::new("Prune Stale Worktrees", |this, window, cx| {
-                this.simple("Prune worktrees", |root| run::run(root, &["worktree", "prune"], None).map(|_| ()), window, cx)
+            remove.push(MenuItem::new(tr("Prune Stale Worktrees"), |this, window, cx| {
+                this.simple("Prune worktrees", |root| run::run(root, &[tr("worktree"), "prune"], None).map(|_| ()), window, cx)
             }));
             if !current {
                 let r = p();
-                remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(r, cx)));
+                remove.push(MenuItem::new(tr("Remove Worktree…"), move |this, _, cx| this.remove_worktree(r, cx)));
                 if let Some(b) = wt.branch.clone().filter(|b| self.repo.branches.contains_key(b)) {
                     let r2 = p();
-                    remove.push(MenuItem::new(format!("Remove Worktree and Delete {b}…"), move |this, _, cx| this.remove_worktree_and_delete(r2, b.clone(), cx)));
+                    remove.push(MenuItem::new(trf("Remove Worktree and Delete %@…", &[&b]), move |this, _, cx| this.remove_worktree_and_delete(r2, b.clone(), cx)));
                 }
             }
         }
         sections(vec![
             open,
             vec![
-                MenuItem::new("Open in Terminal", move |_, _, _| {
+                MenuItem::new(tr("Open in Terminal"), move |_, _, _| {
                     let _ = external::open_terminal(&t);
                 }),
-                MenuItem::new("Open in Editor", move |_, _, _| {
+                MenuItem::new(tr("Open in Editor"), move |_, _, _| {
                     let _ = external::open_editor(&e, &e);
                 }),
-                MenuItem::new("Show in Files", move |_, _, _| {
+                MenuItem::new(tr("Show in Files"), move |_, _, _| {
                     let _ = external::open(&f.to_string_lossy());
                 }),
             ],
@@ -846,35 +841,35 @@ impl HistoryView {
     pub(super) fn sidebar_tag_menu(&self, name: String) -> Vec<MenuItem> {
         let (a, b, c) = (name.clone(), name.clone(), name.clone());
         let remote = self.repo.remote_names.iter().find(|r| *r == "origin").or(self.repo.remote_names.first()).cloned();
-        let mut first = vec![MenuItem::new("Checkout (detached)", move |this, window, cx| {
-            this.undoable("Checkout", move |root| branch::checkout_detached(root, &a), window, cx)
+        let mut first = vec![MenuItem::new(tr("Checkout (detached)"), move |this, window, cx| {
+            this.undoable(tr("Checkout"), move |root| branch::checkout_detached(root, &a), window, cx)
         })];
         if let Some(remote) = remote {
-            first.push(MenuItem::new("Push Tag", move |this, window, cx| {
+            first.push(MenuItem::new(tr("Push Tag"), move |this, window, cx| {
                 this.simple("Push tag", move |root| git_cowork_core::log::run(root, &["push", &remote, &format!("refs/tags/{b}")], None).map(|_| ()), window, cx)
             }));
         }
         let release = match self.links(None) {
             Some(_) if self.host_menu.can_create => {
                 let (t, root) = (name.clone(), self.repo.path.clone());
-                vec![MenuItem::new("Create Release…", move |this, window, cx| {
+                vec![MenuItem::new(tr("Create Release…"), move |this, window, cx| {
                     let sha = git_cowork_core::run::text(&root, &["rev-parse", "--verify", "--end-of-options", &format!("refs/tags/{t}^{{commit}}")]).trim().to_string();
                     this.open_sheet(SheetKind::CreateRelease { tag: Some(t.clone()), sha }, window, cx)
                 })]
             }
-            Some(l) => vec![super::links::browse_item(format!("Create Release on {}", l.host), l.new_release_url(&name))],
+            Some(l) => vec![super::links::browse_item(trf("Create Release on %@", &[&l.host]), l.new_release_url(&name))],
             None => Vec::new(),
         };
         sections(vec![
             first,
             release,
-            vec![copy_item("Copy Name", name.clone())],
-            vec![MenuItem::new("Delete…", move |this, _, cx| {
+            vec![copy_item(tr("Copy Name"), name.clone())],
+            vec![MenuItem::new(tr("Delete…"), move |this, _, cx| {
                 let c2 = c.clone();
                 this.ask(
-                    format!("Delete tag {c}?"),
-                    "Only deletes the local tag.".into(),
-                    "Delete",
+                    trf("Delete tag %@?", &[&c]),
+                    tr("Only deletes the local tag.").into(),
+                    tr("Delete"),
                     move |this, window, cx| this.simple("Delete tag", move |root| git_cowork_core::log::run(root, &["tag", "-d", &c2], None).map(|_| ()), window, cx),
                     cx,
                 )
@@ -887,67 +882,67 @@ impl HistoryView {
     pub(super) fn sidebar_task_menu(&self, id: String) -> Vec<MenuItem> {
         let Some(t) = self.cowork.task(&id).cloned() else { return vec![] };
         let i1 = id.clone();
-        let mut open = vec![MenuItem::new("Open Task", move |this, _, cx| this.show_task(&i1, cx))];
+        let mut open = vec![MenuItem::new(tr("Open Task"), move |this, _, cx| this.show_task(&i1, cx))];
         if let Some(b) = t.branch.clone().filter(|b| self.repo.locals.contains(b) && self.repo.status.branch.as_deref() != Some(b.as_str())) {
             match self.other_worktree(&b) {
-                Some(path) => open.push(MenuItem::new(format!("Open Worktree for {b}"), move |this, _, cx| this.open_worktree_here(path.clone(), cx))),
+                Some(path) => open.push(MenuItem::new(trf("Open Worktree for %@", &[&b]), move |this, _, cx| this.open_worktree_here(path.clone(), cx))),
                 None => {
                     let b2 = b.clone();
-                    open.push(MenuItem::new(format!("Checkout {b}"), move |this, window, cx| this.checkout_local(b2.clone(), window, cx)))
+                    open.push(MenuItem::new(trf("Checkout %@", &[&b]), move |this, window, cx| this.checkout_local(b2.clone(), window, cx)))
                 }
             }
         }
-        sections(vec![open, vec![copy_item("Copy ID", id)]])
+        sections(vec![open, vec![copy_item(tr("Copy ID"), id)]])
     }
 
     /// SidebarMenu for a review row.
     pub(super) fn sidebar_review_menu(&self, id: String) -> Vec<MenuItem> {
         let Some(r) = self.cowork.review(&id).cloned() else { return vec![] };
-        let mut open = vec![MenuItem::new("Open Review", move |this, _, cx| this.show_review(&id, cx))];
+        let mut open = vec![MenuItem::new(tr("Open Review"), move |this, _, cx| this.show_review(&id, cx))];
         if let Some(task) = r.task_id.clone() {
-            open.push(MenuItem::new(format!("Open Task {task}"), move |this, _, cx| this.show_task(&task, cx)));
+            open.push(MenuItem::new(trf("Open Task %@", &[&task]), move |this, _, cx| this.show_task(&task, cx)));
         }
-        sections(vec![open, vec![copy_item("Copy Branch Name", r.branch.clone())]])
+        sections(vec![open, vec![copy_item(tr("Copy Branch Name"), r.branch.clone())]])
     }
 
     pub(super) fn sidebar_remote_menu(&self, name: String) -> Vec<MenuItem> {
         let (a, b) = (name.clone(), name.clone());
         let url = run::text(&self.repo.path, &["remote", "get-url", "--", &name]).trim().to_string();
         sections(vec![
-            vec![MenuItem::new(format!("Fetch {name}"), move |this, window, cx| {
-                this.simple("Fetch", move |root| git_cowork_core::log::run(root, &["fetch", "--prune", "--", &a], None).map(|_| ()), window, cx)
+            vec![MenuItem::new(trf("Fetch %@", &[&name]), move |this, window, cx| {
+                this.simple(tr("Fetch"), move |root| git_cowork_core::log::run(root, &["fetch", "--prune", "--", &a], None).map(|_| ()), window, cx)
             })],
             {
                 let (n, u) = (name.clone(), url.clone());
                 let mut v = vec![
-                    MenuItem::new("Edit Remote…", move |this, window, cx| {
+                    MenuItem::new(tr("Edit Remote…"), move |this, window, cx| {
                         this.open_sheet(SheetKind::EditRemote { old: n.clone(), old_url: u.clone() }, window, cx)
                     }),
-                    copy_item("Copy URL", url),
+                    copy_item(tr("Copy URL"), url),
                 ];
                 if let Some(l) = self.links(Some(&name)) {
-                    v.push(super::links::browse_item(format!("Open on {}", l.host), l.web_base()));
+                    v.push(super::links::browse_item(trf("Open on %@", &[&l.host]), l.web_base()));
                 }
                 v
             },
-            vec![MenuItem::new("Remove Remote…", move |this, _, cx| {
+            vec![MenuItem::new(tr("Remove Remote…"), move |this, _, cx| {
                 let tracking = this
                     .repo
                     .branches
                     .values()
                     .filter(|i| i.upstream.as_deref().and_then(|u| names::split_remote(u, &this.repo.remote_names)).map(|(r, _)| r) == Some(b.as_str()))
                     .count();
-                let mut message = "Its branches disappear from this repository. Nothing changes on the server, and your local branches and commits stay.".to_string();
+                let mut message = tr("Its branches disappear from this repository. Nothing changes on the server, and your local branches and commits stay.").to_string();
                 match tracking {
                     0 => {}
-                    1 => message.push_str(" 1 local branch pushes to and pulls from it and will have no remote branch afterwards."),
-                    n => message.push_str(&format!(" {n} local branches push to and pull from it and will have no remote branch afterwards.")),
+                    1 => message.push_str(&format!(" {}", tr("1 local branch pushes to and pulls from it and will have no remote branch afterwards."))),
+                    n => message.push_str(&format!(" {}", trf("%lld local branches push to and pull from it and will have no remote branch afterwards.", &[&n]))),
                 }
                 let b2 = b.clone();
                 this.ask(
-                    format!("Remove remote {b}?"),
+                    trf("Remove remote %@?", &[&b]),
                     message,
-                    "Remove",
+                    tr("Remove"),
                     move |this, window, cx| {
                         this.simple("Remove remote", move |root| git_cowork_core::log::run(root, &["remote", "remove", "--", &b2], None).map(|_| ()), window, cx)
                     },

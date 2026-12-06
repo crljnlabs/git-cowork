@@ -3,6 +3,7 @@
 //! saves on Enter or when it loses focus, the description also 4 s after
 //! typing stops, never per keystroke.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -107,11 +108,11 @@ impl HistoryView {
     }
 
     fn new_task_editor(&mut self, task: &CoworkTask, window: &mut Window, cx: &mut Context<Self>) -> TaskEditor {
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Task title").default_value(task.title.clone()));
-        let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Add a description").auto_grow(4, 24).default_value(task.body.clone()));
-        let label = cx.new(|cx| InputState::new(window, cx).placeholder("Add label"));
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Task title")).default_value(task.title.clone()));
+        let body = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Add a description")).auto_grow(4, 24).default_value(task.body.clone()));
+        let label = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Add label")));
         let draft = self.cowork.drafts.get(&task.comment_parent()).cloned().unwrap_or_default();
-        let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a comment").rows(3).default_value(draft));
+        let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Write a comment")).rows(3).default_value(draft));
         let subs = vec![
             cx.subscribe_in(&title, window, |this, _, e: &InputEvent, window, cx| match e {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_task_title(window, cx),
@@ -320,7 +321,7 @@ impl HistoryView {
             .border_color(p.separator)
             .child(text(task.id.clone(), 11., p.secondary).font_family(theme::MONO).font_weight(FontWeight::MEDIUM))
             .child(div().flex_1())
-            .when(e.copied.is_some(), |d| d.child(text("Copied", 11., p.secondary)))
+            .when(e.copied.is_some(), |d| d.child(text(tr("Copied"), 11., p.secondary)))
             .child(
                 div()
                     .id("task-more")
@@ -347,11 +348,11 @@ impl HistoryView {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(property_row("Status", self.status_value(&task, p, cx), p))
-            .child(property_row("Assignee", self.assignee_value(&task, p, cx), p))
-            .child(property_row("Labels", self.labels_value(&task, e, window, p, cx), p))
-            .child(property_row("Repos", self.repos_value(&task, p, cx), p))
-            .child(property_row("Branch", self.branch_value(&task, p, cx), p));
+            .child(property_row(tr("Status"), self.status_value(&task, p, cx), p))
+            .child(property_row(tr("Assignee"), self.assignee_value(&task, p, cx), p))
+            .child(property_row(tr("Labels"), self.labels_value(&task, e, window, p, cx), p))
+            .child(property_row(tr("Repos"), self.repos_value(&task, p, cx), p))
+            .child(property_row(tr("Branch"), self.branch_value(&task, p, cx), p));
 
         let body_focused = e.body.focus_handle(cx).is_focused(window);
         let description = div()
@@ -362,9 +363,9 @@ impl HistoryView {
                 div()
                     .flex()
                     .items_center()
-                    .child(text("Description", 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                    .child(text(tr("Description"), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
                     .child(div().flex_1())
-                    .when(e.body_save.is_some(), |d| d.child(text("Saving…", 11., p.tertiary))),
+                    .when(e.body_save.is_some(), |d| d.child(text(tr("Saving…"), 11., p.tertiary))),
             )
             .child(editor_box(body_focused, p).px(px(8.)).py(px(6.)).text_size(px(13.)).child(Textarea::new(&e.body)))
             .when_some(body_focused.then(|| self.mention_suggestions(&e.body, p, cx)).flatten(), |d, s| d.child(s));
@@ -381,9 +382,9 @@ impl HistoryView {
                     .items_center()
                     .gap(px(4.))
                     .child(avatar(author.as_ref(), 14., p))
-                    .child(text(format!("Created by {author_name} · {}", full_date(task.created)), 11., p.secondary).whitespace_nowrap()),
+                    .child(text(trf("Created by %@ · %@", &[&author_name, &full_date(task.created)]), 11., p.secondary).whitespace_nowrap()),
             )
-            .child(text(format!("Updated {}", relative_date(task.updated)), 11., p.secondary));
+            .child(text(trf("Updated %@", &[&relative_date(task.updated)]), 11., p.secondary));
 
         let comments = self.cowork.comments_on(&task.comment_parent()).to_vec();
         let handles = self.mention_handles();
@@ -396,11 +397,11 @@ impl HistoryView {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(text("Comments", 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
+                    .child(text(tr("Comments"), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
                     .child(text(comments.len().to_string(), 11., p.secondary)),
             );
         if comments.is_empty() {
-            list = list.child(text("No comments yet", 11., p.secondary));
+            list = list.child(text(tr("No comments yet"), 11., p.secondary));
         }
         for c in &comments {
             list = list.child(self.comment_row(c, &handles, p));
@@ -501,12 +502,12 @@ impl HistoryView {
                 div()
                     .flex()
                     .items_center()
-                    .child(text("Ctrl+Enter to send", 11., p.tertiary))
+                    .child(text(tr("Ctrl+Enter to send"), 11., p.tertiary))
                     .child(div().flex_1())
                     .child(if can_send {
-                        primary_button(id, "Comment", None, p.accent, p).on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))).into_any_element()
+                        primary_button(id, tr("Comment"), None, p.accent, p).on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))).into_any_element()
                     } else {
-                        disabled_button(id, "Comment", None, p).into_any_element()
+                        disabled_button(id, tr("Comment"), None, p).into_any_element()
                     }),
             )
     }
@@ -515,18 +516,18 @@ impl HistoryView {
         let Some(t) = self.cowork.task(id).cloned() else { return Vec::new() };
         let (a, b) = (t.id.clone(), format!("{} {}", t.id, t.title));
         let mut copy = vec![
-            MenuItem::new("Copy ID", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.copy_text(a, cx)),
-            MenuItem::new("Copy Title", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.copy_text(b, cx)),
+            MenuItem::new(tr("Copy ID"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.copy_text(a, cx)),
+            MenuItem::new(tr("Copy Title"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.copy_text(b, cx)),
         ];
         if let Some(branch) = t.branch.clone() {
-            copy.push(MenuItem::new("Copy Branch Name", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+            copy.push(MenuItem::new(tr("Copy Branch Name"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
                 this.copy_text(branch, cx)
             }));
         }
         let del = t.id.clone();
         sections(vec![
             copy,
-            vec![MenuItem::new("Delete Task…", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+            vec![MenuItem::new(tr("Delete Task…"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
                 this.confirm_delete_task(&del, cx)
             })],
         ])
@@ -542,7 +543,7 @@ impl HistoryView {
             .items_center()
             .gap(px(2.))
             .cursor_pointer()
-            .child(super::cowork_parts::chip(task.status.title(), Some(ic), c, p))
+            .child(super::cowork_parts::chip(tr(task.status.title()), Some(ic), c, p))
             .child(icon("chevron-down", 10., p.secondary))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = TaskStatus::ALL
@@ -550,9 +551,9 @@ impl HistoryView {
                     .map(|s| {
                         let id = id.clone();
                         if s == cur {
-                            MenuItem::disabled(s.title())
+                            MenuItem::disabled(tr(s.title()))
                         } else {
-                            MenuItem::new(s.title(), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                            MenuItem::new(tr(s.title()), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
                                 this.update_task(&id, move |t| t.status = s, cx)
                             })
                         }
@@ -566,7 +567,7 @@ impl HistoryView {
     /// displayName(_:in:): "Sam Rivera", "Me (me)", "Unassigned".
     pub(super) fn mention_name(&self, email: Option<&str>) -> String {
         match email.filter(|e| !e.is_empty()) {
-            None => "Unassigned".into(),
+            None => tr("Unassigned").into(),
             Some(e) if e.to_lowercase() == self.cowork.me.id() => format!("{} (me)", display_name(&self.cowork.me)),
             Some(e) => self.cowork.person(Some(e)).map(|m| display_name(&m)).unwrap_or_else(|| e.to_string()),
         }
@@ -596,10 +597,10 @@ impl HistoryView {
                         MenuItem::new(title, move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.assign_task(&id, email, cx))
                     }
                 };
-                let mut first = vec![pick(None, "Unassigned".into())];
+                let mut first = vec![pick(None, tr("Unassigned").into())];
                 let me = this.cowork.me.clone();
                 if !me.email.is_empty() {
-                    first.push(pick(Some(me.email.clone()), format!("Me ({})", display_name(&me))));
+                    first.push(pick(Some(me.email.clone()), trf("Me (%@)", &[&display_name(&me)])));
                 }
                 let others = this.cowork.others().into_iter().map(|o| pick(Some(o.email.clone()), display_name(&o))).collect();
                 let items = sections(vec![first, others]);
@@ -705,7 +706,7 @@ impl HistoryView {
     /// the copies in step).
     fn repos_value(&self, task: &CoworkTask, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(mine) = self.cowork.repo_id.clone() else {
-            return text("Needs a remote to share with other repositories", 11., p.secondary).py(px(4.)).into_any_element();
+            return text(tr("Needs a remote to share with other repositories"), 11., p.secondary).py(px(4.)).into_any_element();
         };
         let mut repos = vec![mine.clone()];
         repos.extend(task.repos.iter().filter(|r| r.to_lowercase() != mine.to_lowercase()).cloned());
@@ -744,7 +745,7 @@ impl HistoryView {
                             .rounded_full()
                             .cursor_pointer()
                             .hover(|s| s.bg(alpha(p.text, 0.14)))
-                            .tooltip(super::help::help("Remove from this repository's board", p.dark))
+                            .tooltip(super::help::help(tr("Remove from this repository's board"), p.dark))
                             .child(icon("x", 8., fg))
                             // Never empties the list: the task stays here, now only here.
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -771,7 +772,7 @@ impl HistoryView {
                 .border_color(p.separator)
                 .cursor_pointer()
                 .hover(|s| s.bg(alpha(p.text, 0.10)).border_color(p.separator))
-                .tooltip(super::help::help("Also show this task on another repository's board", p.dark))
+                .tooltip(super::help::help(tr("Also show this task on another repository's board"), p.dark))
                 .child(icon("plus", 9., p.secondary))
                 .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
                     let (at, taken, id, mine) = (ev.position(), taken.clone(), id.clone(), mine.clone());
@@ -802,7 +803,7 @@ impl HistoryView {
                                 })
                                 .collect();
                             if items.is_empty() {
-                                items.push(MenuItem::disabled("Open another repository to add it here"));
+                                items.push(MenuItem::disabled(tr("Open another repository to add it here")));
                             }
                             this.open_menu(at, items, cx);
                         })
@@ -826,14 +827,14 @@ impl HistoryView {
                 .flex_wrap()
                 .gap(px(6.))
                 .py(px(4.))
-                .child(super::changes::primary_button("task-start", "Start Task", Some("play"), p.accent, p).when(!busy, |d| {
+                .child(super::changes::primary_button("task-start", tr("Start Task"), Some("play"), p.accent, p).when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, window, cx| this.start_task_here(start_id.clone(), window, cx)))
                 }))
-                .child(neutral_button("task-start-wt", "In New Worktree", p).when(!busy, |d| {
+                .child(neutral_button("task-start-wt", tr("In New Worktree"), p).when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, window, cx| this.start_task_in_worktree(wt_id.clone(), window, cx)))
                 }))
                 .child(
-                    neutral_button("link-branch", "Link Branch ▾", p).when(!busy && !locals.is_empty(), |d| {
+                    neutral_button("link-branch", tr("Link Branch ▾"), p).when(!busy && !locals.is_empty(), |d| {
                         d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             let items = locals
                                 .iter()
@@ -863,7 +864,7 @@ impl HistoryView {
             .min_w_0()
             .child(icon(if is_head { "check" } else { "git-branch" }, 11., if is_head { p.accent } else { p.secondary }))
             .child(div().min_w_0().overflow_hidden().child(text(branch.clone(), 12., p.text).font_family(theme::MONO).whitespace_nowrap()))
-            .when(!found, |d| d.child(text("not found", 11., p.modified)))
+            .when(!found, |d| d.child(text(tr("not found"), 11., p.modified)))
             .child(div().flex_1())
             .child(
                 div()
@@ -880,7 +881,7 @@ impl HistoryView {
             let b = branch.clone();
             let r = remote.clone();
             let has_local = local.is_some();
-            buttons = buttons.child(neutral_button("task-checkout", "Checkout", p).when(!busy, |d| {
+            buttons = buttons.child(neutral_button("task-checkout", tr("Checkout"), p).when(!busy, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
                     if has_local {
                         this.checkout_local(b.clone(), window, cx);
@@ -895,23 +896,23 @@ impl HistoryView {
         });
         if let Some(sha) = target {
             buttons = buttons.child(
-                neutral_button("task-show", "Show in History", p).on_click(cx.listener(move |this, _, _, cx| this.show_in_history(sha.clone(), cx))),
+                neutral_button("task-show", tr("Show in History"), p).on_click(cx.listener(move |this, _, _, cx| this.show_in_history(sha.clone(), cx))),
             );
         }
         let any_worktree = self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(branch.as_str()));
         if let Some(path) = worktree {
             buttons = buttons.child(
-                neutral_button("task-open-wt", "Open Worktree", p).on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(path.clone(), cx))),
+                neutral_button("task-open-wt", tr("Open Worktree"), p).on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(path.clone(), cx))),
             );
         } else if found && !any_worktree {
             let wt_id = task.id.clone();
-            buttons = buttons.child(neutral_button("task-new-wt", "Open in New Worktree", p).when(!busy, |d| {
+            buttons = buttons.child(neutral_button("task-new-wt", tr("Open in New Worktree"), p).when(!busy, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| this.start_task_in_worktree(wt_id.clone(), window, cx)))
             }));
         }
         if found {
             let b = branch.clone();
-            buttons = buttons.child(neutral_button("task-request-review", "Request Review…", p).on_click(cx.listener(move |this, _, window, cx| {
+            buttons = buttons.child(neutral_button("task-request-review", tr("Request Review…"), p).on_click(cx.listener(move |this, _, window, cx| {
                 this.request_review_sheet(b.clone(), window, cx)
             })));
         }

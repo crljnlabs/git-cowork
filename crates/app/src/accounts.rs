@@ -8,6 +8,7 @@
 //! GitHub CLI (Linux addition) keep no token here: `gh` hands out its
 //! current one on every use.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -43,12 +44,12 @@ pub fn all() -> Vec<HostAccount> {
 }
 
 fn save(list: Vec<HostAccount>) -> Result<(), String> {
-    let p = path().ok_or("No folder for settings (HOME isn't set).")?;
+    let p = path().ok_or(tr("No folder for settings (HOME isn't set)."))?;
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, host::accounts_to_json(&list)).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| format!("Couldn't save the account list. {e}"))?;
+    std::fs::write(&tmp, host::accounts_to_json(&list)).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| trf("Couldn't save the account list. %@", &[&e]))?;
     if let Ok(mut g) = ACCOUNTS.write() {
         *g = Some(list);
     }
@@ -192,7 +193,7 @@ pub fn client_id(host_name: &str) -> Option<String> {
 
 /// OAuthApps.save: remembers an entered client ID, so refreshing works later.
 pub fn save_client_id(host_name: &str, id: &str) -> Result<(), String> {
-    let p = oauth_path().ok_or("No folder for settings (HOME isn't set).")?;
+    let p = oauth_path().ok_or(tr("No folder for settings (HOME isn't set)."))?;
     let mut all = saved_client_ids();
     all.insert(host_name.to_string(), id.to_string());
     let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
@@ -204,23 +205,23 @@ pub fn save_client_id(host_name: &str, id: &str) -> Result<(), String> {
 
 /// SignIn.requestCode. Blocking.
 pub fn request_code(kind: HostKind, host_name: &str, client: &str) -> Result<host::DeviceCode, String> {
-    let request = host::device_flow::code_request(kind, host_name, client).ok_or_else(|| format!("{host_name} isn't a valid server name."))?;
-    let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {host_name}: {e}"))?;
+    let request = host::device_flow::code_request(kind, host_name, client).ok_or_else(|| trf("%@ isn't a valid server name.", &[&host_name]))?;
+    let r = crate::net::send(&request).map_err(|e| trf("Couldn't reach %@: %@", &[&host_name, &e]))?;
     if let Some(code) = host::device_flow::parse_code(&r.body) {
         return Ok(code);
     }
     if let host::Poll::Failed(reason) = host::device_flow::parse_poll(&r.body, now())
         && r.status != 404
     {
-        return Err(format!("{host_name} refused the sign-in: {reason}"));
+        return Err(trf("%@ refused the sign-in: %@", &[&host_name, &reason]));
     }
-    Err(format!("{host_name} doesn't offer browser sign-in for this app. Check the client ID, or add an access token instead."))
+    Err(trf("%@ doesn't offer browser sign-in for this app. Check the client ID, or add an access token instead.", &[&host_name]))
 }
 
 /// One poll of SignIn.waitForToken. Blocking.
 pub fn poll_token(kind: HostKind, host_name: &str, client: &str, device_code: &str) -> Result<host::Poll, String> {
-    let request = host::device_flow::token_request(kind, host_name, client, device_code).ok_or_else(|| format!("{host_name} isn't a valid server name."))?;
-    let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {host_name}: {e}"))?;
+    let request = host::device_flow::token_request(kind, host_name, client, device_code).ok_or_else(|| trf("%@ isn't a valid server name.", &[&host_name]))?;
+    let r = crate::net::send(&request).map_err(|e| trf("Couldn't reach %@: %@", &[&host_name, &e]))?;
     Ok(host::device_flow::parse_poll(&r.body, now()))
 }
 
@@ -246,14 +247,14 @@ pub fn scopes_hint(kind: HostKind) -> String {
 /// SignIn.username: who the token belongs to. Blocking; call it off the
 /// main thread.
 pub fn username(kind: HostKind, host_name: &str, token: &str) -> Result<String, String> {
-    let request = host::current_user_request(kind, host_name, token).ok_or_else(|| format!("{host_name} isn't a valid server name."))?;
-    let r = crate::net::send(&request).map_err(|e| format!("Couldn't reach {host_name}: {e}"))?;
+    let request = host::current_user_request(kind, host_name, token).ok_or_else(|| trf("%@ isn't a valid server name.", &[&host_name]))?;
+    let r = crate::net::send(&request).map_err(|e| trf("Couldn't reach %@: %@", &[&host_name, &e]))?;
     if host::rejects_token(r.status) {
-        return Err(format!("{host_name} didn't accept the token. Check that it's current and has the scopes {}.", scopes_hint(kind)));
+        return Err(trf("%@ didn't accept the token. Check that it's current and has the scopes %@.", &[&host_name, &scopes_hint(kind)]));
     }
     match host::parse_username(&r.body, kind) {
         Some(name) if (200..300).contains(&r.status) => Ok(name),
-        _ => Err(format!("{host_name} didn't answer like a {} server (HTTP {}). Check the server type.", kind_title(kind), r.status)),
+        _ => Err(trf("%@ didn't answer like a %@ server (HTTP %lld). Check the server type.", &[&host_name, &kind_title(kind), &r.status])),
     }
 }
 
@@ -270,12 +271,12 @@ pub fn repos(account: &HostAccount) -> Result<Vec<host::HostRepo>, String> {
         if pages >= host::MAX_REPO_PAGES {
             break;
         }
-        let resp = crate::net::send(&r).map_err(|e| format!("Couldn't reach {h}: {e}"))?;
+        let resp = crate::net::send(&r).map_err(|e| trf("Couldn't reach %@: %@", &[&h, &e]))?;
         if host::rejects_token(resp.status) {
             return Err(token_rejected(h));
         }
         let page = (200..300).contains(&resp.status).then(|| host::parse_repos(&resp.body, account.kind, h)).flatten();
-        let Some(page) = page else { return Err(format!("{h} didn't return a repository list (HTTP {}).", resp.status)) };
+        let Some(page) = page else { return Err(trf("%@ didn't return a repository list (HTTP %lld).", &[&h, &resp.status])) };
         // Offset pages can shift while we read them; keep the first copy.
         found.extend(page.into_iter().filter(|repo| seen.insert(repo.full_path.clone())));
         pages += 1;
@@ -306,7 +307,7 @@ pub mod gh {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "The GitHub CLI (gh) isn't installed.".to_string() } else { format!("Couldn't start gh: {e}") })?;
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { tr("The GitHub CLI (gh) isn't installed.").to_string() } else { trf("Couldn't start gh: %@", &[&e]) })?;
         let read = |mut r: Box<dyn Read + Send>| {
             std::thread::spawn(move || {
                 let mut t = String::new();
@@ -324,7 +325,7 @@ pub mod gh {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("gh didn't answer in time.".into());
+                    return Err(tr("gh didn't answer in time.").into());
                 }
             }
         };
@@ -335,18 +336,18 @@ pub mod gh {
 
     /// gh's accounts, from `gh auth status --json hosts` (asks each host).
     pub fn logins() -> Result<Vec<GhLogin>, String> {
-        run(&["auth", "status", "--json", "hosts"], 30).map(|j| gh_cli::parse_status(&j)).map_err(|e| if e.is_empty() { "gh couldn't list its sign-ins.".into() } else { e })
+        run(&["auth", "status", "--json", "hosts"], 30).map(|j| gh_cli::parse_status(&j)).map_err(|e| if e.is_empty() { tr("gh couldn't list its sign-ins.").into() } else { e })
     }
 
     /// The current token of `login` on `host`; gh renews it if needed.
     pub fn token(host: &str, login: &str) -> Result<String, String> {
         let t = run(&gh_cli::token_args(host, login), 15).map_err(|e| {
             let why = if e.is_empty() { String::new() } else { format!(" ({e})") };
-            format!("The GitHub CLI has no sign-in for {login} on {host}{why}. Run gh auth login, or sign out here.")
+            trf("The GitHub CLI has no sign-in for %@ on %@%@. Run gh auth login, or sign out here.", &[&login, &host, &why])
         })?;
         let t = t.trim().to_string();
         if t.is_empty() || t.contains(char::is_whitespace) {
-            return Err(format!("The GitHub CLI gave no token for {login} on {host}."));
+            return Err(trf("The GitHub CLI gave no token for %@ on %@.", &[&login, &host]));
         }
         Ok(t)
     }
@@ -358,7 +359,7 @@ pub mod gh {
         let token = token(&l.host, &l.login)?;
         let name = username(HostKind::Github, &l.host, &token)?;
         if !name.eq_ignore_ascii_case(&l.login) {
-            return Err(format!("{} says the GitHub CLI's token belongs to {name}, not {}.", l.host, l.login));
+            return Err(trf("%@ says the GitHub CLI's token belongs to %@, not %@.", &[&l.host, &name, &l.login]));
         }
         let mut account = HostAccount::new(&l.host, HostKind::Github, &name, AuthMethod::GhCli, None);
         let list = all();
@@ -372,12 +373,12 @@ pub mod gh {
 
 /// AccountError.noToken.
 pub fn no_token(host_name: &str) -> String {
-    format!("No token for {host_name} in the keyring. Sign in again in Settings › Accounts.")
+    trf("No token for %@ in the keyring. Sign in again in Settings › Accounts.", &[&host_name])
 }
 
 /// AccountError.tokenRejected.
 pub fn token_rejected(host_name: &str) -> String {
-    format!("{host_name} didn't accept the token. Sign in again in Settings › Accounts.")
+    trf("%@ didn't accept the token. Sign in again in Settings › Accounts.", &[&host_name])
 }
 
 pub fn new_token(host_name: &str, kind: HostKind, username: &str, token: &str) -> (HostAccount, TokenSet) {
@@ -401,9 +402,9 @@ mod keyring {
             .spawn()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    "secret-tool isn't installed (package libsecret). Tokens are only kept in the keyring.".to_string()
+                    tr("secret-tool isn't installed (package libsecret). Tokens are only kept in the keyring.").to_string()
                 } else {
-                    format!("Couldn't start secret-tool: {e}")
+                    trf("Couldn't start secret-tool: %@", &[&e])
                 }
             })?;
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
@@ -423,14 +424,14 @@ mod keyring {
 
     fn problem(err: &str) -> String {
         let detail = if err.is_empty() { String::new() } else { format!(" {err}") };
-        format!("The keyring didn't answer. Is a Secret Service (GNOME Keyring, KWallet) running and unlocked?{detail}")
+        trf("The keyring didn't answer. Is a Secret Service (GNOME Keyring, KWallet) running and unlocked?%@", &[&detail])
     }
 
     pub fn store(account: &HostAccount, secret: &str) -> Result<(), String> {
         let id = account.id();
         let label = format!("git-cowork: {id}");
         let (ok, _, err) = run(&["store", "--label", &label, "application", APP, "account", &id], Some(secret))?;
-        if ok { Ok(()) } else { Err(format!("Couldn't save the token in the keyring. {}", problem(&err))) }
+        if ok { Ok(()) } else { Err(trf("Couldn't save the token in the keyring. %@", &[&problem(&err)])) }
     }
 
     /// None when the keyring has no item for the account.
@@ -453,7 +454,7 @@ mod keyring {
     pub fn store_ssh(path: &str, secret: &str) -> Result<(), String> {
         let label = format!("git-cowork SSH key: {path}");
         let (ok, _, err) = run(&["store", "--label", &label, "application", APP, "sshkey", path], Some(secret))?;
-        if ok { Ok(()) } else { Err(format!("Couldn't save the key's passphrase in the keyring. {}", problem(&err))) }
+        if ok { Ok(()) } else { Err(trf("Couldn't save the key's passphrase in the keyring. %@", &[&problem(&err)])) }
     }
 
     pub fn lookup_ssh(path: &str) -> Result<Option<String>, String> {
@@ -476,7 +477,7 @@ mod keyring {
     pub fn clear(account: &HostAccount) -> Result<(), String> {
         let id = account.id();
         let (ok, _, err) = run(&["clear", "application", APP, "account", &id], None)?;
-        if ok || err.is_empty() { Ok(()) } else { Err(format!("Couldn't remove the token from the keyring. {}", problem(&err))) }
+        if ok || err.is_empty() { Ok(()) } else { Err(trf("Couldn't remove the token from the keyring. %@", &[&problem(&err)])) }
     }
 }
 

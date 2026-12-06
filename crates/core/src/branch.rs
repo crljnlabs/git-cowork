@@ -2,6 +2,7 @@
 //! branches (RepoActions.swift "Branches" / "Commits", RepoUndo.swift).
 //! Actions that move HEAD return the undo record for Edit > Undo.
 
+use crate::i18n::{tr, trf};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -181,9 +182,9 @@ pub fn only_on_branch_message(root: &Path, name: &str) -> String {
     let exclude = format!("--exclude={name}");
     let n: usize = run::text(root, &["rev-list", "--count", &refspec, "--not", &exclude, "--branches", "--remotes"]).trim().parse().unwrap_or(0);
     match n {
-        0 => "All its commits are also on other branches, so nothing is lost.".into(),
-        1 => "1 commit exists only on this branch and goes away with it.".into(),
-        n => format!("{n} commits exist only on this branch and go away with it."),
+        0 => tr("All its commits are also on other branches, so nothing is lost.").into(),
+        1 => tr("1 commit exists only on this branch and goes away with it.").into(),
+        n => trf("%lld commits exist only on this branch and go away with it.", &[&n]),
     }
 }
 

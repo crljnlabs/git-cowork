@@ -4,6 +4,7 @@
 //! `git cowork start`. A task shared with other repositories on this
 //! computer asks where to start it (StartTaskSheet).
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -82,7 +83,7 @@ impl HistoryView {
         let t = self.cowork.task(id)?.clone();
         let name = task_start::branch_name(&t);
         if name.is_none() {
-            self.inform("Start task failed".to_string(), format!("{} has no usable branch name.", t.id), cx);
+            self.inform(tr("Start task failed").to_string(), trf("%@ has no usable branch name.", &[&t.id]), cx);
         }
         name
     }
@@ -183,13 +184,13 @@ impl HistoryView {
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if let Some(existing) = self.repo.worktrees.iter().find(|w| real(&w.path) == real(Path::new(&path))) {
             let on = existing.branch.clone().unwrap_or_else(|| "detached".into());
-            self.inform("That worktree already exists".to_string(), format!("{path} is already a worktree, on {on}. Open it, or remove it first."), cx);
+            self.inform(tr("That worktree already exists").to_string(), trf("%@ is already a worktree, on %@. Open it, or remove it first.", &[&path, &on]), cx);
             return finish(done, false, self, window, cx);
         }
         path = refs::unique_path(&path, |p| Path::new(p).exists());
         let args = task_start::plan(&name, self.repo.locals.contains(&name), self.remote_branch_named(&name).as_deref(), &self.base_ref(), Some(&path));
         self.run_git(
-            "Add worktree",
+            tr("Add worktree"),
             Refresh::All,
             move |root| run_args(root, &args),
             move |this, ok, window, cx| {
@@ -271,7 +272,7 @@ impl HistoryView {
                     this.start_sheet_failed(String::new(), cx);
                     this.close_sheet(window, cx);
                 } else {
-                    this.start_sheet_failed(format!("Couldn't start it in: {}", failures.join(", ")), cx);
+                    this.start_sheet_failed(trf("Couldn't start it in: %@", &[&failures.join(", ")]), cx);
                 }
             })
             .ok();

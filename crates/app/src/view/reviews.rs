@@ -2,6 +2,7 @@
 //! center (Reviews mode) and the panel for a selected request: branch → base,
 //! verdicts, my review, the files the branch changed, and the comments.
 
+use git_cowork_core::i18n::{tr, trf};
 use gpui_kit::base::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -32,10 +33,10 @@ impl ReviewFilter {
 
     pub fn title(self) -> &'static str {
         match self {
-            ReviewFilter::Waiting => "Waiting for me",
-            ReviewFilter::Mine => "Mine",
-            ReviewFilter::Open => "All open",
-            ReviewFilter::Closed => "Closed",
+            ReviewFilter::Waiting => tr("Waiting for me"),
+            ReviewFilter::Mine => tr("Mine"),
+            ReviewFilter::Open => tr("All open"),
+            ReviewFilter::Closed => tr("Closed"),
         }
     }
 
@@ -84,7 +85,7 @@ pub fn verdict_chip(v: ReviewVerdict, p: &Palette) -> Div {
 
 /// ReviewStateChip for a closed review.
 fn closed_chip(p: &Palette) -> Div {
-    chip("Closed", Some("lock"), p.secondary, p)
+    chip(tr("Closed"), Some("lock"), p.secondary, p)
 }
 
 /// SectionHeader: "Reviewers 2" in small semibold grey, an accessory on the right.
@@ -152,10 +153,10 @@ impl HistoryView {
             div().flex_1().into_any_element()
         } else if items.is_empty() {
             let (ic, title, msg) = match self.review_filter {
-                ReviewFilter::Waiting => ("message-square-check", "Nothing waiting for you", Some("Review requests from teammates show up here.")),
-                ReviewFilter::Mine => ("git-branch", "No open requests from you", Some("Right-click a branch and choose Request Review, or use the button above.")),
-                ReviewFilter::Open => ("message-square-check", "No open reviews", None),
-                ReviewFilter::Closed => ("lock", "No closed reviews", None),
+                ReviewFilter::Waiting => ("message-square-check", tr("Nothing waiting for you"), Some(tr("Review requests from teammates show up here."))),
+                ReviewFilter::Mine => ("git-branch", tr("No open requests from you"), Some(tr("Right-click a branch and choose Request Review, or use the button above."))),
+                ReviewFilter::Open => ("message-square-check", tr("No open reviews"), None),
+                ReviewFilter::Closed => ("lock", tr("No closed reviews"), None),
             };
             div().flex().flex_1().child(empty_state(ic, title, msg, p)).into_any_element()
         } else {
@@ -203,15 +204,15 @@ impl HistoryView {
             .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Reviews", 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Reviews"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(div().flex_1())
             .child(seg)
             .child(div().flex_1())
             .child(match branch {
-                Some(b) => primary_button("reviews-request", "Request Review", Some("plus"), p.accent, p)
+                Some(b) => primary_button("reviews-request", tr("Request Review"), Some("plus"), p.accent, p)
                     .on_click(cx.listener(move |this, _, window, cx| this.request_review_sheet(b.clone(), window, cx)))
                     .into_any_element(),
-                None => disabled_button("reviews-request", "Request Review", Some("plus"), p).into_any_element(),
+                None => disabled_button("reviews-request", tr("Request Review"), Some("plus"), p).into_any_element(),
             })
     }
 
@@ -293,8 +294,8 @@ impl HistoryView {
         if self.review_editor.is_none() {
             let note_draft = self.cowork.drafts.get(&format!("note:{id}")).cloned().unwrap_or_default();
             let comment_draft = self.cowork.drafts.get(&review.comment_parent()).cloned().unwrap_or_default();
-            let note = cx.new(|cx| TextareaState::new(window, cx).placeholder("Add a note (optional)").auto_grow(1, 5).default_value(note_draft));
-            let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write a comment").rows(3).default_value(comment_draft));
+            let note = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Add a note (optional)")).auto_grow(1, 5).default_value(note_draft));
+            let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Write a comment")).rows(3).default_value(comment_draft));
             let subs = vec![
                 cx.subscribe_in(&note, window, |_, _, e: &InputEvent, _, cx| {
                     if let InputEvent::Change = e {
@@ -428,8 +429,8 @@ impl HistoryView {
                     .bg(p.content)
                     .child(empty_state(
                         "message-square-check",
-                        "Review not found",
-                        self.cowork.loaded.then_some("It may have been removed by a teammate."),
+                        tr("Review not found"),
+                        self.cowork.loaded.then_some(tr("It may have been removed by a teammate.")),
                         p,
                     ))
                     .into_any_element(),
@@ -439,7 +440,7 @@ impl HistoryView {
                 .flex()
                 .size_full()
                 .bg(p.content)
-                .child(empty_state("message-square-check", "No review selected", Some("Pick a review request to see its changes and comments."), p))
+                .child(empty_state("message-square-check", tr("No review selected"), Some(tr("Pick a review request to see its changes and comments.")), p))
                 .into_any_element(),
             _ => self.board_inspector(window, p, cx),
         }
@@ -510,7 +511,7 @@ impl HistoryView {
                     .gap(px(4.))
                     .child(avatar(requester.as_ref(), 14., p))
                     .child(
-                        text(format!("Requested by {} · {}", self.mention_name(Some(&review.requester)), relative_date(review.created)), 11., p.secondary)
+                        text(trf("Requested by %@ · %@", &[&self.mention_name(Some(&review.requester)), &relative_date(review.created)]), 11., p.secondary)
                             .whitespace_nowrap(),
                     ),
             );
@@ -526,7 +527,7 @@ impl HistoryView {
             .filter(|m| m.email.to_lowercase() != review.requester.to_lowercase() && !review.reviewers.keys().any(|k| k.to_lowercase() == m.email.to_lowercase()))
             .collect();
         let rid = review.id.clone();
-        let mut people = div().flex().flex_col().gap(px(2.)).child(section_header("Reviewers", Some(review.reviewers.len()), p).when(
+        let mut people = div().flex().flex_col().gap(px(2.)).child(section_header(tr("Reviewers"), Some(review.reviewers.len()), p).when(
             is_requester && open && !add_candidates.is_empty(),
             |d| {
                 d.child(
@@ -537,7 +538,7 @@ impl HistoryView {
                         .gap(px(3.))
                         .cursor_pointer()
                         .child(icon("plus", 11., p.accent))
-                        .child(text("Add", 11., p.accent).font_weight(FontWeight::MEDIUM))
+                        .child(text(tr("Add"), 11., p.accent).font_weight(FontWeight::MEDIUM))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             let items = add_candidates
                                 .iter()
@@ -562,7 +563,7 @@ impl HistoryView {
             },
         ));
         if reviewers.is_empty() {
-            people = people.child(div().h(px(m::ROW)).flex().items_center().child(text("Nobody asked yet", 11., p.secondary)));
+            people = people.child(div().h(px(m::ROW)).flex().items_center().child(text(tr("Nobody asked yet"), 11., p.secondary)));
         }
         for (email, v) in &reviewers {
             let person = self.cowork.person(Some(email));
@@ -583,7 +584,7 @@ impl HistoryView {
                             MouseButton::Right,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 let (rid, key) = (rid.clone(), key.clone());
-                                let item = MenuItem::new("Remove Reviewer", move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                                let item = MenuItem::new(tr("Remove Reviewer"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
                                     this.update_review(&rid, move |r| r.reviewers.retain(|k, _| k.to_lowercase() != key), cx)
                                 });
                                 this.open_menu(ev.position, vec![item], cx);
@@ -605,18 +606,18 @@ impl HistoryView {
                     .mt(px(4.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.show_task(&t2, cx)))
-                    .child(div().w(px(32.)).child(text("Task", 11., p.secondary)))
+                    .child(div().w(px(32.)).child(text(tr("Task"), 11., p.secondary)))
                     .child(text(tid.clone(), 11., p.secondary).font_family(theme::MONO))
                     .child(
                         div().flex_1().min_w_0().overflow_hidden().child(
-                            text(task.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| "Not found".into()), 13., if task.is_some() { p.text } else { p.secondary })
+                            text(task.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| tr("Not found").into()), 13., if task.is_some() { p.text } else { p.secondary })
                                 .whitespace_nowrap()
                                 .text_ellipsis(),
                         ),
                     )
                     .when_some(task.as_ref(), |d, t| {
                         let (ic, c) = status_style(t.status);
-                        d.child(chip(t.status.title(), Some(ic), c, p))
+                        d.child(chip(tr(t.status.title()), Some(ic), c, p))
                     })
                     .child(icon("chevron-right", 11., p.tertiary)),
             );
@@ -629,7 +630,7 @@ impl HistoryView {
             let sending = e.sending;
             let (_, approved, _) = verdict_style(ReviewVerdict::Approved, p);
             let (_, changes, _) = verdict_style(ReviewVerdict::ChangesRequested, p);
-            let mine = my_verdict.filter(|v| *v != ReviewVerdict::Requested).map(|v| format!("You: {}", verdict_style(v, p).2.to_lowercase()));
+            let mine = my_verdict.filter(|v| *v != ReviewVerdict::Requested).map(|v| trf("You: %@", &[&verdict_style(v, p).2.to_lowercase()]));
             let tinted = |id: &'static str, title: &'static str, ic: &'static str, c: Rgba| {
                 div()
                     .id(id)
@@ -655,7 +656,7 @@ impl HistoryView {
                 .bg(p.card_fill)
                 .border_1()
                 .border_color(p.card_border)
-                .child(section_header("Your review", None, p).when_some(mine, |d, s| d.child(text(s, 11., p.secondary))))
+                .child(section_header(tr("Your review"), None, p).when_some(mine, |d, s| d.child(text(s, 11., p.secondary))))
                 .child(editor_box(note_focused, p).px(px(8.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(&e.note)))
                 .child(
                     div()
@@ -663,13 +664,13 @@ impl HistoryView {
                         .items_center()
                         .gap(px(8.))
                         .when(sending, |d| d.opacity(0.5))
-                        .child(primary_button("verdict-approve", "Approve", Some("check"), approved, p).when(!sending, |d| {
+                        .child(primary_button("verdict-approve", tr("Approve"), Some("check"), approved, p).when(!sending, |d| {
                             d.on_click(cx.listener(|this, _, window, cx| this.send_verdict(ReviewVerdict::Approved, window, cx)))
                         }))
-                        .child(tinted("verdict-changes", "Request Changes", "circle-alert", changes).when(!sending, |d| {
+                        .child(tinted("verdict-changes", tr("Request Changes"), "circle-alert", changes).when(!sending, |d| {
                             d.on_click(cx.listener(|this, _, window, cx| this.send_verdict(ReviewVerdict::ChangesRequested, window, cx)))
                         }))
-                        .child(neutral_button("verdict-comment", "Comment", p).when(!has_note, |d| d.opacity(0.5)).when(has_note && !sending, |d| {
+                        .child(neutral_button("verdict-comment", tr("Comment"), p).when(!has_note, |d| d.opacity(0.5)).when(has_note && !sending, |d| {
                             d.on_click(cx.listener(|this, _, window, cx| this.send_verdict(ReviewVerdict::Commented, window, cx)))
                         })),
                 )
@@ -684,12 +685,12 @@ impl HistoryView {
         let mut any_link = false;
         if let Some(sha) = target.filter(|_| local.is_some() || remote.is_some()) {
             any_link = true;
-            links = links.child(neutral_button("review-show", "Show in History", p).on_click(cx.listener(move |this, _, _, cx| this.show_in_history(sha.clone(), cx))));
+            links = links.child(neutral_button("review-show", tr("Show in History"), p).on_click(cx.listener(move |this, _, _, cx| this.show_in_history(sha.clone(), cx))));
         }
         if !is_head && (local.is_some() || remote.is_some()) {
             any_link = true;
             let (b, r, has_local, busy) = (review.branch.clone(), remote.clone(), local.is_some(), self.busy);
-            links = links.child(neutral_button("review-checkout", "Checkout", p).when(!busy, |d| {
+            links = links.child(neutral_button("review-checkout", tr("Checkout"), p).when(!busy, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
                     if has_local {
                         this.checkout_local(b.clone(), window, cx);
@@ -704,7 +705,7 @@ impl HistoryView {
             any_link = true;
             let url = l.new_pull_request_url(&review.branch, Some(&review.base));
             links = links.child(
-                neutral_button("review-open-pr", format!("Open {} on {}", l.pull_request_term(), l.host), p)
+                neutral_button("review-open-pr", trf("Open %@ on %@", &[&l.pull_request_term(), &l.host]), p)
                     .on_click(move |_, _, _| {
                         let _ = crate::external::open(&url);
                     }),
@@ -715,15 +716,15 @@ impl HistoryView {
         let mut changes = div().flex().flex_col().gap(px(4.));
         match &e.changes {
             None => {
-                changes = changes.child(section_header("Changes", None, p)).child(div().h(px(m::ROW)).flex().items_center().child(text("Loading…", 11., p.secondary)));
+                changes = changes.child(section_header(tr("Changes"), None, p)).child(div().h(px(m::ROW)).flex().items_center().child(text(tr("Loading…"), 11., p.secondary)));
             }
             Some(c) if c.error.is_some() => {
-                changes = changes.child(section_header("Changes", None, p)).child(text(c.error.clone().unwrap_or_default(), 11., p.secondary));
+                changes = changes.child(section_header(tr("Changes"), None, p)).child(text(c.error.clone().unwrap_or_default(), 11., p.secondary));
             }
             Some(c) => {
-                changes = changes.child(section_header("Changes", Some(c.files.len()), p).child(text(format!("since {}", review.base), 11., p.secondary)));
+                changes = changes.child(section_header(tr("Changes"), Some(c.files.len()), p).child(text(trf("since %@", &[&review.base]), 11., p.secondary)));
                 if c.files.is_empty() {
-                    changes = changes.child(text(format!("No changes between {} and {}.", review.base, review.branch), 11., p.secondary));
+                    changes = changes.child(text(trf("No changes between %@ and %@.", &[&review.base, &review.branch]), 11., p.secondary));
                 }
                 const LIMIT: usize = 300;
                 for f in c.files.iter().take(LIMIT) {
@@ -732,16 +733,16 @@ impl HistoryView {
                     changes = changes.child(self.file_row(f.clone(), target, open, false, p, cx));
                 }
                 if c.files.len() > LIMIT {
-                    changes = changes.child(text(format!("and {} more files", c.files.len() - LIMIT), 11., p.secondary));
+                    changes = changes.child(text(trf("and %lld more files", &[&(c.files.len() - LIMIT)]), 11., p.secondary));
                 }
             }
         }
 
         // Comments
         let comments = self.cowork.comments_on(&review.comment_parent()).to_vec();
-        let mut list = div().flex().flex_col().gap(px(m::PANEL_PADDING)).child(section_header("Comments", Some(comments.len()), p));
+        let mut list = div().flex().flex_col().gap(px(m::PANEL_PADDING)).child(section_header(tr("Comments"), Some(comments.len()), p));
         if comments.is_empty() {
-            list = list.child(text("No comments yet", 11., p.secondary));
+            list = list.child(text(tr("No comments yet"), 11., p.secondary));
         }
         for c in &comments {
             list = list.child(self.comment_row(c, &handles, p));
@@ -782,17 +783,17 @@ fn reviewer_avatar(person: Option<&TeamMember>, v: ReviewVerdict, p: &Palette) -
 fn review_more_menu(id: &str, branch: &str, status: ReviewStatus, is_requester: bool) -> Vec<MenuItem> {
     let (a, b) = (branch.to_string(), id.to_string());
     let copy = vec![
-        MenuItem::new("Copy Branch Name", move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+        MenuItem::new(tr("Copy Branch Name"), move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
             cx.write_to_clipboard(ClipboardItem::new_string(a))
         }),
-        MenuItem::new("Copy Review ID", move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+        MenuItem::new(tr("Copy Review ID"), move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
             cx.write_to_clipboard(ClipboardItem::new_string(b))
         }),
     ];
     let mut parts = vec![copy];
     if is_requester {
         let id = id.to_string();
-        let (title, next) = if status == ReviewStatus::Open { ("Close Review", ReviewStatus::Closed) } else { ("Reopen Review", ReviewStatus::Open) };
+        let (title, next) = if status == ReviewStatus::Open { (tr("Close Review"), ReviewStatus::Closed) } else { (tr("Reopen Review"), ReviewStatus::Open) };
         parts.push(vec![MenuItem::new(title, move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
             this.update_review(&id, move |r| r.status = next, cx)
         })]);

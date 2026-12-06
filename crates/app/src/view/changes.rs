@@ -4,6 +4,7 @@
 //! DiffHunkBar.swift, DiffStyle.swift). Git work runs in the background and
 //! goes through git_cowork_core::status, which is tested on its own.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -98,8 +99,8 @@ pub struct Composer {
 
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<HistoryView>) -> Composer {
-        let summary = cx.new(|cx| InputState::new(window, cx).placeholder("Summary"));
-        let description = cx.new(|cx| TextareaState::new(window, cx).placeholder("Description").rows(3));
+        let summary = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Summary")));
+        let description = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Description")).rows(3));
         // The WIP row shows the summary as it is typed.
         cx.subscribe(&summary, |_, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
@@ -199,7 +200,7 @@ impl HistoryView {
         if self.busy {
             // One git action at a time (RepoModel.beginBusy).
             let running = self.busy_label.clone().unwrap_or_default();
-            self.inform(format!("{label} not started"), format!("Wait for {running} to finish, then try again."), cx);
+            self.inform(trf("%@ not started", &[&label]), trf("Wait for %@ to finish, then try again.", &[&running]), cx);
             return;
         }
         self.busy = true;
@@ -226,21 +227,21 @@ impl HistoryView {
     }
 
     pub(super) fn stage(&mut self, files: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("Stage", Refresh::Status, move |root| status::stage(root, &files), |_, _, _, _| {}, window, cx);
+        self.run_git(tr("Stage"), Refresh::Status, move |root| status::stage(root, &files), |_, _, _, _| {}, window, cx);
     }
 
     pub(super) fn unstage(&mut self, files: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
         let has_head = self.repo.status.head_oid.is_some();
-        self.run_git("Unstage", Refresh::Status, move |root| status::unstage(root, &files, has_head), |_, _, _, _| {}, window, cx);
+        self.run_git(tr("Unstage"), Refresh::Status, move |root| status::unstage(root, &files, has_head), |_, _, _, _| {}, window, cx);
     }
 
     fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("Stage", Refresh::Status, status::stage_all, |_, _, _, _| {}, window, cx);
+        self.run_git(tr("Stage"), Refresh::Status, status::stage_all, |_, _, _, _| {}, window, cx);
     }
 
     fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_head = self.repo.status.head_oid.is_some();
-        self.run_git("Unstage", Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
+        self.run_git(tr("Unstage"), Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
     }
 
     /// RepoActions.discard: asks, saves the files in a snapshot commit, then
@@ -249,15 +250,15 @@ impl HistoryView {
         if !files.iter().any(|f| f.area != Area::Conflicted) {
             return;
         }
-        let names = if files.len() == 1 { files[0].path.clone() } else { format!("{} files", files.len()) };
+        let names = if files.len() == 1 { files[0].path.clone() } else { trf("%lld files", &[&files.len()]) };
         self.ask(
-            format!("Discard changes to {names}?"),
-            "Undo (Ctrl+Z) brings them back until you edit them again, commit or switch branches.".into(),
-            "Discard",
+            trf("Discard changes to %@?", &[&names]),
+            tr("Undo (Ctrl+Z) brings them back until you edit them again, commit or switch branches.").into(),
+            tr("Discard"),
             move |this, window, cx| {
                 let st = this.repo.status.clone();
                 this.run_git(
-                    "Discard",
+                    tr("Discard"),
                     Refresh::Status,
                     move |root| undo::discard_with_undo(root, &files, &st),
                     |this, record, _, _| {
@@ -280,9 +281,9 @@ impl HistoryView {
         let name = open.target.file().file_name().to_string();
         let lines = doc.new_range_of_hunk(hunk).map(|(a, b)| format!(" (lines {a}–{b})")).unwrap_or_default();
         self.ask(
-            "Discard this hunk?".into(),
-            format!("Removes the change in {name}{lines} from the working copy. This can't be undone."),
-            "Discard Hunk",
+            tr("Discard this hunk?").into(),
+            trf("Removes the change in %@%@ from the working copy. This can't be undone.", &[&name, &lines]),
+            tr("Discard Hunk"),
             move |this, window, cx| this.hunk_action(hunk, HunkAction::Discard, window, cx),
             cx,
         );
@@ -292,7 +293,7 @@ impl HistoryView {
     pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(record) = self.last_undo.clone() else { return };
         self.run_git(
-            "Undo",
+            tr("Undo"),
             Refresh::All,
             move |root| undo::undo(root, &record),
             |this, done, _, _| {
@@ -307,7 +308,7 @@ impl HistoryView {
 
     fn hunk_action(&mut self, hunk: usize, action: HunkAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.open_diff.as_ref().and_then(|d| d.doc.clone()) else { return };
-        self.run_git("Hunk", Refresh::Status, move |root| status::apply_hunk(root, &doc, hunk, action), |_, _, _, _| {}, window, cx);
+        self.run_git(tr("Hunk"), Refresh::Status, move |root| status::apply_hunk(root, &doc, hunk, action), |_, _, _, _| {}, window, cx);
     }
 
     /// CommitComposer.commit: stages everything first when nothing is staged.
@@ -363,7 +364,7 @@ impl HistoryView {
             .filter(|m| *m != root && m.join(".git").exists());
         match main {
             Some(main) => cx.emit(super::tabs::TabEvent::LeaveVanished(main)),
-            None => self.inform("Folder gone".into(), format!("The folder {} no longer exists.", root.display()), cx),
+            None => self.inform(tr("Folder gone").into(), trf("The folder %@ no longer exists.", &[&root.display()]), cx),
         }
         true
     }
@@ -573,7 +574,7 @@ impl HistoryView {
                             })
                             .child(text(file.file_name().to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD).flex_none()),
                     )
-                    .when_some(file.old_path.clone(), |d, old| d.child(text(format!("renamed from {old}"), 11., p.secondary).truncate())),
+                    .when_some(file.old_path.clone(), |d, old| d.child(text(trf("renamed from %@", &[&old]), 11., p.secondary).truncate())),
             )
             .when(added + removed > 0, |d| {
                 d.child(
@@ -599,7 +600,7 @@ impl HistoryView {
                         chrome_button("diff-next", "chevron-down", i + 1 < n, p)
                             .on_click(cx.listener(|this, _, _, cx| this.step_diff(1, cx))),
                     )
-                    .child(text(format!("{} of {n}", i + 1), 11., p.secondary)),
+                    .child(text(trf("%lld of %lld", &[&(i + 1), &n]), 11., p.secondary)),
             );
         }
         // Hunk | Split (DiffMode).
@@ -611,19 +612,19 @@ impl HistoryView {
                 .p(px(2.))
                 .rounded(px(7.))
                 .bg(p.control)
-                .child(segment_button("diff-hunk", "Hunk", !split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(false, cx))))
-                .child(segment_button("diff-split", "Split", split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(true, cx)))),
+                .child(segment_button("diff-hunk", tr("Hunk"), !split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(false, cx))))
+                .child(segment_button("diff-split", tr("Split"), split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(true, cx)))),
         );
         if working {
             let f = file.clone();
             header = header.child(match file.area {
-                Area::Unstaged | Area::Untracked => action_button("stage-file", "Stage File", Some("plus"), p.added, p)
+                Area::Unstaged | Area::Untracked => action_button("stage-file", tr("Stage File"), Some("plus"), p.added, p)
                     .on_click(cx.listener(move |this, _, window, cx| this.stage(vec![f.clone()], window, cx)))
                     .into_any_element(),
-                Area::Staged => action_button("unstage-file", "Unstage File", Some("minus"), p.deleted, p)
+                Area::Staged => action_button("unstage-file", tr("Unstage File"), Some("minus"), p.deleted, p)
                     .on_click(cx.listener(move |this, _, window, cx| this.unstage(vec![f.clone()], window, cx)))
                     .into_any_element(),
-                Area::Conflicted => action_button("resolve-file", "Mark Resolved", None, p.added, p)
+                Area::Conflicted => action_button("resolve-file", tr("Mark Resolved"), None, p.added, p)
                     .on_click(cx.listener(move |this, _, window, cx| this.stage(vec![f.clone()], window, cx)))
                     .into_any_element(),
             });
@@ -636,14 +637,14 @@ impl HistoryView {
         };
         header = header.child(chrome_button("diff-editor", "square-pen", true, p).on_click(cx.listener(move |this, _, _, cx| {
             if let Err(e) = crate::external::open_editor(&dir, &dir.join(&rel)) {
-                this.inform("Couldn't open the editor".into(), e, cx);
+                this.inform(tr("Couldn't open the editor").into(), e, cx);
             }
         })));
         header = header.child(chrome_button("diff-close", "x", true, p).on_click(cx.listener(|this, _, _, cx| this.close_diff(cx))));
 
         let body: AnyElement = match doc {
             None => div().flex_1().into_any_element(),
-            Some(d) if d.is_empty() => empty_state("file-text", "No text changes", Some("The file may be binary, empty, or only its mode changed."), p)
+            Some(d) if d.is_empty() => empty_state("file-text", tr("No text changes"), Some(tr("The file may be binary, empty, or only its mode changed.")), p)
                 .into_any_element(),
             Some(d) => {
                 let actions: Vec<HunkAction> = match (&open.target, d.supports_hunk_actions()) {
@@ -693,10 +694,10 @@ impl HistoryView {
             .overflow_hidden()
             .child(text(
                 match (n, &branch) {
-                    (0, Some(_)) => "No changes on ".to_string(),
-                    (0, None) => "No changes".to_string(),
-                    (1, _) => "1 file change on ".to_string(),
-                    (n, _) => format!("{n} file changes on "),
+                    (0, Some(_)) => tr("No changes on ").to_string(),
+                    (0, None) => tr("No changes").to_string(),
+                    (1, _) => tr("1 file change on ").to_string(),
+                    (n, _) => trf("%lld file changes on ", &[&n]),
                 },
                 15.,
                 p.text,
@@ -724,8 +725,8 @@ impl HistoryView {
         let body: AnyElement = if st.is_clean() {
             empty_state(
                 "circle-check",
-                "Working copy is clean",
-                Some("Edit files, or let an agent work in this worktree. Changes show up here live."),
+                tr("Working copy is clean"),
+                Some(tr("Edit files, or let an agent work in this worktree. Changes show up here live.")),
                 p,
             )
             .into_any_element()
@@ -757,16 +758,16 @@ impl HistoryView {
         } else {
             vec![
                 // ViewThatFits: shorter titles when the panel is narrow.
-                action_button("discard-all", if wide { "Discard All" } else { "Discard" }, Some("trash-2"), p.deleted, p)
+                action_button("discard-all", if wide { tr("Discard All") } else { tr("Discard") }, Some("trash-2"), p.deleted, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.discard(discard_files.clone(), cx)))
                     .into_any_element(),
-                action_button("stage-all", if wide { "Stage All Changes" } else { "Stage All" }, Some("plus"), p.added, p)
+                action_button("stage-all", if wide { tr("Stage All Changes") } else { tr("Stage All") }, Some("plus"), p.added, p)
                     .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx)))
                     .into_any_element(),
             ]
         };
         let unstage_all = (!st.staged.is_empty()).then(|| {
-            action_button("unstage-all", "Unstage All", Some("minus"), p.deleted, p)
+            action_button("unstage-all", tr("Unstage All"), Some("minus"), p.deleted, p)
                 .on_click(cx.listener(|this, _, window, cx| this.unstage_all(window, cx)))
                 .into_any_element()
         });
@@ -809,10 +810,10 @@ impl HistoryView {
         };
 
         if !st.conflicted.is_empty() {
-            list = section("conflicts", "Conflicted files", st.conflicted.clone(), vec![], list);
+            list = section("conflicts", tr("Conflicted files"), st.conflicted.clone(), vec![], list);
         }
-        list = section("unstaged", "Unstaged files", unstaged, stage_all, list);
-        list = section("staged", "Staged files", st.staged.clone(), unstage_all.into_iter().collect(), list);
+        list = section("unstaged", tr("Unstaged files"), unstaged, stage_all, list);
+        list = section("staged", tr("Staged files"), st.staged.clone(), unstage_all.into_iter().collect(), list);
         list
     }
 
@@ -829,9 +830,9 @@ impl HistoryView {
         let id = SharedString::from(format!("file-{:?}-{}", f.area, f.path));
         let hovered = editable && self.hovered_file.as_ref() == Some(&id);
         let (title, tint, stage) = match f.area {
-            Area::Staged => ("Unstage", p.deleted, false),
-            Area::Conflicted => ("Mark Resolved", p.added, true),
-            _ => ("Stage", p.added, true),
+            Area::Staged => (tr("Unstage"), p.deleted, false),
+            Area::Conflicted => (tr("Mark Resolved"), p.added, true),
+            _ => (tr("Stage"), p.added, true),
         };
         let toggled = f.clone();
         let menu_file = f.clone();
@@ -918,19 +919,19 @@ impl HistoryView {
         let n = st.staged.len();
         if self.composer.amend {
             return match n {
-                0 => "Amend Previous Commit".into(),
-                1 => "Amend Previous Commit with 1 file".into(),
-                n => format!("Amend Previous Commit with {n} files"),
+                0 => tr("Amend Previous Commit").into(),
+                1 => tr("Amend Previous Commit with 1 file").into(),
+                n => trf("Amend Previous Commit with %lld files", &[&n]),
             };
         }
         if n == 0 {
             if !self.stages_all() {
-                return "Stage Changes to Commit".into();
+                return tr("Stage Changes to Commit").into();
             }
             let all = st.unstaged.len() + st.untracked.len();
-            return if all == 1 { "Stage All and Commit 1 file".into() } else { format!("Stage All and Commit {all} files") };
+            return if all == 1 { tr("Stage All and Commit 1 file").into() } else { trf("Stage All and Commit %lld files", &[&all]) };
         }
-        if n == 1 { "Commit Changes to 1 file".into() } else { format!("Commit Changes to {n} files") }
+        if n == 1 { tr("Commit Changes to 1 file").into() } else { trf("Commit Changes to %lld files", &[&n]) }
     }
 
     fn composer_view(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -970,7 +971,7 @@ impl HistoryView {
                     .when(amend, |d| d.bg(p.accent).child(icon("check", 10., theme::white(1., 1.))))
                     .when(!amend, |d| d.bg(p.content).border_1().border_color(alpha(p.text, 0.3))),
             )
-            .child(text("Amend previous commit", 11., p.text));
+            .child(text(tr("Amend previous commit"), 11., p.text));
 
         let button_c = p.added;
         div()
@@ -1092,7 +1093,7 @@ impl HistoryView {
             .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Worktree", 15., p.text).font_weight(FontWeight::SEMIBOLD).flex_none())
+            .child(text(tr("Worktree"), 15., p.text).font_weight(FontWeight::SEMIBOLD).flex_none())
             .child(text(name, 13., p.secondary).font_family(theme::MONO).min_w_0().truncate())
             .child(div().flex_1())
             .when(dirty, |d| d.child(self.file_view_controls(p, cx)));
@@ -1108,7 +1109,7 @@ impl HistoryView {
             .p(px(m::PANEL_PADDING))
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Changes in another worktree. Open it to stage and commit them.", 11., p.secondary))
+            .child(text(tr("Changes in another worktree. Open it to stage and commit them."), 11., p.secondary))
             .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).min_w_0().text_ellipsis_start())
             .child(
                 div()
@@ -1116,11 +1117,11 @@ impl HistoryView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        primary_button("wt-new-tab", "Open in New Tab", Some("copy-plus"), p.accent, p)
+                        primary_button("wt-new-tab", tr("Open in New Tab"), Some("copy-plus"), p.accent, p)
                             .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(new_window.clone(), cx)))),
                     )
                     .child(
-                        neutral_button("wt-open-here", "Open Here", p)
+                        neutral_button("wt-open-here", tr("Open Here"), p)
                             .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
                     )
                     .child(div().flex_1())
@@ -1137,15 +1138,15 @@ impl HistoryView {
         let body: AnyElement = match status {
             None => div().flex_1().into_any_element(),
             Some(st) if st.is_clean() => {
-                empty_state("circle-check", "No uncommitted changes", Some("Everything in this worktree is committed."), p).into_any_element()
+                empty_state("circle-check", tr("No uncommitted changes"), Some(tr("Everything in this worktree is committed.")), p).into_any_element()
             }
             Some(st) => {
                 let mut list = div().id("wt-files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
                 let unstaged = st.unstaged_and_untracked();
                 for (key, title, files) in [
-                    ("wt-conflicts", "Conflicted files", st.conflicted.clone()),
-                    ("wt-unstaged", "Unstaged files", unstaged),
-                    ("wt-staged", "Staged files", st.staged.clone()),
+                    ("wt-conflicts", tr("Conflicted files"), st.conflicted.clone()),
+                    ("wt-unstaged", tr("Unstaged files"), unstaged),
+                    ("wt-staged", tr("Staged files"), st.staged.clone()),
                 ] {
                     if files.is_empty() {
                         continue;
@@ -1189,9 +1190,9 @@ impl HistoryView {
                 .border_b_1()
                 .border_color(p.separator)
                 .child(icon("pencil-line", 13., p.accent))
-                .child(text(if n == 1 { "1 uncommitted file".into() } else { format!("{n} uncommitted files") }, 13., p.text).font_weight(FontWeight::MEDIUM))
+                .child(text(if n == 1 { tr("1 uncommitted file").into() } else { trf("%lld uncommitted files", &[&n]) }, 13., p.text).font_weight(FontWeight::MEDIUM))
                 .child(div().flex_1())
-                .child(action_button("view-changes", "View Changes", None, p.accent, p).on_click(cx.listener(|this, _, _, cx| {
+                .child(action_button("view-changes", tr("View Changes"), None, p.accent, p).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(r) = this.rows.wip_row() {
                         this.select(r, cx);
                     }
@@ -1264,9 +1265,9 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
                 );
             for &a in actions {
                 let (title, tint) = match a {
-                    HunkAction::Stage => ("Stage Hunk", p.added),
-                    HunkAction::Unstage => ("Unstage Hunk", p.deleted),
-                    HunkAction::Discard => ("Discard Hunk", p.deleted),
+                    HunkAction::Stage => (tr("Stage Hunk"), p.added),
+                    HunkAction::Unstage => (tr("Unstage Hunk"), p.deleted),
+                    HunkAction::Discard => (tr("Discard Hunk"), p.deleted),
                 };
                 bar = bar.child(
                     div()
@@ -1392,21 +1393,21 @@ fn worktree_more_menu(path: &std::path::Path) -> Vec<super::menu::MenuItem> {
     use super::menu::MenuItem;
     let (t, e, f, c) = (path.to_path_buf(), path.to_path_buf(), path.to_path_buf(), path.to_string_lossy().into_owned());
     vec![
-        MenuItem::new("Open in Terminal", move |this, _, cx| {
+        MenuItem::new(tr("Open in Terminal"), move |this, _, cx| {
             if let Err(err) = crate::external::open_terminal(&t) {
-                this.inform("Couldn't open a terminal".into(), err, cx);
+                this.inform(tr("Couldn't open a terminal").into(), err, cx);
             }
         }),
-        MenuItem::new("Open in Editor", move |this, _, cx| {
+        MenuItem::new(tr("Open in Editor"), move |this, _, cx| {
             if let Err(err) = crate::external::open_editor(&e, &e) {
-                this.inform("Couldn't open the editor".into(), err, cx);
+                this.inform(tr("Couldn't open the editor").into(), err, cx);
             }
         }),
-        MenuItem::new("Show in Files", move |_, _, _| {
+        MenuItem::new(tr("Show in Files"), move |_, _, _| {
             let _ = crate::external::open(&f.to_string_lossy());
         }),
         MenuItem::Divider,
-        MenuItem::new("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(c.clone()))),
+        MenuItem::new(tr("Copy Path"), move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(c.clone()))),
     ]
 }
 
@@ -1415,14 +1416,14 @@ fn worktree_file_menu(root: &std::path::Path, file: &FileChange, target: DiffTar
     use super::menu::MenuItem;
     let (dir, full, copy) = (root.to_path_buf(), root.join(&file.path), file.path.clone());
     vec![
-        MenuItem::new("Show Diff", move |this, _, cx| this.open_diff(target.clone(), cx)),
-        MenuItem::new("Open in Editor", move |this, _, cx| {
+        MenuItem::new(tr("Show Diff"), move |this, _, cx| this.open_diff(target.clone(), cx)),
+        MenuItem::new(tr("Open in Editor"), move |this, _, cx| {
             if let Err(err) = crate::external::open_editor(&dir, &full) {
-                this.inform("Couldn't open the editor".into(), err, cx);
+                this.inform(tr("Couldn't open the editor").into(), err, cx);
             }
         }),
         MenuItem::Divider,
-        MenuItem::new("Copy Path", move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+        MenuItem::new(tr("Copy Path"), move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
     ]
 }
 
@@ -1507,10 +1508,10 @@ impl HistoryView {
             _ => vec![],
         };
         let mut items = vec![
-            super::menu::MenuItem::new("Copy", |this, _, cx| {
+            super::menu::MenuItem::new(tr("Copy"), |this, _, cx| {
                 this.diff_copy(cx);
             }),
-            super::menu::MenuItem::new("Select All", |this, _, cx| {
+            super::menu::MenuItem::new(tr("Select All"), |this, _, cx| {
                 this.diff_select_all(cx);
             }),
         ];
@@ -1518,9 +1519,9 @@ impl HistoryView {
             items.push(super::menu::MenuItem::Divider);
             for a in actions {
                 let title = match a {
-                    HunkAction::Stage => "Stage Hunk",
-                    HunkAction::Unstage => "Unstage Hunk",
-                    HunkAction::Discard => "Discard Hunk…",
+                    HunkAction::Stage => tr("Stage Hunk"),
+                    HunkAction::Unstage => tr("Unstage Hunk"),
+                    HunkAction::Discard => tr("Discard Hunk…"),
                 };
                 items.push(if self.busy {
                     super::menu::MenuItem::disabled(title)

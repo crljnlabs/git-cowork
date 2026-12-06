@@ -8,6 +8,7 @@
 //! followed, so a token never travels to another host, and only HTTPS is
 //! allowed.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -52,7 +53,7 @@ pub fn quote(value: &str) -> String {
 pub fn config(request: &Request) -> Result<String, String> {
     let bad = |s: &str| s.chars().any(|c| c == '\0');
     if bad(&request.url) || request.headers.iter().any(|(n, v)| bad(n) || bad(v) || n.contains(':') || n.contains('\n') || v.contains('\n')) {
-        return Err("The request can't be sent.".into());
+        return Err(tr("The request can't be sent.").into());
     }
     let mut c = String::new();
     c.push_str(&format!("url = {}\n", quote(&request.url)));
@@ -61,9 +62,9 @@ pub fn config(request: &Request) -> Result<String, String> {
         c.push_str(&format!("header = {}\n", quote(&format!("{n}: {v}"))));
     }
     if let Some(body) = &request.body {
-        let text = String::from_utf8(body.clone()).map_err(|_| "The request can't be sent.".to_string())?;
+        let text = String::from_utf8(body.clone()).map_err(|_| tr("The request can't be sent.").to_string())?;
         if bad(&text) {
-            return Err("The request can't be sent.".into());
+            return Err(tr("The request can't be sent.").into());
         }
         // data-raw: a leading @ is text, not a file to read.
         c.push_str(&format!("data-raw = {}\n", quote(&text)));
@@ -131,7 +132,7 @@ pub fn send(request: &Request) -> Result<Response, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "curl isn't installed.".to_string() } else { format!("Couldn't start curl: {e}") })?;
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { tr("curl isn't installed.").to_string() } else { trf("Couldn't start curl: %@", &[&e]) })?;
     if let Some(mut stdin) = child.stdin.take() {
         // A failed write shows up as curl's own error below.
         let _ = stdin.write_all(cfg.as_bytes());
@@ -154,7 +155,7 @@ pub fn send(request: &Request) -> Result<Response, String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("The server didn't answer in time.".into());
+                return Err(tr("The server didn't answer in time.").into());
             }
         }
     };
@@ -162,19 +163,19 @@ pub fn send(request: &Request) -> Result<Response, String> {
     if !status.success() {
         return Err(curl_problem(status.code(), &err));
     }
-    parse_output(&out).ok_or_else(|| "The server's answer couldn't be read.".to_string())
+    parse_output(&out).ok_or_else(|| tr("The server's answer couldn't be read.").to_string())
 }
 
 /// curl's exit codes worth explaining; else its own message.
 fn curl_problem(code: Option<i32>, stderr: &str) -> String {
     match code {
-        Some(6) => "Couldn't find the server. Check the host name and the network.".into(),
-        Some(7) => "Couldn't connect to the server.".into(),
-        Some(28) => "The server didn't answer in time.".into(),
-        Some(35) | Some(60) => "The secure connection to the server failed.".into(),
-        Some(47) => "The server sent a redirect; it wasn't followed.".into(),
+        Some(6) => tr("Couldn't find the server. Check the host name and the network.").into(),
+        Some(7) => tr("Couldn't connect to the server.").into(),
+        Some(28) => tr("The server didn't answer in time.").into(),
+        Some(35) | Some(60) => tr("The secure connection to the server failed.").into(),
+        Some(47) => tr("The server sent a redirect; it wasn't followed.").into(),
         _ if !stderr.is_empty() => stderr.trim_start_matches("curl: ").to_string(),
-        _ => "The request failed.".into(),
+        _ => tr("The request failed.").into(),
     }
 }
 

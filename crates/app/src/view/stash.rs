@@ -1,6 +1,7 @@
 //! StashPanel.swift: a stash's message, author, files (click for the diff),
 //! and Pop / Apply / Delete.
 
+use git_cowork_core::i18n::{tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -39,9 +40,9 @@ impl HistoryView {
     /// RepoActions.dropStash: asks first.
     pub(super) fn drop_stash(&mut self, selector: String, message: String, cx: &mut Context<Self>) {
         self.ask(
-            format!("Delete {selector}?"),
+            trf("Delete %@?", &[&selector]),
             message,
-            "Delete",
+            tr("Delete"),
             move |this, window, cx| {
                 this.run_git("Delete stash", Refresh::All, move |root| stash::drop(root, &selector), |_, _, _, _| {}, window, cx);
             },
@@ -62,7 +63,7 @@ impl HistoryView {
             .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
-            .child(text("Stash", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Stash"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(text(s.selector.clone(), 13., p.secondary).font_family(theme::MONO));
 
         let contents: Option<&StashContents> = self.stash_contents.as_ref().filter(|(sha, _)| *sha == s.sha).map(|(_, c)| c);
@@ -77,15 +78,15 @@ impl HistoryView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        primary_button("stash-pop", "Pop", None, p.accent, p)
+                        primary_button("stash-pop", tr("Pop"), None, p.accent, p)
                             .when(!busy, |d| d.on_click(cx.listener(move |this, _, window, cx| this.pop_stash(pop.clone(), window, cx)))),
                     )
                     .child(
-                        neutral_button("stash-apply", "Apply", p)
+                        neutral_button("stash-apply", tr("Apply"), p)
                             .when(!busy, |d| d.on_click(cx.listener(move |this, _, window, cx| this.apply_stash(apply.clone(), window, cx)))),
                     )
                     .child(div().flex_1())
-                    .child(action_button("stash-drop", "Delete…", None, p.deleted, p).when(!busy, |d| {
+                    .child(action_button("stash-drop", tr("Delete…"), None, p.deleted, p).when(!busy, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| this.drop_stash(drop.clone(), message.clone(), cx)))
                     }));
                 let top = div()
@@ -94,8 +95,8 @@ impl HistoryView {
                     .gap(px(m::SECTION_GAP))
                     .p(pad)
                     .child(message_card(
-                        s.title().unwrap_or("Stashed changes").to_string(),
-                        s.branch().map(|b| format!("On {b}")),
+                        s.title().unwrap_or(tr("Stashed changes")).to_string(),
+                        s.branch().map(|b| trf("On %@", &[&b])),
                         p,
                     ))
                     .child(author_block(&c.author, &c.email, &c.stamp, Some(&c.parts.base), p))

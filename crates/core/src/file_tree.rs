@@ -1,6 +1,7 @@
 //! FileTree.swift: turns a flat list of changes into rows for path or tree
 //! mode, sorted like FileViewControls' "Sort by" menu.
 
+use crate::i18n::tr;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 
@@ -28,9 +29,9 @@ impl FileSortMode {
 
     pub fn title(self) -> &'static str {
         match self {
-            FileSortMode::Path => "Path",
-            FileSortMode::Name => "File Name",
-            FileSortMode::Status => "Status",
+            FileSortMode::Path => tr("Path"),
+            FileSortMode::Name => tr("File Name"),
+            FileSortMode::Status => tr("Status"),
         }
     }
 }

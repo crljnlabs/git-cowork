@@ -2,6 +2,7 @@
 //! Settings › Apps wins, then $TERMINAL / $GIT_COWORK_EDITOR, then the
 //! first one installed.
 
+use git_cowork_core::i18n::tr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -69,7 +70,7 @@ pub fn open_terminal(dir: &Path) -> Result<(), String> {
     {
         return spawn(Command::new(t), dir);
     }
-    let (name, flags) = TERMINALS.iter().find(|(n, _)| in_path(n)).ok_or("No terminal found. Set $TERMINAL.")?;
+    let (name, flags) = TERMINALS.iter().find(|(n, _)| in_path(n)).ok_or(tr("No terminal found. Set $TERMINAL."))?;
     let mut c = Command::new(name);
     if !flags.is_empty() {
         c.args(*flags).arg(dir);

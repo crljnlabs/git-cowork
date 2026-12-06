@@ -33,6 +33,7 @@ fn main() {
     if ssh_keys::is_askpass() {
         std::process::exit(ssh_keys::askpass_main());
     }
+    git_cowork_core::i18n::init(git_cowork_core::settings::current().language);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let force_dark = if args.iter().any(|a| a == "--dark") {
         Some(true)

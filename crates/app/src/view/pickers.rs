@@ -1,6 +1,7 @@
 //! RepoToolbar.swift's stacked pickers: "repository ▾", "worktree ▾"
 //! (only with more than one worktree) and "branch ▾".
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
@@ -68,7 +69,7 @@ impl HistoryView {
             .collect();
         let mut top = vec![MenuItem::new(self.repo.name.clone(), |_, _, _| {}).checked(true)];
         if !recents.is_empty() {
-            top.push(MenuItem::Header("Recent".into()));
+            top.push(MenuItem::Header(tr("Recent").into()));
             top.extend(recents);
         }
         let root = self.repo.path.clone();
@@ -80,24 +81,24 @@ impl HistoryView {
                 MenuItem::new(w.name, move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenWorkspace(id)))
             })
             .collect();
-        let open_workspace = if workspaces.is_empty() { MenuItem::disabled("Open Workspace") } else { MenuItem::Submenu { title: "Open Workspace".into(), items: workspaces } };
+        let open_workspace = if workspaces.is_empty() { MenuItem::disabled(tr("Open Workspace")) } else { MenuItem::Submenu { title: tr("Open Workspace").into(), items: workspaces } };
         sections(vec![
             top,
             vec![
-                MenuItem::new("Open Repository…", |this, _, cx| this.choose_repository(cx)),
-                MenuItem::new("Clone Repository…", |_, _, cx| cx.emit(super::tabs::TabEvent::ShowClone)),
-                MenuItem::new("Scan Folder…", |_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
+                MenuItem::new(tr("Open Repository…"), |this, _, cx| this.choose_repository(cx)),
+                MenuItem::new(tr("Clone Repository…"), |_, _, cx| cx.emit(super::tabs::TabEvent::ShowClone)),
+                MenuItem::new(tr("Scan Folder…"), |_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
                 open_workspace,
-                MenuItem::new("Settings…", |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
+                MenuItem::new(tr("Settings…"), |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
             ],
-            vec![MenuItem::new("Show in Files", move |_, _, _| {
+            vec![MenuItem::new(tr("Show in Files"), move |_, _, _| {
                 let _ = external::open(&root.to_string_lossy());
             })],
         ])
     }
 
     pub(super) fn choose_repository(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("Open").into()) });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -108,7 +109,7 @@ impl HistoryView {
 
     /// "main worktree", or a linked one's folder name.
     fn worktree_name(&self, w: &git_cowork_core::git::Worktree) -> String {
-        if w.is_main { "main worktree".into() } else { w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+        if w.is_main { tr("main worktree").into() } else { w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
     }
 
     pub(super) fn worktree_title(&self) -> String {
@@ -146,17 +147,17 @@ impl HistoryView {
             })
             .collect();
         if !others.is_empty() {
-            top.push(MenuItem::Submenu { title: "Open in New Tab".into(), items: others });
+            top.push(MenuItem::Submenu { title: tr("Open in New Tab").into(), items: others });
         }
         let base = self.repo.status.branch.clone();
-        sections(vec![top, vec![MenuItem::new("Add Worktree…", move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base }, window, cx))]])
+        sections(vec![top, vec![MenuItem::new(tr("Add Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base }, window, cx))]])
     }
 
     pub(super) fn branch_title(&self) -> String {
         match &self.repo.status.branch {
             Some(b) => b.clone(),
-            None if !self.repo.head_id.is_empty() => format!("detached at {}", &self.repo.head_id[..7.min(self.repo.head_id.len())]),
-            None => "no commits".into(),
+            None if !self.repo.head_id.is_empty() => trf("detached at %@", &[&&self.repo.head_id[..7.min(self.repo.head_id.len())]]),
+            None => tr("no commits").into(),
         }
     }
 
@@ -164,14 +165,14 @@ impl HistoryView {
         if let Some(w) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(name) && w.path != self.repo.path) {
             let p = w.path.clone();
             let folder = self.worktree_name(w);
-            return MenuItem::new(format!("{label} — in {folder}"), move |this, _, cx| this.open_worktree_here(p, cx));
+            return MenuItem::new(trf("%@ — in %@", &[&label, &folder]), move |this, _, cx| this.open_worktree_here(p, cx));
         }
         let head = self.repo.status.branch.as_deref() == Some(name);
         let n = name.to_string();
         MenuItem::new(label, move |this, window, cx| {
             if !head {
                 this.run_git(
-                    "Checkout",
+                    tr("Checkout"),
                     super::changes::Refresh::All,
                     move |root| branch::checkout_local(root, &n),
                     |this, rec, _, _| {
@@ -209,7 +210,7 @@ impl HistoryView {
         let from = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
         sections(vec![
             top,
-            vec![MenuItem::new("New Branch…", move |this, window, cx| {
+            vec![MenuItem::new(tr("New Branch…"), move |this, window, cx| {
                 this.open_sheet(SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
             })],
         ])

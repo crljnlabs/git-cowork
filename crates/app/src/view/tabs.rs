@@ -4,6 +4,7 @@
 //! on the selected or hovered tab, middle-click closes, "+" opens a new tab,
 //! drag a tab onto another to move it there.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -387,7 +388,7 @@ impl TabsView {
 
     /// File › Scan Folder…: pick a folder, then the sheet (RepoWindow.chooseScanFolder).
     fn choose_scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pick = super::scan::pick_folders(cx, "Scan", false);
+        let pick = super::scan::pick_folders(cx, tr("Scan"), false);
         cx.spawn_in(window, async move |this, cx| {
             let Some(paths) = pick.await else { return };
             let Some(folder) = paths.into_iter().next() else { return };
@@ -486,10 +487,10 @@ impl TabsView {
         let start = w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).or_else(|| w.repos.iter().find(|r| git_cowork_core::workspace::exists(r)).map(|s| s.as_str())).map(|s| s.to_string());
         let Some(start) = start else {
             // Nothing to show beside the tree (the Mac's "Choose a repository" tab isn't ported): say so.
-            let message = if w.repos.is_empty() { format!("{} has no repositories yet.", w.name) } else { format!("None of the repositories in {} are there anymore.", w.name) };
+            let message = if w.repos.is_empty() { trf("%@ has no repositories yet.", &[&w.name]) } else { trf("None of the repositories in %@ are there anymore.", &[&w.name]) };
             match from.and_then(|ix| self.tabs.get(ix)).map(|t| &t.content) {
                 Some(Content::Welcome(v)) => v.update(cx, |v, cx| v.note(message, cx)),
-                Some(Content::Repo(v)) => v.update(cx, |v, cx| v.inform("Nothing to open".into(), message, cx)),
+                Some(Content::Repo(v)) => v.update(cx, |v, cx| v.inform(tr("Nothing to open").into(), message, cx)),
                 _ => {}
             }
             return;
@@ -709,7 +710,7 @@ impl TabsView {
             return (name, (!detail.is_empty()).then(|| detail.join(" · ")), "layers");
         }
         match &tab.content {
-            Content::Welcome(_) => ("New Tab".into(), None, "square-dashed"),
+            Content::Welcome(_) => (tr("New Tab").into(), None, "square-dashed"),
             Content::Unloaded(p) => (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), None, "folder"),
             Content::Repo(v) => {
                 let (name, worktree) = v.read(cx).tab_label();
@@ -867,7 +868,7 @@ impl TabsView {
                             .rounded(px(4.))
                             .when(!(selected || hovered), |d| d.invisible())
                             .hover(|s| s.bg(if p.dark { theme::white(1., 0.10) } else { theme::white(0., 0.10) }))
-                            .tooltip(super::help::help("Close Tab", p.dark))
+                            .tooltip(super::help::help(tr("Close Tab"), p.dark))
                             .child(icon("x", 11., p.text))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -905,7 +906,7 @@ impl TabsView {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(hover_fill))
-                .tooltip(super::help::help("New Tab", p.dark))
+                .tooltip(super::help::help(tr("New Tab"), p.dark))
                 .child(icon("plus", 14., p.text))
                 .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
         )
@@ -939,10 +940,10 @@ impl TabsView {
             .shadow_lg()
             .font_family(theme::FONT)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(item("tab-menu-close", "Close Tab", true).on_click(cx.listener(move |this, _, window, cx| this.close(ix, window, cx))))
-            .child(item("tab-menu-others", "Close Other Tabs", others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)))))
+            .child(item("tab-menu-close", tr("Close Tab"), true).on_click(cx.listener(move |this, _, window, cx| this.close(ix, window, cx))))
+            .child(item("tab-menu-others", tr("Close Other Tabs"), others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)))))
             .child(div().h(px(1.)).my(px(5.)).mx(px(9.)).bg(p.separator))
-            .child(item("tab-menu-window", "Move Tab to New Window", others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.move_to_new_window(ix, window, cx)))));
+            .child(item("tab-menu-window", tr("Move Tab to New Window"), others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.move_to_new_window(ix, window, cx)))));
         div()
             .id("tab-menu-backdrop")
             .occlude()

@@ -3,6 +3,7 @@
 //! Clicking a repository or worktree shows it in this tab; the column (and
 //! its state) belongs to the tab and stays while the next repository loads.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -145,7 +146,7 @@ impl WorkspaceState {
 fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> Option<Stateful<Div>> {
     let detached = info.branch.is_none();
     let name = info.branch.clone().or_else(|| info.detached_at.clone())?;
-    let tip = if detached { format!("Detached HEAD at {name}") } else { format!("On branch {name}") };
+    let tip = if detached { trf("Detached HEAD at %@", &[&name]) } else { trf("On branch %@", &[&name]) };
     let tint = if current { p.accent } else { p.secondary };
     Some(
         div()
@@ -170,12 +171,12 @@ fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>
     let ahead = unpushed.map(|b| b.iter().map(|(_, n)| n).sum()).unwrap_or(info.ahead);
     let mut lines: Vec<String> = vec![];
     match unpushed {
-        Some(branches) => lines.extend(branches.iter().map(|(name, n)| if *n == 1 { format!("{name}: 1 commit to push") } else { format!("{name}: {n} commits to push") })),
-        None if info.ahead > 0 => lines.push(if info.ahead == 1 { "1 commit to push".into() } else { format!("{} commits to push", info.ahead) }),
+        Some(branches) => lines.extend(branches.iter().map(|(name, n)| if *n == 1 { trf("%@: 1 commit to push", &[&name]) } else { trf("%@: %lld commits to push", &[&name, &n]) })),
+        None if info.ahead > 0 => lines.push(if info.ahead == 1 { tr("1 commit to push").into() } else { trf("%lld commits to push", &[&info.ahead]) }),
         None => {}
     }
     if info.behind > 0 {
-        lines.push(if info.behind == 1 { "1 commit to pull".into() } else { format!("{} commits to pull", info.behind) });
+        lines.push(if info.behind == 1 { tr("1 commit to pull").into() } else { trf("%lld commits to pull", &[&info.behind]) });
     }
     let mut row = div().flex().flex_none().items_center().gap(px(4.));
     if info.changes > 0 {
@@ -191,7 +192,7 @@ fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>
                 .items_center()
                 .justify_center()
                 .bg(crate::theme::alpha(p.modified, 0.18))
-                .tooltip(super::help::help(if n == 1 { "1 uncommitted change".to_string() } else { format!("{n} uncommitted changes") }, p.dark))
+                .tooltip(super::help::help(if n == 1 { tr("1 uncommitted change").to_string() } else { trf("%lld uncommitted changes", &[&n]) }, p.dark))
                 .child(text(n.to_string(), 10., p.readable_tint(p.modified)).font_weight(FontWeight::SEMIBOLD)),
         );
     }
@@ -265,31 +266,31 @@ impl HistoryView {
         let mut outside = vec![];
         if node.kind != Kind::Folder {
             let (a, b, c, d) = (path.clone(), path.clone(), path.clone(), path.clone());
-            open.push(item("Open", !gone && !current, Box::new(move |this, _, cx| this.show_in_workspace(a, cx))));
-            open.push(item("Open in New Tab", !gone, Box::new(move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenInTab(PathBuf::from(b))))));
+            open.push(item(tr("Open"), !gone && !current, Box::new(move |this, _, cx| this.show_in_workspace(a, cx))));
+            open.push(item(tr("Open in New Tab"), !gone, Box::new(move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenInTab(PathBuf::from(b))))));
             outside.push(item(
-                "Open in Terminal",
+                tr("Open in Terminal"),
                 !gone,
                 Box::new(move |this, _, cx| {
                     if let Err(e) = external::open_terminal(std::path::Path::new(&c)) {
-                        this.inform("Couldn't open a terminal".into(), e, cx);
+                        this.inform(tr("Couldn't open a terminal").into(), e, cx);
                     }
                 }),
             ));
             outside.push(item(
-                "Open in Editor",
+                tr("Open in Editor"),
                 !gone,
                 Box::new(move |this, _, cx| {
                     let p = std::path::Path::new(&d);
                     if let Err(e) = external::open_editor(p, p) {
-                        this.inform("Couldn't open an editor".into(), e, cx);
+                        this.inform(tr("Couldn't open an editor").into(), e, cx);
                     }
                 }),
             ));
         }
         let e = path.clone();
         outside.push(item(
-            "Show in Files",
+            tr("Show in Files"),
             !gone,
             Box::new(move |_, _, _| {
                 let _ = external::open(&e);
@@ -298,7 +299,7 @@ impl HistoryView {
         let mut remove = vec![];
         if node.kind == Kind::Repo {
             let r = path.clone();
-            remove.push(MenuItem::new("Remove from Workspace", move |this, _, cx| {
+            remove.push(MenuItem::new(tr("Remove from Workspace"), move |this, _, cx| {
                 if let Some(state) = &this.workspace {
                     state.update(cx, |s, cx| s.update(|w| w.remove(&r), cx));
                 }
@@ -309,19 +310,19 @@ impl HistoryView {
 
     /// The column header's ⋯ menu (WorkspaceMenu).
     fn workspace_menu(&self, w: &Workspace) -> Vec<MenuItem> {
-        let mut first = vec![MenuItem::new("Add Repository…", |this, _, cx| this.add_to_workspace(cx))];
+        let mut first = vec![MenuItem::new(tr("Add Repository…"), |this, _, cx| this.add_to_workspace(cx))];
         if w.scan_root.is_some() {
-            first.push(MenuItem::new("Scan Folder Again", |this, _, cx| this.rescan_workspace(cx)));
+            first.push(MenuItem::new(tr("Scan Folder Again"), |this, _, cx| this.rescan_workspace(cx)));
         }
         let old = w.name.clone();
-        first.push(MenuItem::new("Rename…", move |this, window, cx| this.open_sheet(super::sheets::SheetKind::RenameWorkspace { old }, window, cx)));
+        first.push(MenuItem::new(tr("Rename…"), move |this, window, cx| this.open_sheet(super::sheets::SheetKind::RenameWorkspace { old }, window, cx)));
         if let Some(root) = w.scan_root.clone() {
-            first.push(MenuItem::new("Show in Files", move |_, _, _| {
+            first.push(MenuItem::new(tr("Show in Files"), move |_, _, _| {
                 let _ = external::open(&root);
             }));
         }
         let (id, name) = (w.id.clone(), w.name.clone());
-        let delete = vec![MenuItem::new("Delete Workspace…", move |this, _, cx| this.confirm_delete_workspace(id, name, cx))];
+        let delete = vec![MenuItem::new(tr("Delete Workspace…"), move |this, _, cx| this.confirm_delete_workspace(id, name, cx))];
         sections(vec![first, delete])
     }
 
@@ -329,7 +330,7 @@ impl HistoryView {
     /// repositories are added (Settings' scan depth).
     fn add_to_workspace(&mut self, cx: &mut Context<Self>) {
         let Some(state) = self.workspace.clone() else { return };
-        let pick = super::scan::pick_folders(cx, "Add", true);
+        let pick = super::scan::pick_folders(cx, tr("Add"), true);
         let depth = git_cowork_core::settings::current().scan_depth;
         cx.spawn(async move |this, cx| {
             let Some(chosen) = pick.await else { return };
@@ -356,9 +357,9 @@ impl HistoryView {
                 state.update(cx, |s, cx| s.update(|w| added = w.add(&new), cx));
                 let chosen: Vec<String> = chosen.iter().map(|p| tilde(&p.to_string_lossy())).collect();
                 if found.is_empty() {
-                    this.inform("No git repositories found".into(), chosen.join("\n"), cx);
+                    this.inform(tr("No git repositories found").into(), chosen.join("\n"), cx);
                 } else if added == 0 {
-                    this.inform("Already in this workspace".into(), found.iter().map(|f| tilde(f)).collect::<Vec<_>>().join("\n"), cx);
+                    this.inform(tr("Already in this workspace").into(), found.iter().map(|f| tilde(f)).collect::<Vec<_>>().join("\n"), cx);
                 }
             })
             .ok();
@@ -380,9 +381,9 @@ impl HistoryView {
                 let mut added = 0;
                 state.update(cx, |s, cx| s.update(|w| added = w.add_scanned(&found), cx));
                 let title = match added {
-                    0 => "No new repositories found".to_string(),
-                    1 => "Added 1 repository".to_string(),
-                    n => format!("Added {n} repositories"),
+                    0 => tr("No new repositories found").to_string(),
+                    1 => tr("Added 1 repository").to_string(),
+                    n => trf("Added %lld repositories", &[&n]),
                 };
                 this.inform(title, tilde(&root), cx);
             })
@@ -393,12 +394,12 @@ impl HistoryView {
 
     pub(super) fn confirm_delete_workspace(&mut self, id: String, name: String, cx: &mut Context<Self>) {
         self.ask(
-            format!("Delete the workspace {name}?"),
-            "Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.".into(),
-            "Delete Workspace",
+            trf("Delete the workspace %@?", &[&name]),
+            tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.").into(),
+            tr("Delete Workspace"),
             move |this, _, cx| {
                 if let Err(e) = ws::update(|all| all.retain(|w| w.id != id)) {
-                    this.inform("Couldn't delete the workspace".into(), e.to_string(), cx);
+                    this.inform(tr("Couldn't delete the workspace").into(), e.to_string(), cx);
                 }
                 if let Some(state) = &this.workspace {
                     state.update(cx, |s, cx| s.reload(cx));
@@ -453,7 +454,7 @@ impl HistoryView {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
-                    .tooltip(super::help::help("Workspace actions", p.dark))
+                    .tooltip(super::help::help(tr("Workspace actions"), p.dark))
                     .child(icon("circle-ellipsis", 15., p.secondary))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let Some(w) = this.workspace.as_ref().and_then(|s| s.read(cx).workspace.clone()) else { return };
@@ -473,8 +474,8 @@ impl HistoryView {
                     .pt(px(40.))
                     .px(px(16.))
                     .child(icon("layers", 22., p.tertiary))
-                    .child(text("No repositories yet", 13., p.secondary).font_weight(FontWeight::MEDIUM))
-                    .child(text("Add a repository, or a folder to look for repositories in.", 11., p.tertiary)),
+                    .child(text(tr("No repositories yet"), 13., p.secondary).font_weight(FontWeight::MEDIUM))
+                    .child(text(tr("Add a repository, or a folder to look for repositories in."), 11., p.tertiary)),
             );
         }
         for (ix, row) in rows.into_iter().enumerate() {
@@ -498,7 +499,7 @@ impl HistoryView {
                         this.toggle_workspace_node(toggle_id.clone(), cx);
                     }))
                 });
-            let tip = if gone { format!("{} is gone", node.id) } else { tilde(&node.id) };
+            let tip = if gone { trf("%@ is gone", &[&node.id]) } else { tilde(&node.id) };
             let color = if is_current { p.accent } else { p.secondary };
             list = list.child(
                 div()

@@ -3,6 +3,7 @@
 //! recent repository; a folder dropped anywhere in the window opens too.
 //! Scan Folder (workspaces) isn't ported yet.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -62,7 +63,7 @@ impl RepoList {
 }
 
 fn account_label(a: &HostAccount) -> String {
-    format!("{} on {}", a.username, a.host)
+    trf("%@ on %@", &[&a.username, &a.host])
 }
 
 pub struct WelcomeView {
@@ -172,7 +173,7 @@ impl WelcomeView {
             let Some(repo) = repo else {
                 this.update(cx, |this, cx| {
                     this.opening = false;
-                    this.note = Some(format!("{} isn't a git repository or worktree folder.", tilde(&path)));
+                    this.note = Some(trf("%@ isn't a git repository or worktree folder.", &[&tilde(&path)]));
                     cx.notify();
                 })
                 .ok();
@@ -189,7 +190,7 @@ impl WelcomeView {
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("Open").into()) });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -224,7 +225,7 @@ impl WelcomeView {
     }
 
     fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = cx.new(|cx| InputState::new(window, cx).placeholder("git@github.com:org/repo.git or https://…"));
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder(tr("git@github.com:org/repo.git or https://…")));
         let sub = cx.subscribe_in(&url, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::Change => {
                 if let Some(c) = this.clone.as_mut() {
@@ -247,7 +248,7 @@ impl WelcomeView {
         });
         let accounts = crate::accounts::all();
         let list = (!accounts.is_empty()).then(|| {
-            let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter repositories"));
+            let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter repositories")));
             let sub = cx.observe(&filter, |_, _, cx| cx.notify());
             RepoList { accounts, account: 0, loaded: HashMap::new(), errors: HashMap::new(), filter, selection: None, picked: None, _filter_sub: sub, _load: None }
         });
@@ -375,7 +376,7 @@ impl WelcomeView {
     }
 
     fn choose_parent(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("Choose").into()) });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -407,17 +408,17 @@ impl WelcomeView {
         let card = match menu {
             RowMenu::Recent(path) => {
                 let (a, b, c) = (path.clone(), path.clone(), path);
-                card.child(menu_item("recent-open", "Open", p).on_click(cx.listener(move |this, _, window, cx| {
+                card.child(menu_item("recent-open", tr("Open"), p).on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = None;
                     this.open(a.clone(), window, cx);
                 })))
-                .child(menu_item("recent-reveal", "Show in Files", p).on_click(cx.listener(move |this, _, _, cx| {
+                .child(menu_item("recent-reveal", tr("Show in Files"), p).on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     let _ = crate::external::open(&b.to_string_lossy());
                     cx.notify();
                 })))
                 .child(separator())
-                .child(menu_item("recent-remove", "Remove from Recents", p).on_click(cx.listener(move |this, _, _, cx| {
+                .child(menu_item("recent-remove", tr("Remove from Recents"), p).on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     remove_recent(&c);
                     this.recents = visible_recents();
@@ -459,20 +460,20 @@ impl WelcomeView {
             }
             RowMenu::Workspace { id, name, root } => {
                 let open_id = id.clone();
-                card.child(menu_item("workspace-open", "Open", p).on_click(cx.listener(move |this, _, _, cx| {
+                card.child(menu_item("workspace-open", tr("Open"), p).on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     cx.emit(super::tabs::TabEvent::OpenWorkspace(open_id.clone()));
                     cx.notify();
                 })))
                 .children(root.map(|root| {
-                    menu_item("workspace-reveal", "Show in Files", p).on_click(cx.listener(move |this, _, _, cx| {
+                    menu_item("workspace-reveal", tr("Show in Files"), p).on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         let _ = crate::external::open(&root);
                         cx.notify();
                     }))
                 }))
                 .child(separator())
-                .child(menu_item("workspace-delete", "Delete Workspace…", p).on_click(cx.listener(move |this, _, _, cx| {
+                .child(menu_item("workspace-delete", tr("Delete Workspace…"), p).on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.ask_delete = Some((id.clone(), name.clone()));
                     cx.notify();
@@ -498,19 +499,19 @@ impl WelcomeView {
             .border_color(p.separator)
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(text(format!("Delete the workspace {name}?"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.", 11., p.secondary).line_height(px(15.)))
+            .child(text(trf("Delete the workspace %@?", &[&name]), 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs."), 11., p.secondary).line_height(px(15.)))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
                     .pt(px(8.))
-                    .child(super::changes::neutral_button("delete-workspace-cancel", "Cancel", p).on_click(cx.listener(|this, _, _, cx| {
+                    .child(super::changes::neutral_button("delete-workspace-cancel", tr("Cancel"), p).on_click(cx.listener(|this, _, _, cx| {
                         this.ask_delete = None;
                         cx.notify();
                     })))
-                    .child(super::changes::primary_button("delete-workspace-ok", "Delete Workspace", None, p.deleted, p).on_click(cx.listener(|this, _, _, cx| this.delete_workspace(cx)))),
+                    .child(super::changes::primary_button("delete-workspace-ok", tr("Delete Workspace"), None, p.deleted, p).on_click(cx.listener(|this, _, _, cx| this.delete_workspace(cx)))),
             );
         Some(
             div()
@@ -536,7 +537,7 @@ impl WelcomeView {
     fn delete_workspace(&mut self, cx: &mut Context<Self>) {
         let Some((id, _)) = self.ask_delete.take() else { return };
         if let Err(e) = git_cowork_core::workspace::update(|all| all.retain(|w| w.id != id)) {
-            self.note = Some(format!("Couldn't delete the workspace: {e}"));
+            self.note = Some(trf("Couldn't delete the workspace: %@", &[&e]));
         }
         self.reload_workspaces(cx);
         cx.emit(super::tabs::TabEvent::WorkspacesChanged);
@@ -570,7 +571,7 @@ impl WelcomeView {
         let header = div()
             .flex()
             .items_center()
-            .child(text("Your Repositories", 11., p.secondary).font_weight(FontWeight::MEDIUM))
+            .child(text(tr("Your Repositories"), 11., p.secondary).font_weight(FontWeight::MEDIUM))
             .child(div().flex_1())
             .child(if l.accounts.len() > 1 {
                 super::sheets::popup("clone-account", account_label(account), p)
@@ -594,7 +595,7 @@ impl WelcomeView {
                     .gap(px(8.))
                     .p(px(12.))
                     .child(text(e.clone(), 11., p.deleted).line_height(px(14.)).text_center())
-                    .child(push_button("clone-retry", "Try Again", false, true, p).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(push_button("clone-retry", tr("Try Again"), false, true, p).on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(l) = this.clone.as_mut().and_then(|c| c.list.as_mut()) {
                             l.errors.remove(&id2);
                         }
@@ -605,9 +606,9 @@ impl WelcomeView {
             )
         } else {
             match l.all() {
-                None => Some(text("Loading repositories…", 11., p.secondary).into_any_element()),
-                Some(all) if all.is_empty() => Some(text(format!("No repositories on {}", account.host), 11., p.secondary).into_any_element()),
-                Some(_) if shown.is_empty() => Some(text("No matches", 11., p.secondary).into_any_element()),
+                None => Some(text(tr("Loading repositories…"), 11., p.secondary).into_any_element()),
+                Some(all) if all.is_empty() => Some(text(trf("No repositories on %@", &[&account.host]), 11., p.secondary).into_any_element()),
+                Some(_) if shown.is_empty() => Some(text(tr("No matches"), 11., p.secondary).into_any_element()),
                 _ => None,
             }
         };
@@ -697,7 +698,7 @@ impl WelcomeView {
         let small = |t: String, col: Rgba| text(t, 11., col).line_height(px(14.));
         let mut body = div().flex().flex_col().gap(px(10.));
         if let Some(l) = &c.list {
-            body = body.child(self.repo_list(l, p, cx)).child(text("Or Enter a URL", 11., p.secondary).font_weight(FontWeight::MEDIUM));
+            body = body.child(self.repo_list(l, p, cx)).child(text(tr("Or Enter a URL"), 11., p.secondary).font_weight(FontWeight::MEDIUM));
         }
         body = body.child(field(&c.url, p)).child(
             div()
@@ -705,7 +706,7 @@ impl WelcomeView {
                 .items_center()
                 .gap(px(8.))
                 .child(div().flex_1().min_w_0().child(small(tilde(&c.parent), p.secondary).truncate()))
-                .child(push_button("clone-choose", "Choose…", false, !c.running, p).on_click(cx.listener(|this, _, _, cx| this.choose_parent(cx)))),
+                .child(push_button("clone-choose", tr("Choose…"), false, !c.running, p).on_click(cx.listener(|this, _, _, cx| this.choose_parent(cx)))),
         );
         if let Some(existing) = c.existing.clone() {
             let e2 = existing.clone();
@@ -718,14 +719,14 @@ impl WelcomeView {
                     .rounded(px(8.))
                     .bg(alpha(p.accent, 0.10))
                     .child(icon("folder", 14., p.accent))
-                    .child(div().flex_1().min_w_0().child(small(format!("{} already holds a git repository.", tilde(&existing)), p.text)))
-                    .child(push_button("clone-open-it", "Open It", false, true, p).on_click(cx.listener(move |this, _, window, cx| {
+                    .child(div().flex_1().min_w_0().child(small(trf("%@ already holds a git repository.", &[&tilde(&existing)]), p.text)))
+                    .child(push_button("clone-open-it", tr("Open It"), false, true, p).on_click(cx.listener(move |this, _, window, cx| {
                         this.clone = None;
                         this.open(e2.clone(), window, cx);
                     }))),
             );
         } else if !name.is_empty() {
-            body = body.child(small(format!("Clones into {}", tilde(&Self::clone_destination(&c.parent, &name))), p.secondary));
+            body = body.child(small(trf("Clones into %@", &[&tilde(&Self::clone_destination(&c.parent, &name))]), p.secondary));
         }
         let card = div()
             .id("clone-card")
@@ -740,7 +741,7 @@ impl WelcomeView {
             .border_color(p.separator)
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(text("Clone Repository", 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Clone Repository"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(body)
             .children(c.error.clone().map(|e| small(e, p.deleted).font_family(theme::MONO)))
             .child(
@@ -748,12 +749,12 @@ impl WelcomeView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .when(c.running, |d| d.child(icon("loader-circle", 12., p.secondary)).child(text("Cloning…", 11., p.secondary)))
+                    .when(c.running, |d| d.child(icon("loader-circle", 12., p.secondary)).child(text(tr("Cloning…"), 11., p.secondary)))
                     .child(div().flex_1())
-                    .child(push_button("clone-cancel", "Cancel", false, !c.running, p).when(!c.running, |d| {
+                    .child(push_button("clone-cancel", tr("Cancel"), false, !c.running, p).when(!c.running, |d| {
                         d.on_click(cx.listener(|this, _, window, cx| this.cancel_clone(window, cx)))
                     }))
-                    .child(push_button("clone-confirm", "Clone", true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_clone(window, cx))))),
+                    .child(push_button("clone-confirm", tr("Clone"), true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_clone(window, cx))))),
             );
         div()
             .id("clone-backdrop")
@@ -790,7 +791,7 @@ impl Render for WelcomeView {
         };
         let mut recent = div().flex().flex_col();
         if self.recents.is_empty() {
-            recent = recent.child(div().p(px(8.)).child(text("Repositories you open show up here", 11., p.tertiary)));
+            recent = recent.child(div().p(px(8.)).child(text(tr("Repositories you open show up here"), 11., p.tertiary)));
         }
         for (i, path) in self.recents.iter().enumerate() {
             let (open, forget) = (path.clone(), path.clone());
@@ -835,7 +836,7 @@ impl Render for WelcomeView {
                     .hover(|s| s.bg(p.hover))
                     .child(div().w(px(20.)).flex().justify_center().child(icon("layers", 15., p.secondary)))
                     .child(text(w.name.clone(), 13., p.text).font_weight(FontWeight::MEDIUM).flex_none())
-                    .child(text(if n == 1 { "1 repository".to_string() } else { format!("{n} repositories") }, 11., p.secondary).flex_none())
+                    .child(text(if n == 1 { tr("1 repository").to_string() } else { trf("%lld repositories", &[&n]) }, 11., p.secondary).flex_none())
                     .children(w.scan_root.as_ref().map(|r| text(tilde(Path::new(r)), 11., p.tertiary).min_w_0().truncate()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::tabs::TabEvent::OpenWorkspace(id.clone()))))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -859,27 +860,27 @@ impl Render for WelcomeView {
                     .flex_col()
                     .gap(px(4.))
                     .child(text("git-cowork", 26., p.text).font_weight(FontWeight::SEMIBOLD))
-                    .child(text("Branches, history and worktrees. Plain git underneath.", 13., p.secondary)),
+                    .child(text(tr("Branches, history and worktrees. Plain git underneath."), 13., p.secondary)),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(16.))
-                    .child(self.tile("welcome-open", "Open Repository…", "A repository or worktree folder", "folder", "Ctrl+O", &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
+                    .child(self.tile("welcome-open", tr("Open Repository…"), tr("A repository or worktree folder"), "folder", tr("Ctrl+O"), &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
                     .child(
-                        self.tile("welcome-clone", "Clone Repository…", "From a URL into a new folder", "circle-arrow-down", "Ctrl+Shift+O", &p)
+                        self.tile("welcome-clone", tr("Clone Repository…"), tr("From a URL into a new folder"), "circle-arrow-down", tr("Ctrl+Shift+O"), &p)
                             .on_click(cx.listener(|this, _, window, cx| this.show_clone(window, cx))),
                     )
                     .child(
-                        self.tile("welcome-scan", "Scan Folder…", "Keeps its repositories as a workspace", "layers", "Ctrl+Alt+O", &p)
+                        self.tile("welcome-scan", tr("Scan Folder…"), tr("Keeps its repositories as a workspace"), "layers", tr("Ctrl+Alt+O"), &p)
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
                     ),
             )
-            .when(has_workspaces, |d| d.child(div().flex().flex_col().gap(px(4.)).child(section("Workspaces", workspace_count)).child(workspaces)))
-            .child(div().flex().flex_col().gap(px(4.)).child(section("Recent", self.recents.len())).child(recent))
+            .when(has_workspaces, |d| d.child(div().flex().flex_col().gap(px(4.)).child(section(tr("Workspaces"), workspace_count)).child(workspaces)))
+            .child(div().flex().flex_col().gap(px(4.)).child(section(tr("Recent"), self.recents.len())).child(recent))
             .children(self.note.clone().map(|n| div().px(px(8.)).child(text(n, 11., p.deleted))))
             .when(self.opening, |d| d.child(div().px(px(8.)).flex().items_center().gap(px(6.)).child(icon("loader-circle", 12., p.secondary)).child(text("Opening…", 11., p.secondary))))
-            .child(div().px(px(8.)).child(text("Tip: drop a folder anywhere in this window", 11., p.tertiary)));
+            .child(div().px(px(8.)).child(text(tr("Tip: drop a folder anywhere in this window"), 11., p.tertiary)));
         let clone = self.clone.as_ref().map(|c| self.clone_sheet(c, &p, cx));
         let menu = self.menu.clone().map(|(m, at)| self.row_menu(m, at, &p, cx));
         let delete = self.delete_alert(&p, cx);

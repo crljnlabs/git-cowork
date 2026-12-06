@@ -2,6 +2,7 @@
 //! toolbar (SheetScaffold): New Branch, New Tag, Rename Branch, Stash,
 //! Add Worktree, Push target, Add Remote.
 
+use git_cowork_core::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -122,21 +123,21 @@ impl HistoryView {
         let mut mode = 0;
         let mut pick = String::new();
         let inputs = match &kind {
-            SheetKind::NewBranch { .. } => vec![field("Branch name", "", window, cx)],
-            SheetKind::NewTag { .. } => vec![field("Tag name, e.g. v1.2.0", "", window, cx), field("Message (optional, makes an annotated tag)", "", window, cx)],
-            SheetKind::RenameBranch(old) => vec![field("New name", old, window, cx)],
-            SheetKind::RenameWorkspace { old } => vec![field("Name", old, window, cx)],
-            SheetKind::Stash => vec![field("Message (optional)", "", window, cx)],
+            SheetKind::NewBranch { .. } => vec![field(tr("Branch name"), "", window, cx)],
+            SheetKind::NewTag { .. } => vec![field(tr("Tag name, e.g. v1.2.0"), "", window, cx), field(tr("Message (optional, makes an annotated tag)"), "", window, cx)],
+            SheetKind::RenameBranch(old) => vec![field(tr("New name"), old, window, cx)],
+            SheetKind::RenameWorkspace { old } => vec![field(tr("Name"), old, window, cx)],
+            SheetKind::Stash => vec![field(tr("Message (optional)"), "", window, cx)],
             SheetKind::PushTarget { branch } => {
                 pick = self.default_remote().unwrap_or_else(|| "origin".into());
-                vec![field("Branch name", branch, window, cx)]
+                vec![field(tr("Branch name"), branch, window, cx)]
             }
             SheetKind::AddRemote { .. } => {
                 let free = ["origin", "upstream"].into_iter().find(|n| !self.repo.remote_names.iter().any(|r| r == n)).unwrap_or("");
-                vec![field("Name", free, window, cx), field("git@github.com:org/repo.git or https://…", "", window, cx)]
+                vec![field(tr("Name"), free, window, cx), field(tr("git@github.com:org/repo.git or https://…"), "", window, cx)]
             }
-            SheetKind::EditRemote { old, old_url } => vec![field("Name", old, window, cx), field("git@github.com:org/repo.git or https://…", old_url, window, cx)],
-            SheetKind::NewTask { .. } => vec![field("What needs doing?", "", window, cx), field("Labels, separated by commas", "", window, cx)],
+            SheetKind::EditRemote { old, old_url } => vec![field(tr("Name"), old, window, cx), field(tr("git@github.com:org/repo.git or https://…"), old_url, window, cx)],
+            SheetKind::NewTask { .. } => vec![field(tr("What needs doing?"), "", window, cx), field(tr("Labels, separated by commas"), "", window, cx)],
             SheetKind::StartTask { worktree, .. } => {
                 check = *worktree;
                 vec![]
@@ -148,9 +149,9 @@ impl HistoryView {
                 let mut v = Vec::new();
                 for m in start {
                     let handle = if m.handle.is_empty() { m.email.split('@').next().unwrap_or("").to_string() } else { m.handle.clone() };
-                    v.push(field("handle", &handle, window, cx));
-                    v.push(field("Name", &m.name, window, cx));
-                    v.push(field("name@example.com", &m.email, window, cx));
+                    v.push(field(tr("handle"), &handle, window, cx));
+                    v.push(field(tr("Name"), &m.name, window, cx));
+                    v.push(field(tr("name@example.com"), &m.email, window, cx));
                 }
                 v
             }
@@ -161,7 +162,7 @@ impl HistoryView {
                 pick = if base == *branch { String::new() } else { base };
                 let tip = self.repo.branches.get(branch).map(|b| b.target.clone());
                 let subject = tip.and_then(|t| self.repo.commits.iter().find(|c| c.id == t).map(|c| c.subject.clone())).unwrap_or_else(|| branch.clone());
-                vec![field("Title", &subject, window, cx)]
+                vec![field(tr("Title"), &subject, window, cx)]
             }
             SheetKind::CreateRelease { tag, .. } => {
                 check = false;
@@ -170,8 +171,8 @@ impl HistoryView {
                 let name = tag.clone().or_else(|| git_cowork_core::host::ReleaseDraft::next_tag(&self.repo.tags)).unwrap_or_default();
                 pick = name.clone();
                 match tag {
-                    Some(_) => vec![field("Title", &name, window, cx)],
-                    None => vec![field("Tag name, e.g. v1.2.0", &name, window, cx), field("Title", &name, window, cx)],
+                    Some(_) => vec![field(tr("Title"), &name, window, cx)],
+                    None => vec![field(tr("Tag name, e.g. v1.2.0"), &name, window, cx), field(tr("Title"), &name, window, cx)],
                 }
             }
             SheetKind::RequestReview { branch } => {
@@ -181,7 +182,7 @@ impl HistoryView {
                 pick = if base == *branch { String::new() } else { base };
                 let tip = self.repo.branches.get(branch).map(|b| b.target.clone());
                 let subject = tip.and_then(|t| self.repo.commits.iter().find(|c| c.id == t).map(|c| c.subject.clone())).unwrap_or_else(|| branch.clone());
-                vec![field("Title", &subject, window, cx)]
+                vec![field(tr("Title"), &subject, window, cx)]
             }
             SheetKind::AddWorktree { base } => {
                 let free = self.free_branches();
@@ -195,7 +196,7 @@ impl HistoryView {
                 mode = if start_existing { 1 } else { 0 };
                 pick = if start_existing { base.clone().unwrap_or_default() } else { free.first().cloned().unwrap_or_default() };
                 let base_value = base.clone().or(self.repo.status.branch.clone()).unwrap_or_else(|| "HEAD".into());
-                vec![field("e.g. claude/fix-login", &suggested, window, cx), field("", &base_value, window, cx), field("", "", window, cx)]
+                vec![field(tr("e.g. claude/fix-login"), &suggested, window, cx), field("", &base_value, window, cx), field("", "", window, cx)]
             }
         };
         if matches!(kind, SheetKind::AddWorktree { .. }) {
@@ -220,10 +221,10 @@ impl HistoryView {
             _ => TaskStatus::Todo,
         };
         let area = match &kind {
-            SheetKind::NewTask { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(4))),
-            SheetKind::RequestReview { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("What should reviewers look at? (optional)").rows(3))),
-            SheetKind::CreatePull { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Description (optional)").rows(5))),
-            SheetKind::CreateRelease { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder("Release notes (optional)").rows(7))),
+            SheetKind::NewTask { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Description (optional)")).rows(4))),
+            SheetKind::RequestReview { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("What should reviewers look at? (optional)")).rows(3))),
+            SheetKind::CreatePull { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Description (optional)")).rows(5))),
+            SheetKind::CreateRelease { .. } => Some(cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Release notes (optional)")).rows(7))),
             _ => None,
         };
         if let SheetKind::CreateRelease { tag, sha } = &kind {
@@ -337,15 +338,15 @@ impl HistoryView {
         let (ok, note) = match &s.kind {
             SheetKind::NewBranch { .. } => {
                 let taken = self.repo.locals.contains(&v0);
-                (names::is_valid(&v0) && !taken, taken.then(|| format!("A branch named {v0} already exists.")))
+                (names::is_valid(&v0) && !taken, taken.then(|| trf("A branch named %@ already exists.", &[&v0])))
             }
             SheetKind::NewTag { .. } => {
                 let taken = self.repo.tags.contains(&v0);
-                (names::is_valid(&v0) && !taken, taken.then(|| format!("A tag named {v0} already exists.")))
+                (names::is_valid(&v0) && !taken, taken.then(|| trf("A tag named %@ already exists.", &[&v0])))
             }
             SheetKind::RenameBranch(old) => {
                 let taken = v0 != *old && self.repo.locals.contains(&v0);
-                (names::is_valid(&v0) && v0 != *old && !taken, taken.then(|| format!("A branch named {v0} already exists.")))
+                (names::is_valid(&v0) && v0 != *old && !taken, taken.then(|| trf("A branch named %@ already exists.", &[&v0])))
             }
             SheetKind::Stash => (true, None),
             SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
@@ -359,7 +360,7 @@ impl HistoryView {
             SheetKind::CreateRelease { tag, .. } => {
                 let (name, title) = release_fields(s, tag, cx);
                 let taken = tag.is_none() && self.repo.tags.contains(&name) && s.made_tag.as_deref() != Some(name.as_str());
-                (!busy && names::is_valid(&name) && !taken && !title.is_empty(), taken.then(|| format!("A tag named {name} already exists.")))
+                (!busy && names::is_valid(&name) && !taken && !title.is_empty(), taken.then(|| trf("A tag named %@ already exists.", &[&name])))
             }
             SheetKind::Team => {
                 let problem = team_problem(&team_rows(s, cx));
@@ -369,13 +370,13 @@ impl HistoryView {
             SheetKind::AddRemote { .. } => {
                 let taken = self.repo.remote_names.contains(&v0);
                 let url = s.value(1, cx).trim().to_string();
-                (names::is_valid(&v0) && !taken && refs::is_usable_url(&url), taken.then(|| format!("A remote named {v0} already exists.")))
+                (names::is_valid(&v0) && !taken && refs::is_usable_url(&url), taken.then(|| trf("A remote named %@ already exists.", &[&v0])))
             }
             SheetKind::EditRemote { old, old_url } => {
                 let taken = v0 != *old && self.repo.remote_names.contains(&v0);
                 let url = s.value(1, cx).trim().to_string();
                 let unchanged = v0 == *old && url == *old_url;
-                (names::is_valid(&v0) && !taken && refs::is_usable_url(&url) && !unchanged, taken.then(|| format!("A remote named {v0} already exists.")))
+                (names::is_valid(&v0) && !taken && refs::is_usable_url(&url) && !unchanged, taken.then(|| trf("A remote named %@ already exists.", &[&v0])))
             }
             SheetKind::AddWorktree { .. } => {
                 let path = s.value(2, cx);
@@ -383,7 +384,7 @@ impl HistoryView {
                 let ok = !path.is_empty()
                     && !exists
                     && if s.mode == 0 { names::is_valid(&v0) && !self.repo.locals.contains(&v0) } else { !s.pick.is_empty() };
-                (ok, exists.then(|| "That folder already exists".to_string()))
+                (ok, exists.then(|| tr("That folder already exists").to_string()))
             }
         };
         (ok && !busy, note)
@@ -439,7 +440,7 @@ impl HistoryView {
                         match r {
                             Err(e) => {
                                 if let Some(s) = this.sheet.as_mut() {
-                                    s.error = Some(format!("Couldn't save the team. {e}"));
+                                    s.error = Some(trf("Couldn't save the team. %@", &[&e]));
                                 }
                             }
                             Ok(()) => {
@@ -472,7 +473,7 @@ impl HistoryView {
                 });
                 match push {
                     Some(args) => self.run_git(
-                        "Push",
+                        tr("Push"),
                         Refresh::All,
                         move |root| branch::push_args(root, &args),
                         move |this, pushed, window, cx| {
@@ -480,7 +481,7 @@ impl HistoryView {
                                 this.create_pull(draft, window, cx);
                             } else if let Some(s) = this.sheet.as_mut() {
                                 s.running = false;
-                                s.error = Some(format!("Couldn't push {}.", draft.branch));
+                                s.error = Some(trf("Couldn't push %@.", &[&draft.branch]));
                             }
                         },
                         window,
@@ -535,7 +536,7 @@ impl HistoryView {
                             match r {
                                 Err(e) => {
                                     if let Some(s) = this.sheet.as_mut() {
-                                        s.error = Some(format!("Couldn't save the review request. {e}"));
+                                        s.error = Some(trf("Couldn't save the review request. %@", &[&e]));
                                     }
                                 }
                                 Ok(()) => {
@@ -581,7 +582,7 @@ impl HistoryView {
                                 // The sheet stays open, so nothing typed is lost.
                                 if let Some(s) = this.sheet.as_mut() {
                                     s.running = false;
-                                    s.error = Some(format!("Couldn't save the task. {e}"));
+                                    s.error = Some(trf("Couldn't save the task. %@", &[&e]));
                                 }
                             }
                             Ok(()) => {
@@ -603,16 +604,16 @@ impl HistoryView {
             SheetKind::NewBranch { from, .. } => self.run_sheet("Create branch", move |root| refs::create_branch(root, &v0, &from, check), |_, _, _| {}, window, cx),
             SheetKind::NewTag { sha } => self.run_sheet("Create tag", move |root| refs::create_tag(root, &v0, &sha, v1.trim()), |_, _, _| {}, window, cx),
             SheetKind::RenameBranch(old) => self.run_sheet("Rename branch", move |root| refs::rename_branch(root, &old, &v0), |_, _, _| {}, window, cx),
-            SheetKind::Stash => self.run_sheet("Stash", move |root| stash::push(root, v0.trim()), |_, _, _| {}, window, cx),
+            SheetKind::Stash => self.run_sheet(tr("Stash"), move |root| stash::push(root, v0.trim()), |_, _, _| {}, window, cx),
             SheetKind::PushTarget { branch } => {
                 let remote = s.pick.clone();
-                self.run_sheet("Push", move |root| remote::push_to(root, &branch, &remote, &v0), |_, _, _| {}, window, cx)
+                self.run_sheet(tr("Push"), move |root| remote::push_to(root, &branch, &remote, &v0), |_, _, _| {}, window, cx)
             }
             SheetKind::AddRemote { then_push } => {
                 let url = v1.trim().to_string();
                 let name = v0.clone();
                 self.run_sheet(
-                    if then_push.is_some() { "Add and push" } else { "Add remote" },
+                    if then_push.is_some() { "Add and push" } else { tr("Add remote") },
                     move |root| {
                         refs::add_remote(root, &v0, &url)?;
                         match &then_push {
@@ -622,7 +623,7 @@ impl HistoryView {
                     },
                     move |this, window, cx| {
                         // Nothing was pushed, so nothing of the remote is here yet: get its branches.
-                        this.run_git("Fetch", Refresh::All, move |root| refs::fetch_remote(root, &name), |_, _, _, _| {}, window, cx);
+                        this.run_git(tr("Fetch"), Refresh::All, move |root| refs::fetch_remote(root, &name), |_, _, _, _| {}, window, cx);
                     },
                     window,
                     cx,
@@ -663,7 +664,7 @@ impl HistoryView {
                 let open = check;
                 let p2 = path.clone();
                 self.run_sheet(
-                    "Add worktree",
+                    tr("Add worktree"),
                     move |root| refs::add_worktree(root, &p2, new_branch.as_deref(), &base, track),
                     move |this, _, cx| {
                         if open {
@@ -792,12 +793,12 @@ impl HistoryView {
         let local = self.repo.branches.get(branch);
         let on_remote = local.is_some_and(|b| b.upstream.is_some()) || self.repo.remote_names.iter().any(|r| self.repo.remotes.contains(&format!("{r}/{branch}")));
         if !on_remote {
-            return Some(format!("{branch} isn't on the remote yet. Push it so others can fetch it."));
+            return Some(trf("%@ isn't on the remote yet. Push it so others can fetch it.", &[&branch]));
         }
         match local.map(|b| b.ahead).unwrap_or(0) {
             0 => None,
-            1 => Some(format!("1 commit on {branch} not pushed yet.")),
-            n => Some(format!("{n} commits on {branch} not pushed yet.")),
+            1 => Some(trf("1 commit on %@ not pushed yet.", &[&branch])),
+            n => Some(trf("%lld commits on %@ not pushed yet.", &[&n, &branch])),
         }
     }
 
@@ -817,41 +818,41 @@ impl HistoryView {
                 body = body
                     .child(field(&s.inputs[0], p))
                     .children(note.clone().map(error_text))
-                    .child(small(format!("Starts from {label}")))
-                    .child(checkbox("sheet-check", "Check out after creating", s.check, p, cx));
-                ("New Branch".into(), "Create Branch")
+                    .child(small(trf("Starts from %@", &[&label])))
+                    .child(checkbox("sheet-check", tr("Check out after creating"), s.check, p, cx));
+                (tr("New Branch").into(), tr("Create Branch"))
             }
             SheetKind::NewTag { sha } => {
                 body = body
                     .child(field(&s.inputs[0], p))
                     .children(note.clone().map(error_text))
                     .child(field(&s.inputs[1], p))
-                    .child(small(format!("On commit {}", &sha[..7.min(sha.len())])));
-                ("New Tag".into(), "Create Tag")
+                    .child(small(trf("On commit %@", &[&&sha[..7.min(sha.len())]])));
+                (tr("New Tag").into(), tr("Create Tag"))
             }
             SheetKind::RenameBranch(old) => {
                 body = body.child(field(&s.inputs[0], p)).children(note.clone().map(error_text));
-                (format!("Rename {old}"), "Rename")
+                (trf("Rename %@", &[&old]), tr("Rename"))
             }
             SheetKind::RenameWorkspace { .. } => {
                 body = body.child(field(&s.inputs[0], p));
-                ("Rename Workspace".into(), "Rename")
+                (tr("Rename Workspace").into(), tr("Rename"))
             }
             SheetKind::StartTask { id, .. } => {
                 use super::task_start::Place;
                 if let Some(b) = self.cowork.task(id).and_then(git_cowork_core::task_start::branch_name) {
-                    body = body.child(text(format!("Branch {b} in:"), 13., p.secondary));
+                    body = body.child(text(trf("Branch %@ in:", &[&b]), 13., p.secondary));
                 }
                 let mut rows = div().flex().flex_col().gap(px(6.));
                 for (ix, t) in s.start.iter().enumerate() {
                     let on = s.reviewers.contains(&t.id);
                     let available = t.available();
                     let note = match t.place {
-                        Place::Here => "this tab, checked out here",
-                        Place::Loaded(_) => "open in another tab, checked out there",
-                        Place::Folder(_) if s.check => "on this computer",
-                        Place::Folder(_) => "on this computer, branch only (no checkout)",
-                        Place::Missing => "not on this computer",
+                        Place::Here => tr("this tab, checked out here"),
+                        Place::Loaded(_) => tr("open in another tab, checked out there"),
+                        Place::Folder(_) if s.check => tr("on this computer"),
+                        Place::Folder(_) => tr("on this computer, branch only (no checkout)"),
+                        Place::Missing => tr("not on this computer"),
                     };
                     let rid = t.id.clone();
                     rows = rows.child(
@@ -880,18 +881,18 @@ impl HistoryView {
                             }),
                     );
                 }
-                body = body.child(rows).child(checkbox("sheet-check", "Each in its own worktree", s.check, p, cx));
-                (format!("Start {id}"), "Start")
+                body = body.child(rows).child(checkbox("sheet-check", tr("Each in its own worktree"), s.check, p, cx));
+                (trf("Start %@", &[&id]), tr("Start"))
             }
             SheetKind::Stash => {
-                body = body.child(field(&s.inputs[0], p)).child(small("Stashes all changes, including new files, and leaves a clean working copy.".into()));
-                ("Stash Changes".into(), "Stash")
+                body = body.child(field(&s.inputs[0], p)).child(small(tr("Stashes all changes, including new files, and leaves a clean working copy.").into()));
+                (tr("Stash Changes").into(), tr("Stash"))
             }
             SheetKind::PushTarget { branch } => {
                 let remote = s.pick.clone();
                 let exists = self.repo.remotes.contains(&format!("{remote}/{}", s.value(0, cx)));
                 body = body
-                    .child(small(format!("{branch} isn't on a remote yet. Where should it push to and pull from?")))
+                    .child(small(trf("%@ isn't on a remote yet. Where should it push to and pull from?", &[&branch])))
                     .child(
                         div()
                             .flex()
@@ -920,22 +921,22 @@ impl HistoryView {
                             .child(div().flex_1().child(field(&s.inputs[0], p))),
                     )
                     .when(exists, |d| {
-                        d.child(small(format!("{remote}/{} already exists; the push adds your commits to it if it can.", s.value(0, cx))))
+                        d.child(small(trf("%@/%@ already exists; the push adds your commits to it if it can.", &[&remote, &s.value(0, cx)])))
                     });
-                (format!("Push {branch}"), "Push")
+                (trf("Push %@", &[&branch]), tr("Push"))
             }
             SheetKind::AddRemote { then_push } => {
                 let first = self.repo.remote_names.is_empty();
                 body = body
                     .child(small(if first {
-                        "This repository has no remote yet. Create an empty repository on GitHub, GitLab or your server, then paste its URL.".into()
+                        tr("This repository has no remote yet. Create an empty repository on GitHub, GitLab or your server, then paste its URL.").into()
                     } else {
-                        "Another place to fetch from and push to, for example your fork or the repository you forked from. Its branches show under Remote once it's fetched.".into()
+                        tr("Another place to fetch from and push to, for example your fork or the repository you forked from. Its branches show under Remote once it's fetched.").into()
                     }))
                     .child(field(&s.inputs[0], p))
                     .children(note.clone().map(error_text))
                     .child(field(&s.inputs[1], p));
-                ("Add Remote".into(), if then_push.is_some() { "Add and Push" } else { "Add" })
+                (tr("Add Remote").into(), if then_push.is_some() { tr("Add and Push") } else { tr("Add") })
             }
             SheetKind::EditRemote { old, .. } => {
                 // Both fields come filled in, so they get labels (like Add Worktree).
@@ -943,20 +944,20 @@ impl HistoryView {
                 let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
                 let v0 = s.value(0, cx);
                 let hint = (v0 != *old && names::is_valid(&v0) && note.is_none())
-                    .then(|| small(format!("Its branches are then called {v0}/…, and local branches keep following them.")));
+                    .then(|| small(trf("Its branches are then called %@/…, and local branches keep following them.", &[&v0])));
                 body = body
-                    .child(row("Name", field(&s.inputs[0], p).into_any_element()))
-                    .child(row("URL", field(&s.inputs[1], p).into_any_element()))
+                    .child(row(tr("Name"), field(&s.inputs[0], p).into_any_element()))
+                    .child(row(tr("URL"), field(&s.inputs[1], p).into_any_element()))
                     .children(note.clone().map(error_text))
                     .children(hint);
-                (format!("Edit Remote {old}"), "Save")
+                (trf("Edit Remote %@", &[&old]), tr("Save"))
             }
             SheetKind::NewTask { .. } => {
                 let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
                 let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
                 let (ic, c) = super::cowork_parts::status_style(s.status);
                 let who = if s.assignee.is_empty() {
-                    "Unassigned".to_string()
+                    tr("Unassigned").to_string()
                 } else {
                     self.cowork.person(Some(&s.assignee)).map(|m| super::cowork::display_name(&m)).unwrap_or_else(|| s.assignee.clone())
                 };
@@ -973,8 +974,8 @@ impl HistoryView {
                             .flex_col()
                             .gap(px(8.))
                             .child(row(
-                                "Status",
-                                div().flex().child(popup_with_icon("sheet-status", s.status.title().to_string(), Some((ic, c)), p)
+                                tr("Status"),
+                                div().flex().child(popup_with_icon("sheet-status", tr(s.status.title()).to_string(), Some((ic, c)), p)
                                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                                         let cur = this.sheet.as_ref().map(|s| s.status);
                                         let items = TaskStatus::ALL
@@ -994,7 +995,7 @@ impl HistoryView {
                                     ).into_any_element(),
                             ))
                             .child(row(
-                                "Assignee",
+                                tr("Assignee"),
                                 div().flex().child(popup("sheet-assignee", who, p)
                                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                                         let cur = this.sheet.as_ref().map(|s| s.assignee.to_lowercase()).unwrap_or_default();
@@ -1008,10 +1009,10 @@ impl HistoryView {
                                             })
                                             .checked(on)
                                         };
-                                        let mut first = vec![pick(String::new(), "Unassigned".into())];
+                                        let mut first = vec![pick(String::new(), tr("Unassigned").into())];
                                         let me = this.cowork.me.clone();
                                         if !me.email.is_empty() {
-                                            first.push(pick(me.email.clone(), format!("Me ({})", super::cowork::display_name(&me))));
+                                            first.push(pick(me.email.clone(), trf("Me (%@)", &[&super::cowork::display_name(&me)])));
                                         }
                                         let others = this.cowork.others().into_iter().map(|o| pick(o.email.clone(), super::cowork::display_name(&o))).collect();
                                         let items = super::menu::sections(vec![first, others]);
@@ -1019,9 +1020,9 @@ impl HistoryView {
                                     }))
                                     ).into_any_element(),
                             ))
-                            .child(row("Labels", field(&s.inputs[1], p).into_any_element())),
+                            .child(row(tr("Labels"), field(&s.inputs[1], p).into_any_element())),
                     );
-                ("New Task".into(), "Create Task")
+                (tr("New Task").into(), tr("Create Task"))
             }
             SheetKind::Team => {
                 let n = s.inputs.len() / 3;
@@ -1071,14 +1072,14 @@ impl HistoryView {
                             .px(px(8.))
                             .border_b_1()
                             .border_color(p.separator)
-                            .child(div().w(px(80.)).flex_none().child(head("Handle")))
-                            .child(div().w(px(120.)).flex_none().child(head("Name")))
-                            .child(div().flex_1().child(head("Email")))
+                            .child(div().w(px(80.)).flex_none().child(head(tr("Handle"))))
+                            .child(div().w(px(120.)).flex_none().child(head(tr("Name"))))
+                            .child(div().flex_1().child(head(tr("Email"))))
                             .child(div().w(px(16.))),
                     )
                     .child(div().id("team-scroll").h(px(180.)).overflow_y_scroll().child(rows));
                 body = body
-                    .child(small("Saved in the repository for everyone. Handles are used for @mentions; emails match commits and git config user.email.".into()))
+                    .child(small(tr("Saved in the repository for everyone. Handles are used for @mentions; emails match commits and git config user.email.").into()))
                     .child(table)
                     .child(
                         div()
@@ -1089,24 +1090,24 @@ impl HistoryView {
                                 push_button("team-add", "", false, true, p)
                                     .gap(px(6.))
                                     .child(icon("plus", 13., p.text))
-                                    .child(text("Add Member", 13., p.text))
+                                    .child(text(tr("Add Member"), 13., p.text))
                                     .on_click(cx.listener(|this, _, window, cx| this.add_team_row(window, cx))),
                             )
                             .child(div().flex_1())
                             .children(note.clone().map(|t| div().max_w(px(260.)).child(error_text(t)))),
                     );
-                ("Team".into(), "Save Team")
+                (tr("Team").into(), tr("Save Team"))
             }
             SheetKind::CreatePull { branch } => {
                 let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
-                let base = if s.pick.is_empty() { "Choose…".to_string() } else { s.pick.clone() };
+                let base = if s.pick.is_empty() { tr("Choose…").to_string() } else { s.pick.clone() };
                 let b1 = branch.clone();
                 body = body
                     .child(text(format!("{branch} → {}", s.pick), 13., p.secondary).font_family(theme::MONO).whitespace_nowrap().text_ellipsis())
                     .child(field(&s.inputs[0], p))
                     .children(s.area.as_ref().map(|a| super::task_panel::editor_box(area_focused, p).h(px(96.)).px(px(7.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(a))))
                     .child(
-                        div().flex().items_center().gap(px(8.)).child(text("Base", 13., p.text)).child(
+                        div().flex().items_center().gap(px(8.)).child(text(tr("Base"), 13., p.text)).child(
                             div().flex_1().min_w_0().child(popup("sheet-base", base, p).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 let cur = this.sheet.as_ref().map(|s| s.pick.clone()).unwrap_or_default();
                                 let items = this
@@ -1127,7 +1128,7 @@ impl HistoryView {
                             }))),
                         ),
                     )
-                    .child(checkbox("sheet-draft", "Draft", s.check, p, cx));
+                    .child(checkbox("sheet-draft", tr("Draft"), s.check, p, cx));
                 let problem = self.push_problem(branch);
                 if let Some(problem) = &problem {
                     let orange = p.modified;
@@ -1144,7 +1145,7 @@ impl HistoryView {
                     );
                 }
                 let term = self.links(None).map(|l| l.pull_request_term()).unwrap_or("Pull Request");
-                (format!("Create {term}"), if problem.is_none() { "Create" } else { "Push and Create" })
+                (trf("Create %@", &[&term]), if problem.is_none() { tr("Create") } else { tr("Push and Create") })
             }
             SheetKind::CreateRelease { tag, sha } => {
                 let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
@@ -1156,11 +1157,11 @@ impl HistoryView {
                     None => field(&s.inputs[0], p).into_any_element(),
                 };
                 let title_ix = if tag.is_some() { 0 } else { 1 };
-                let mut form = div().flex().flex_col().gap(px(8.)).child(row("Tag", tag_el));
+                let mut form = div().flex().flex_col().gap(px(8.)).child(row(tr("Tag"), tag_el));
                 if let Some(n) = note.clone() {
                     form = form.child(div().pl(px(44.)).child(error_text(n)));
                 }
-                form = form.child(row("Title", field(&s.inputs[title_ix], p).into_any_element()));
+                form = form.child(row(tr("Title"), field(&s.inputs[title_ix], p).into_any_element()));
                 let (name, _) = release_fields(s, tag, cx);
                 let remote = self.default_remote().unwrap_or_else(|| "origin".into());
                 let options = self.host.as_ref().and_then(|h| h.read(cx).account_kind()).is_none_or(git_cowork_core::host::release_has_draft_and_prerelease);
@@ -1173,17 +1174,17 @@ impl HistoryView {
                                 .flex()
                                 .items_center()
                                 .gap(px(16.))
-                                .child(checkbox("sheet-draft", "Draft", s.check, p, cx))
-                                .child(checkbox_with("sheet-prerelease", "Pre-release", s.check2, p, cx, |s| s.check2 = !s.check2)),
+                                .child(checkbox("sheet-draft", tr("Draft"), s.check, p, cx))
+                                .child(checkbox_with("sheet-prerelease", tr("Pre-release"), s.check2, p, cx, |s| s.check2 = !s.check2)),
                         )
                     })
                     .child(text(
-                        if tag.is_none() { format!("Creates the tag {name} at {short} and pushes it to {remote} first.") } else { format!("Pushes {name} to {remote} first, if it isn't there yet.") },
+                        if tag.is_none() { trf("Creates the tag %@ at %@ and pushes it to %@ first.", &[&name, &short, &remote]) } else { trf("Pushes %@ to %@ first, if it isn't there yet.", &[&name, &remote]) },
                         11.,
                         p.secondary,
                     ));
                 let host = self.links(None).map(|l| l.host.clone()).unwrap_or_default();
-                (format!("Create Release on {host}"), if tag.is_none() { "Create Tag and Release" } else { "Create Release" })
+                (trf("Create Release on %@", &[&host]), if tag.is_none() { tr("Create Tag and Release") } else { tr("Create Release") })
             }
             SheetKind::RequestReview { branch } => {
                 let label = |t: &'static str| div().w(px(70.)).flex().justify_end().child(text(t, 13., p.text));
@@ -1194,7 +1195,7 @@ impl HistoryView {
                 let candidates = self.cowork.others();
                 let mut list = div().flex().flex_col();
                 if candidates.is_empty() {
-                    list = list.child(small("No teammates known yet. Add them under Team, or they appear once they commit.".into()));
+                    list = list.child(small(tr("No teammates known yet. Add them under Team, or they appear once they commit.").into()));
                 } else {
                     let mut rows = div().flex().flex_col().px(px(8.)).py(px(2.));
                     for m in &candidates {
@@ -1228,9 +1229,9 @@ impl HistoryView {
                     list = list.child(super::task_panel::editor_box(false, p).h(px(h)).child(div().id("rr-scroll").size_full().overflow_y_scroll().child(rows)));
                 }
                 let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
-                let base = if s.pick.is_empty() { "Choose…".to_string() } else { s.pick.clone() };
+                let base = if s.pick.is_empty() { tr("Choose…").to_string() } else { s.pick.clone() };
                 let task_title = if s.task.is_empty() {
-                    "None".to_string()
+                    tr("None").to_string()
                 } else {
                     self.cowork.task(&s.task).map(|t| format!("{}  {}", t.id, t.title)).unwrap_or_else(|| s.task.clone())
                 };
@@ -1241,7 +1242,7 @@ impl HistoryView {
                         .flex_col()
                         .gap(px(8.))
                         .child(row(
-                            "Branch",
+                            tr("Branch"),
                             div()
                                 .flex()
                                 .items_center()
@@ -1251,7 +1252,7 @@ impl HistoryView {
                                 .into_any_element(),
                         ))
                         .child(row(
-                            "Into",
+                            tr("Into"),
                             div()
                                 .flex()
                                 .child(popup("sheet-base", base, p).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -1274,17 +1275,17 @@ impl HistoryView {
                                 })))
                                 .into_any_element(),
                         ))
-                        .child(row("Title", field(&s.inputs[0], p).into_any_element()))
-                        .child(top_row("Reviewers", list.into_any_element()))
+                        .child(row(tr("Title"), field(&s.inputs[0], p).into_any_element()))
+                        .child(top_row(tr("Reviewers"), list.into_any_element()))
                         .child(top_row(
-                            "Note",
+                            tr("Note"),
                             s.area
                                 .as_ref()
                                 .map(|a| super::task_panel::editor_box(area_focused, p).h(px(60.)).px(px(7.)).py(px(4.)).text_size(px(13.)).child(Textarea::new(a)).into_any_element())
                                 .unwrap_or_else(|| div().into_any_element()),
                         ))
                         .child(row(
-                            "Task",
+                            tr("Task"),
                             popup("sheet-task", task_title, p)
                                 .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                                     let cur = this.sheet.as_ref().map(|s| s.task.clone()).unwrap_or_default();
@@ -1301,7 +1302,7 @@ impl HistoryView {
                                         })
                                         .checked(on)
                                     };
-                                    let mut items = vec![pick(String::new(), "None".into())];
+                                    let mut items = vec![pick(String::new(), tr("None").into())];
                                     items.extend(tasks.into_iter().map(|t| pick(t.id.clone(), format!("{}  {}", t.id, t.title))));
                                     this.open_menu(ev.position(), items, cx);
                                 }))
@@ -1335,13 +1336,13 @@ impl HistoryView {
                                     .bg(alpha(orange, 0.18))
                                     .when(!can_push, |d| d.opacity(0.5))
                                     .when(can_push, |d| d.cursor_pointer())
-                                    .child(text("Push Branch", 11., p.readable_tint(orange)).font_weight(FontWeight::SEMIBOLD))
+                                    .child(text(tr("Push Branch"), 11., p.readable_tint(orange)).font_weight(FontWeight::SEMIBOLD))
                                     .when(can_push, |d| {
                                         d.on_click(cx.listener(move |this, _, window, cx| {
                                             let up = this.repo.branches.get(&b2).and_then(|b| b.upstream.clone());
                                             let fallback = this.default_remote();
                                             if let Some(args) = branch::push_arguments(&b2, up.as_deref(), &this.repo.remote_names, fallback.as_deref()) {
-                                                this.simple("Push", move |root| branch::push_args(root, &args), window, cx);
+                                                this.simple(tr("Push"), move |root| branch::push_args(root, &args), window, cx);
                                             }
                                         }))
                                     }),
@@ -1350,9 +1351,9 @@ impl HistoryView {
                 }
                 // "Also open a Pull Request page on github.com" (off at first).
                 if let Some(l) = self.links(None) {
-                    body = body.child(checkbox("sheet-open-pr", format!("Also open a {} page on {}", l.pull_request_term(), l.host), s.check, p, cx));
+                    body = body.child(checkbox("sheet-open-pr", trf("Also open a %@ page on %@", &[&l.pull_request_term(), &l.host]), s.check, p, cx));
                 }
-                ("Request Review".into(), "Request Review")
+                (tr("Request Review").into(), tr("Request Review"))
             }
             SheetKind::AddWorktree { .. } => {
                 let mode = s.mode;
@@ -1361,11 +1362,11 @@ impl HistoryView {
                 let existing = s.pick.clone();
                 let mut form = div().flex().flex_col().gap(px(8.));
                 if mode == 0 {
-                    form = form.child(row("Branch", field(&s.inputs[0], p).into_any_element())).child(row("Based on", field(&s.inputs[1], p).into_any_element()));
+                    form = form.child(row(tr("Branch"), field(&s.inputs[0], p).into_any_element())).child(row(tr("Based on"), field(&s.inputs[1], p).into_any_element()));
                 } else {
                     form = form.child(row(
-                        "Branch",
-                        popup("sheet-existing", if existing.is_empty() { "No free branch".into() } else { existing }, p)
+                        tr("Branch"),
+                        popup("sheet-existing", if existing.is_empty() { tr("No free branch").into() } else { existing }, p)
                             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                                 let items = this
                                     .free_branches()
@@ -1388,21 +1389,21 @@ impl HistoryView {
                     ));
                 }
                 form = form.child(row(
-                    "Folder",
+                    tr("Folder"),
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .child(div().flex_1().min_w_0().child(field(&s.inputs[2], p)))
-                        .child(push_button("sheet-choose", "Choose…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))))
+                        .child(push_button("sheet-choose", tr("Choose…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))))
                         .into_any_element(),
                 ));
                 body = body
-                    .child(segmented_wide(&["New branch", "Existing branch"], mode, p, cx))
+                    .child(segmented_wide(&[tr("New branch"), tr("Existing branch")], mode, p, cx))
                     .child(form)
                     .children(note.clone().map(error_text))
-                    .child(checkbox("sheet-check", "Open in a new window", s.check, p, cx));
-                ("Add Worktree".into(), "Create Worktree")
+                    .child(checkbox("sheet-check", tr("Open in a new window"), s.check, p, cx));
+                (tr("Add Worktree").into(), tr("Create Worktree"))
             }
         };
         let buttons = div()
@@ -1411,14 +1412,14 @@ impl HistoryView {
             .gap(px(10.))
             .when(s.running, |d| {
                 let busy = match s.kind {
-                    SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } => "Creating…",
-                    SheetKind::StartTask { .. } => "Starting…",
-                    _ => "Working…",
+                    SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } => tr("Creating…"),
+                    SheetKind::StartTask { .. } => tr("Starting…"),
+                    _ => tr("Working…"),
                 };
                 d.child(icon("loader-circle", 12., p.secondary)).child(text(busy, 11., p.secondary))
             })
             .child(div().flex_1())
-            .child(push_button("sheet-cancel", "Cancel", false, !s.running, p).when(!s.running, |d| {
+            .child(push_button("sheet-cancel", tr("Cancel"), false, !s.running, p).when(!s.running, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| {
                     this.close_sheet(window, cx);
                 }))
@@ -1519,7 +1520,7 @@ impl HistoryView {
                     }
                     this.push_release_tag(d, window, cx)
                 }
-                Err(e) => this.release_failed(git_problem(&e, &format!("Couldn't create the tag {}.", d.tag)), cx),
+                Err(e) => this.release_failed(git_problem(&e, &trf("Couldn't create the tag %@.", &[&d.tag])), cx),
             },
             window,
             cx,
@@ -1528,7 +1529,7 @@ impl HistoryView {
 
     fn push_release_tag(&mut self, d: ReleaseInput, window: &mut Window, cx: &mut Context<Self>) {
         let Some(remote) = self.default_remote() else {
-            return self.release_failed("No remote. Add a remote to push the tag to.".into(), cx);
+            return self.release_failed(tr("No remote. Add a remote to push the tag to.").into(), cx);
         };
         let tag = d.tag.clone();
         self.run_git_result(
@@ -1537,7 +1538,7 @@ impl HistoryView {
             move |root| git_cowork_core::log::run(root, &["push", &remote, &format!("refs/tags/{tag}")], None).map(|_| ()),
             move |this, done, window, cx| match done {
                 Ok(()) => this.post_release(d, window, cx),
-                Err(e) => this.release_failed(git_problem(&e, &format!("Couldn't push {}.", d.tag)), cx),
+                Err(e) => this.release_failed(git_problem(&e, &trf("Couldn't push %@.", &[&d.tag])), cx),
             },
             window,
             cx,
@@ -1545,7 +1546,7 @@ impl HistoryView {
     }
 
     fn post_release(&mut self, d: ReleaseInput, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(status) = self.host.clone() else { return self.release_failed("Not signed in to this repository's host.".into(), cx) };
+        let Some(status) = self.host.clone() else { return self.release_failed(tr("Not signed in to this repository's host.").into(), cx) };
         let job = super::host::HostStatus::create_release(&status, d.tag, d.title, d.notes, d.draft, d.prerelease, cx);
         cx.spawn_in(window, async move |this, cx| {
             let created = job.await;
@@ -1635,18 +1636,18 @@ fn team_problem(rows: &[(String, String, String)]) -> Option<String> {
         parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() && !e.trim().contains(' ')
     };
     if let Some((_, _, e)) = filled.iter().find(|(_, _, e)| !email_ok(e)) {
-        return Some(format!("“{e}” isn't an email address."));
+        return Some(trf("“%@” isn't an email address.", &[&e]));
     }
     let emails: Vec<String> = filled.iter().map(|(_, _, e)| e.trim().to_lowercase()).collect();
     if emails.iter().collect::<std::collections::HashSet<_>>().len() != emails.len() {
-        return Some("Each email can only be listed once.".into());
+        return Some(tr("Each email can only be listed once.").into());
     }
     let handles: Vec<String> = filled.iter().map(|(h, _, e)| team_handle(h, e)).collect();
     if handles.iter().map(|h| h.to_lowercase()).collect::<std::collections::HashSet<_>>().len() != handles.len() {
-        return Some("Handles must be unique.".into());
+        return Some(tr("Handles must be unique.").into());
     }
     if handles.iter().any(|h| h.chars().any(|c| !(c.is_alphanumeric() || c == '.' || c == '_' || c == '-'))) {
-        return Some("Handles may only use letters, digits, . _ and -.".into());
+        return Some(tr("Handles may only use letters, digits, . _ and -.").into());
     }
     None
 }
@@ -1660,7 +1661,7 @@ impl HistoryView {
         }
         let mut inputs = Vec::new();
         let mut subs = Vec::new();
-        for ph in ["handle", "Name", "name@example.com"] {
+        for ph in [tr("handle"), tr("Name"), tr("name@example.com")] {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
             subs.push(cx.subscribe_in(&input, window, |this, _, e: &InputEvent, window, cx| match e {
                 InputEvent::Change => cx.notify(),
@@ -1691,9 +1692,9 @@ mod tests {
     fn team_rules() {
         assert_eq!(team_problem(&[row("alex", "Alex", "alex@x.com"), row("", "", "")]), None);
         assert_eq!(team_problem(&[row("a", "", "nope")]).unwrap(), "“nope” isn't an email address.");
-        assert_eq!(team_problem(&[row("a", "", "a@x"), row("b", "", "A@x")]).unwrap(), "Each email can only be listed once.");
-        assert_eq!(team_problem(&[row("", "", "kim@x"), row("Kim", "", "k@y")]).unwrap(), "Handles must be unique.");
-        assert_eq!(team_problem(&[row("k m", "", "k@y")]).unwrap(), "Handles may only use letters, digits, . _ and -.");
+        assert_eq!(team_problem(&[row("a", "", "a@x"), row("b", "", "A@x")]).unwrap(), tr("Each email can only be listed once."));
+        assert_eq!(team_problem(&[row("", "", "kim@x"), row("Kim", "", "k@y")]).unwrap(), tr("Handles must be unique."));
+        assert_eq!(team_problem(&[row("k m", "", "k@y")]).unwrap(), tr("Handles may only use letters, digits, . _ and -."));
         assert_eq!(team_handle("@sam ", "x@y"), "sam");
     }
 }
