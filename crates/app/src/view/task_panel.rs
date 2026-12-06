@@ -329,6 +329,7 @@ impl HistoryView {
             .child(
                 div()
                     .id("task-more")
+                    .tooltip(super::help::help(tr("More"), p.dark))
                     .p(px(3.))
                     .rounded(px(5.))
                     .cursor_pointer()
@@ -388,7 +389,12 @@ impl HistoryView {
                     .child(avatar(author.as_ref(), 14., p))
                     .child(text(trf("Created by %@ · %@", &[&author_name, &full_date(task.created)]), 11., p.secondary).whitespace_nowrap()),
             )
-            .child(text(trf("Updated %@", &[&relative_date(task.updated)]), 11., p.secondary));
+            .child(
+                div()
+                    .id("task-updated")
+                    .child(text(trf("Updated %@", &[&relative_date(task.updated)]), 11., p.secondary))
+                    .tooltip(super::help::help(full_date(task.updated), p.dark)),
+            );
 
         let comments = self.cowork.comments_on(&task.comment_parent()).to_vec();
         let handles = self.mention_handles();
@@ -543,6 +549,7 @@ impl HistoryView {
         let cur = task.status;
         div()
             .id("task-status")
+            .tooltip(super::help::help(tr("Change status"), p.dark))
             .flex()
             .items_center()
             .gap(px(2.))
@@ -584,6 +591,7 @@ impl HistoryView {
         let cur = task.assignee.as_deref().map(str::to_lowercase);
         div()
             .id("task-assignee")
+            .tooltip(super::help::help(tr("Assign"), p.dark))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -633,6 +641,7 @@ impl HistoryView {
                     .child(
                         div()
                             .id(SharedString::from(format!("label-x-{l}")))
+                            .tooltip(super::help::help(tr("Remove label"), p.dark))
                             .size(px(12.))
                             .flex()
                             .items_center()
@@ -829,19 +838,20 @@ impl HistoryView {
             let locals = self.repo.locals.clone();
             let id = task.id.clone();
             let (start_id, wt_id) = (id.clone(), id.clone());
+            let made = git_cowork_core::names::task_branch(task);
             return div()
                 .flex()
                 .flex_wrap()
                 .gap(px(6.))
                 .py(px(4.))
-                .child(super::changes::primary_button("task-start", tr("Start Task"), Some("play"), p.accent, p).when(!busy, |d| {
+                .child(super::changes::primary_button("task-start", tr("Start Task"), Some("play"), p.accent, p).tooltip(super::help::help(trf("Check out %@ here (created if needed), then link it", &[&made]), p.dark)).when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, window, cx| this.start_task_here(start_id.clone(), window, cx)))
                 }))
-                .child(neutral_button("task-start-wt", tr("In New Worktree"), p).when(!busy, |d| {
+                .child(neutral_button("task-start-wt", tr("In New Worktree"), p).tooltip(super::help::help(trf("Create %@ in its own folder and open it in a new tab, e.g. for an agent", &[&made]), p.dark)).when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, window, cx| this.start_task_in_worktree(wt_id.clone(), window, cx)))
                 }))
                 .child(
-                    neutral_button("link-branch", tr("Link Branch ▾"), p).when(!busy && !locals.is_empty(), |d| {
+                    neutral_button("link-branch", tr("Link Branch ▾"), p).tooltip(super::help::help(tr("Link an existing local branch"), p.dark)).when(!busy && !locals.is_empty(), |d| {
                         d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             let items = locals
                                 .iter()
@@ -871,11 +881,19 @@ impl HistoryView {
             .min_w_0()
             .child(icon(if is_head { "check" } else { "git-branch" }, 11., if is_head { p.accent } else { p.secondary }))
             .child(div().min_w_0().overflow_hidden().child(text(branch.clone(), 12., p.text).font_family(theme::MONO).whitespace_nowrap()))
-            .when(!found, |d| d.child(text(tr("not found"), 11., p.modified)))
+            .when(!found, |d| {
+                d.child(
+                    div()
+                        .id("task-branch-missing")
+                        .child(text(tr("not found"), 11., p.modified))
+                        .tooltip(super::help::help(tr("No local or remote branch with this name. Fetch, or link another branch."), p.dark)),
+                )
+            })
             .child(div().flex_1())
             .child(
                 div()
                     .id("unlink-branch")
+                    .tooltip(super::help::help(tr("Unlink branch"), p.dark))
                     .p(px(3.))
                     .rounded(px(4.))
                     .cursor_pointer()
@@ -913,7 +931,7 @@ impl HistoryView {
             );
         } else if found && !any_worktree {
             let wt_id = task.id.clone();
-            buttons = buttons.child(neutral_button("task-new-wt", tr("Open in New Worktree"), p).when(!busy, |d| {
+            buttons = buttons.child(neutral_button("task-new-wt", tr("Open in New Worktree"), p).tooltip(super::help::help(trf("Check out %@ in its own folder and open it in a new tab", &[&branch]), p.dark)).when(!busy, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| this.start_task_in_worktree(wt_id.clone(), window, cx)))
             }));
         }

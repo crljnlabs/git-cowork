@@ -108,7 +108,7 @@ impl SidebarHost {
     fn rows(&self) -> Vec<SidebarRow> {
         match &self.state {
             SidebarHostState::SignedOut => vec![SidebarRow::Link { title: "Sign In…", icon: "log-in", key: "signIn" }],
-            SidebarHostState::Loading => vec![SidebarRow::Note("Loading…")],
+            SidebarHostState::Loading => vec![SidebarRow::Note(tr("Loading…"))],
             SidebarHostState::Failed(m) => vec![SidebarRow::Message(m.clone())],
             SidebarHostState::Ready if self.pulls.is_empty() => {
                 vec![SidebarRow::Note(if self.gitlab { tr("No open merge requests") } else { tr("No open pull requests") })]
@@ -433,7 +433,7 @@ impl Repo {
         if section(&mut out, "tasks", tr("Tasks"), "list-todo", cowork.tasks.len()) {
             out.extend(cowork.tasks.iter().cloned().map(SidebarRow::Task));
             if cowork.tasks.is_empty() {
-                out.push(SidebarRow::Note("Nothing assigned to you"));
+                out.push(SidebarRow::Note(tr("Nothing assigned to you")));
             }
             out.push(SidebarRow::Link { title: tr("All Tasks…"), icon: "kanban", key: "board" });
         }

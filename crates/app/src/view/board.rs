@@ -263,6 +263,7 @@ impl HistoryView {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
+                    .tooltip(super::help::help(tr("Show tasks of one person"), p.dark))
                     .child(icon(if filtered { "user" } else { "users" }, 14., if filtered { p.accent } else { p.secondary }))
                     .child(text(who, 13., if filtered { p.readable_tint(p.accent) } else { p.text }).font_weight(FontWeight::MEDIUM))
                     .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
@@ -289,6 +290,7 @@ impl HistoryView {
                             this.open_menu(point(ev.position().x - px(10.), px(m::TOOLBAR + m::TABBAR + m::PANEL_HEADER - 4.)), items, cx);
                         }))
                     })
+                    .tooltip(super::help::help(tr("Filter by label"), p.dark))
                     .child(icon("tag", 11., if label_on { p.accent } else { p.secondary }))
                     .child(
                         text(self.board.label.clone().unwrap_or_else(|| tr("Labels").into()), 11., if label_on { p.readable_tint(p.accent) } else { p.text })
@@ -299,6 +301,7 @@ impl HistoryView {
             .child(div().flex_1())
             .child(
                 primary_button("board-new", tr("New Task"), Some("plus"), p.accent, p)
+                    .tooltip(super::help::help(tr("New task in To Do (N)"), p.dark))
                     .on_click(cx.listener(|this, _, window, cx| this.new_task_sheet(TaskStatus::Todo, window, cx))),
             )
     }
@@ -444,7 +447,15 @@ impl HistoryView {
                 row = row.child(label_chip(l, p));
             }
             if t.labels.len() > 3 {
-                row = row.child(div().h(px(m::CHIP)).flex().items_center().child(text(format!("+{}", t.labels.len() - 3), 11., p.secondary)));
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("card-more-labels-{}", t.id)))
+                        .h(px(m::CHIP))
+                        .flex()
+                        .items_center()
+                        .child(text(format!("+{}", t.labels.len() - 3), 11., p.secondary))
+                        .tooltip(super::help::help(t.labels[3..].join(", "), p.dark)),
+                );
             }
             body = body.child(row);
         }
@@ -455,6 +466,8 @@ impl HistoryView {
             let fits = ((room / 6.6).floor() as usize).max(6);
             body = body.child(
                 div()
+                    .id(SharedString::from(format!("card-branch-{}", t.id)))
+                    .tooltip(super::help::help(b.clone(), p.dark))
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -462,8 +475,12 @@ impl HistoryView {
                     .child(icon("git-branch", 11., p.secondary))
                     .child(div().min_w_0().overflow_hidden().child(text(middle_truncate(b, fits), 11., p.secondary).font_family(theme::MONO).whitespace_nowrap()))
                     .children(verdict.map(|v| {
-                        let (ic, c, _) = verdict_style(v, p);
-                        icon(ic, 12., c)
+                        let (ic, c, title) = verdict_style(v, p);
+                        div()
+                            .id(SharedString::from(format!("card-verdict-{}", t.id)))
+                            .flex_none()
+                            .child(icon(ic, 12., c))
+                            .tooltip(super::help::help(trf("Review: %@", &[&title]), p.dark))
                     })),
             );
         }
@@ -476,11 +493,28 @@ impl HistoryView {
                 .child(text(t.id.clone(), 11., p.secondary).font_family(theme::MONO).font_weight(FontWeight::MEDIUM).whitespace_nowrap())
                 .child(div().flex_1())
                 .when(t.repos.len() > 1, |d| {
-                    d.child(div().flex().items_center().gap(px(4.)).child(icon("copy", 11., p.secondary)).child(text(t.repos.len().to_string(), 11., p.secondary)))
+                    let names: Vec<String> = t.repos.iter().map(|r| git_cowork_core::cowork::mirror::repo_name(r)).collect();
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("card-repos-{}", t.id)))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(icon("copy", 11., p.secondary))
+                            .child(text(t.repos.len().to_string(), 11., p.secondary))
+                            .tooltip(super::help::help(trf("Shared with %@", &[&names.join(", ")]), p.dark)),
+                    )
                 })
                 .when(comments > 0, |d| {
                     d.child(
-                        div().flex().items_center().gap(px(4.)).child(icon("message-square", 11., p.secondary)).child(text(comments.to_string(), 11., p.secondary)),
+                        div()
+                            .id(SharedString::from(format!("card-comments-{}", t.id)))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(icon("message-square", 11., p.secondary))
+                            .child(text(comments.to_string(), 11., p.secondary))
+                            .tooltip(super::help::help(if comments == 1 { tr("1 comment").to_string() } else { trf("%lld comments", &[&comments]) }, p.dark)),
                     )
                 })
                 .child(avatar(assignee.as_ref(), 18., p)),

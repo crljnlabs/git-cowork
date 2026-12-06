@@ -2213,7 +2213,10 @@ impl HistoryView {
                     .child(icon("tag", 13., p.secondary))
                     .child(text(name, 13., p.text).flex_1().min_w_0().truncate())
                     .into_any_element(),
+                // SidebarNoteRow: its text is also its help.
                 SidebarRow::Note(s) => div()
+                    .id(SharedString::from(format!("side-note-{s}")))
+                    .tooltip(help::help(s, p.dark))
                     .flex()
                     .items_center()
                     .h(px(m::ROW))
@@ -2297,6 +2300,7 @@ impl HistoryView {
                 // SidebarPersonRow: [avatar] Name @handle ……… you.
                 SidebarRow::Person { member, me } => div()
                     .id(SharedString::from(format!("side-person-{}", member.email)))
+                    .tooltip(help::help(format!("{} <{}>", member.name, member.email), p.dark))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -2329,6 +2333,7 @@ impl HistoryView {
                         .cursor_pointer()
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
+                        .tooltip(help::help(format!("{} · {}\n{}", t.id, tr(t.status.title()), t.title), p.dark))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_task(&id, cx)))
                         .on_mouse_down(MouseButton::Right, {
                             let id = t.id.clone();
@@ -2345,7 +2350,7 @@ impl HistoryView {
                 // SidebarReviewRow: [verdict icon] branch ……… requester / approvals.
                 SidebarRow::Review { review: r, waiting } => {
                     let selected = on_board && self.cowork_selection == Some(cowork::CoworkSelection::Review(r.id.clone()));
-                    let (ic, c, _) = cowork_parts::verdict_style(r.overall(), &p);
+                    let (ic, c, overall) = cowork_parts::verdict_style(r.overall(), &p);
                     let approvals = r.reviewers.values().filter(|v| **v == git_cowork_core::cowork::models::ReviewVerdict::Approved).count();
                     let requester = self.cowork.person(Some(&r.requester));
                     let id = r.id.clone();
@@ -2362,6 +2367,15 @@ impl HistoryView {
                         .cursor_pointer()
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
+                        .tooltip(help::help(
+                            if waiting {
+                                let who = requester.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| r.requester.clone());
+                                trf("%@ asked you to review %@\n%@", &[&who, &r.branch, &r.title])
+                            } else {
+                                format!("{}: {overall}\n{}", r.branch, r.title)
+                            },
+                            p.dark,
+                        ))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_review(&id, cx)))
                         .on_mouse_down(MouseButton::Right, {
                             let id = r.id.clone();
@@ -2375,7 +2389,11 @@ impl HistoryView {
                         .child(if waiting {
                             cowork_parts::avatar(requester.as_ref(), 16., &p).into_any_element()
                         } else {
-                            text(format!("{approvals}/{}", r.reviewers.len()), 11., p.secondary).into_any_element()
+                            div()
+                                .id(SharedString::from(format!("side-approvals-{}", r.id)))
+                                .child(text(format!("{approvals}/{}", r.reviewers.len()), 11., p.secondary))
+                                .tooltip(help::help(trf("%lld of %lld approved", &[&approvals, &r.reviewers.len()]), p.dark))
+                                .into_any_element()
                         })
                         .into_any_element()
                 }
