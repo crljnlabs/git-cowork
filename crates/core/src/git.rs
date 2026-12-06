@@ -126,6 +126,8 @@ pub struct Repo {
     /// Working copy of this worktree: files, upstream, ahead/behind.
     pub status: WorkingStatus,
     pub commits: Vec<Commit>,
+    /// RepoModel.hasMoreCommits: the log stopped at the limit.
+    pub has_more: bool,
     pub graph: Graph,
     pub on_head: HashSet<String>,
     pub locals: Vec<String>,
@@ -290,7 +292,9 @@ impl Repo {
             };
         }
 
+        let has_more = commits.len() >= limit;
         Repo {
+            has_more,
             name,
             path,
             head_branch,

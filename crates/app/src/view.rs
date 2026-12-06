@@ -2857,9 +2857,9 @@ impl HistoryView {
             Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p, cx),
             Some(HistoryRow::Stash(i)) => return self.stash_panel(i, p, cx),
             None => {
+                // InspectorColumn: EmptyState fills the column (centered).
                 return div()
-                    .w_full()
-                    .flex_none()
+                    .size_full()
                     .flex()
                     .child(changes::empty_state("git-commit-horizontal", tr("Select a commit"), None, p))
                     .into_any_element();
@@ -2999,7 +2999,16 @@ impl HistoryView {
                 }
             })
             .children(self.account_pickers(p, cx))
-            .child(text(trf("%@ commits", &[&self.repo.commits.len()]), 11., p.tertiary))
+            // StatusBar.commitCount.
+            .child(text(
+                match (self.repo.commits.len(), self.repo.has_more) {
+                    (n, true) => trf("%@+ commits", &[&git_cowork_core::i18n::number(n)]),
+                    (1, false) => tr("1 commit").to_string(),
+                    (n, false) => trf("%@ commits", &[&git_cowork_core::i18n::number(n)]),
+                },
+                11.,
+                p.tertiary,
+            ))
             .child(
                 div()
                     .id("repo-path")

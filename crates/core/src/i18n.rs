@@ -88,6 +88,20 @@ pub fn trf(key: &str, args: &[&dyn Display]) -> String {
     fill(template, args)
 }
 
+/// `Int.formatted()`: digits grouped in threes, "12,345" or "12.345".
+pub fn number(n: usize) -> String {
+    let digits = n.to_string();
+    let sep = if german() { '.' } else { ',' };
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Fills a format string's placeholders with `args`.
 pub fn fill(template: &str, args: &[&dyn Display]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
@@ -251,6 +265,16 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "no German text for:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn groups_numbers() {
+        // English unless a test called init (GERMAN is set once).
+        let sep = if german() { "." } else { "," };
+        assert_eq!(number(7), "7");
+        assert_eq!(number(999), "999");
+        assert_eq!(number(12345), format!("12{sep}345"));
+        assert_eq!(number(1234567), format!("1{sep}234{sep}567"));
     }
 
     #[test]
