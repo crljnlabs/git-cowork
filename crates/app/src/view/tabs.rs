@@ -33,6 +33,9 @@ pub enum TabEvent {
     OpenWorkspace(String),
     /// A workspace was made, renamed or deleted: labels and lists change.
     WorkspacesChanged,
+    /// This tab's worktree was removed elsewhere: show this main worktree
+    /// (RepoWindow.openHere for a gone folder, git-cowork PR #55).
+    LeaveVanished(PathBuf),
 }
 
 actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder]);
@@ -336,6 +339,32 @@ impl TabsView {
             }
             TabEvent::OpenWorkspace(id) => self.open_workspace(id.clone(), from, window, cx),
             TabEvent::WorkspacesChanged => self.workspaces_changed(cx),
+            TabEvent::LeaveVanished(main) => {
+                let Some(ix) = from else { return };
+                // A workspace tab switches itself, like a click in its tree.
+                if self.tabs[ix].workspace.is_some() {
+                    self.show_in_workspace(ix, main.clone(), window, cx);
+                    return;
+                }
+                let except = Some(self.tabs[ix].id);
+                match self.tab_showing(main, except, cx) {
+                    // Open elsewhere: that tab comes to the front unless this
+                    // one is in the background; this one closes either way.
+                    Some(other) => {
+                        if ix == self.active {
+                            self.select(other, window, cx);
+                        }
+                        self.close(ix, window, cx);
+                        self.save_session(cx);
+                    }
+                    None => {
+                        if let Content::Repo(v) = &self.tabs[ix].content {
+                            let main = main.clone();
+                            v.update(cx, |v, cx| v.open_worktree_here(main, cx));
+                        }
+                    }
+                }
+            }
         }
     }
 

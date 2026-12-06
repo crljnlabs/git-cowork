@@ -340,8 +340,39 @@ impl HistoryView {
         );
     }
 
+    /// RepoModel.leaveVanishedWorktree (PR #55): this tab's linked worktree
+    /// was removed elsewhere (a terminal, an agent cleaning up). Git can't
+    /// read it any more, so a reload would empty the history; instead the
+    /// window is asked once to show the main worktree, or without one the tab
+    /// says the folder is gone. True when the reload must not run.
+    fn leave_vanished_worktree(&mut self, cx: &mut Context<Self>) -> bool {
+        let root = self.repo.path.clone();
+        let linked = self.repo.worktrees.iter().any(|w| w.path == root && !w.is_main);
+        if !linked || root.join(".git").exists() {
+            return false;
+        }
+        if std::mem::replace(&mut self.left_vanished, true) {
+            return true;
+        }
+        let main = self
+            .repo
+            .worktrees
+            .iter()
+            .find(|w| w.is_main && !w.is_bare)
+            .map(|w| w.path.clone())
+            .filter(|m| *m != root && m.join(".git").exists());
+        match main {
+            Some(main) => cx.emit(super::tabs::TabEvent::LeaveVanished(main)),
+            None => self.inform("Folder gone".into(), format!("The folder {} no longer exists.", root.display()), cx),
+        }
+        true
+    }
+
     /// Reloads the working copy (and with All the history) in the background.
     pub(super) fn refresh(&mut self, what: Refresh, cx: &mut Context<Self>) {
+        if self.leave_vanished_worktree(cx) {
+            return;
+        }
         let root = self.repo.path.clone();
         let started = std::time::Instant::now();
         self.watch.pass_start = Some(started);
@@ -1012,6 +1043,7 @@ impl HistoryView {
 
     /// "Open Here": this window switches to the worktree.
     pub(super) fn open_worktree_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.left_vanished = false;
         self.open_diff = None;
         // Another repository: the undo belongs to this one.
         self.last_undo = None;

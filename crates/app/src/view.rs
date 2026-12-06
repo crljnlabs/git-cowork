@@ -77,6 +77,8 @@ pub struct HistoryView {
     hovered_file: Option<SharedString>,
     action_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
+    /// This tab's worktree vanished and the window was asked to leave it (once).
+    left_vanished: bool,
     diff_task: Option<Task<()>>,
     /// Status of other worktrees, loaded when their WIP row is selected.
     wt_status: HashMap<std::path::PathBuf, WorkingStatus>,
@@ -432,6 +434,7 @@ impl HistoryView {
             hovered_file: None,
             action_task: None,
             refresh_task: None,
+            left_vanished: false,
             diff_task: None,
             wt_status: HashMap::new(),
             wt_task: None,
