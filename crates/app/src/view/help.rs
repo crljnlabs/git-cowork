@@ -2,6 +2,9 @@
 //! a control. Drawn like a macOS help tag: a light (or dark) rounded box,
 //! 11 pt text, a soft shadow.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -12,8 +15,31 @@ struct HelpTag {
     dark: bool,
 }
 
+thread_local! {
+    /// Views showing a menu, by window. macOS shows no help tags while a
+    /// menu is open; GPUI would still show one that was waiting (a click
+    /// before the tag appeared opens the menu under it).
+    static MENUS: RefCell<HashSet<(WindowId, EntityId)>> = RefCell::default();
+}
+
+/// Call from a view's render with whether it shows a menu now.
+pub fn menu_shown(window: &Window, view: EntityId, open: bool) {
+    let key = (window.window_handle().window_id(), view);
+    MENUS.with_borrow_mut(|m| {
+        if open {
+            m.insert(key);
+        } else {
+            m.remove(&key);
+        }
+    });
+}
+
 impl Render for HelpTag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let id = window.window_handle().window_id();
+        if MENUS.with_borrow(|m| m.iter().any(|(w, _)| *w == id)) {
+            return div();
+        }
         let (bg, border, fg) = if self.dark {
             (theme::rgb(0.17, 0.17, 0.18), theme::white(1., 0.14), theme::white(1., 0.88))
         } else {

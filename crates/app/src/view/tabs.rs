@@ -970,6 +970,7 @@ impl EventEmitter<TabEvent> for WelcomeView {}
 impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette(window);
+        super::help::menu_shown(window, cx.entity_id(), self.menu.is_some());
         let width = f32::from(window.viewport_size().width);
         self.stride = self.tab_width(width) + SPACING;
         // Let go where nothing takes the drop: GPUI ended the drag without telling.

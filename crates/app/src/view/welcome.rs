@@ -779,6 +779,7 @@ impl Render for WelcomeView {
         if let Some(path) = self.pending_open.take() {
             self.open(path, window, cx);
         }
+        super::help::menu_shown(window, cx.entity_id(), self.menu.is_some());
         let p = self.palette(window);
         let section = |title: &'static str, n: usize| {
             div()
