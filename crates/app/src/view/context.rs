@@ -68,6 +68,11 @@ impl HistoryView {
         self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && w.path != self.repo.path).map(|w| w.path.clone())
     }
 
+    /// The worktree other than this tab's that has `branch` checked out.
+    fn other_worktree_entry(&self, branch: &str) -> Option<&git_cowork_core::git::Worktree> {
+        self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && w.path != self.repo.path)
+    }
+
     fn current(&self) -> String {
         self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into())
     }
@@ -217,28 +222,47 @@ impl HistoryView {
         self.simple("Push", move |root| branch::push_args(root, &args), window, cx);
     }
 
-    fn delete_local_branch(&mut self, name: String, cx: &mut Context<Self>) {
+    /// Always asks first. `detach`: the main worktree that has the branch
+    /// checked out and switches to a detached HEAD first (PR #54).
+    fn delete_local_branch(&mut self, name: String, detach: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(info) = self.repo.branches.get(&name).cloned() else { return };
         let mut message = branch::only_on_branch_message(&self.repo.path, &name);
+        if let Some(main) = &detach {
+            message = format!(
+                "{name} is checked out in the main worktree {}. It stays on the same commit there, without a branch (detached HEAD). Its files and uncommitted changes stay as they are. {message}",
+                main.display()
+            );
+        }
         message.push_str(" Undo (Ctrl+Z) brings the branch back until you run another git command.");
         let remote = info.upstream.clone().filter(|u| !info.upstream_gone && self.repo.remotes.contains(u));
         let delete = {
-            let (name, info) = (name.clone(), info.clone());
+            let (name, info, detach) = (name.clone(), info.clone(), detach.clone());
             move |this: &mut HistoryView, window: &mut Window, cx: &mut Context<HistoryView>| {
-                this.undoable("Delete branch", move |root| branch::delete_local(root, &name, &info), window, cx)
+                this.undoable(
+                    "Delete branch",
+                    move |root| match &detach {
+                        Some(main) => branch::delete_local_detaching(root, main, &name, &info),
+                        None => branch::delete_local(root, &name, &info),
+                    },
+                    window,
+                    cx,
+                )
             }
         };
         let mut buttons = vec![AlertButton::cancel("Cancel")];
         if let Some(up) = remote
             && let Some((r, b)) = names::split_remote(&up, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string()))
         {
-            let (name, info) = (name.clone(), info.clone());
+            let (name, info, detach) = (name.clone(), info.clone(), detach.clone());
             buttons.push(AlertButton::new(format!("Delete Here and on {r}"), Role::Normal, move |this, window, cx| {
                 this.run_git(
                     "Delete branch",
                     Refresh::All,
                     move |root| {
-                        let rec = branch::delete_local(root, &name, &info)?;
+                        let rec = match &detach {
+                            Some(main) => branch::delete_local_detaching(root, main, &name, &info)?,
+                            None => branch::delete_local(root, &name, &info)?,
+                        };
                         // The local branch is gone either way: keep its undo.
                         Ok((rec, branch::delete_remote(root, &r, &b).err()))
                     },
@@ -488,10 +512,14 @@ impl HistoryView {
             s.copy.push(super::links::copy_link_item("Copy Link to Branch".into(), l.branch_url(&short_name)));
         }
         s.copy.extend(self.copy_pull_items(&short_name));
-        let local_head_or_elsewhere = local && (is_head || self.other_worktree(badge_name).is_some());
-        if local && !local_head_or_elsewhere {
+        // Not for the checked-out branch or one in a linked worktree (that
+        // one has Remove Worktree); one in the main worktree is let go of there first.
+        use branch::LocalBranchRemoval as Removal;
+        let removal = local.then(|| branch::local_branch_removal(is_head, self.other_worktree_entry(badge_name)));
+        if let Some(r @ (Removal::Delete | Removal::DetachMainWorktree(_))) = removal {
             let n = badge_name.to_string();
-            s.remove.push(MenuItem::new(format!("Delete {badge_name}…"), move |this, _, cx| this.delete_local_branch(n, cx)));
+            let detach = if let Removal::DetachMainWorktree(p) = r { Some(p) } else { None };
+            s.remove.push(MenuItem::new(format!("Delete {badge_name}…"), move |this, _, cx| this.delete_local_branch(n, detach, cx)));
         } else if !local && let Some(r) = remote_ref {
             let (remote_name, b) = names::split_remote(&r, &self.repo.remote_names).map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or_default();
             let default = run::text(&self.repo.path, &["symbolic-ref", "--short", "-q", &format!("refs/remotes/{remote_name}/HEAD")]);
@@ -718,8 +746,12 @@ impl HistoryView {
         let mut remove = vec![];
         if let Some(path) = other {
             let main = self.repo.worktrees.iter().any(|w| w.path == path && w.is_main);
+            let bare = self.repo.worktrees.iter().any(|w| w.path == path && w.is_bare);
             if main {
-                remove.push(MenuItem::disabled("Delete… (checked out in a worktree)"));
+                if !bare {
+                    let n6 = n();
+                    remove.push(MenuItem::new("Delete…", move |this, _, cx| this.delete_local_branch(n6, Some(path), cx)));
+                }
             } else {
                 let (p2, n2) = (path.clone(), n());
                 remove.push(MenuItem::new("Remove Worktree…", move |this, _, cx| this.remove_worktree(path, cx)));
@@ -727,7 +759,7 @@ impl HistoryView {
             }
         } else if !is_head {
             let n5 = n();
-            remove.push(MenuItem::new("Delete…", move |this, _, cx| this.delete_local_branch(n5, cx)));
+            remove.push(MenuItem::new("Delete…", move |this, _, cx| this.delete_local_branch(n5, None, cx)));
         }
         sections(vec![first, integrate, collab, create, copy, remove])
     }

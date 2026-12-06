@@ -128,6 +128,40 @@ pub fn delete_local(root: &Path, name: &str, info: &LocalBranch) -> Result<Optio
     ))
 }
 
+/// LocalBranchRemoval (git-cowork PR #54): how a local branch can be
+/// deleted from its menu. Git refuses to delete a branch any worktree has
+/// checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalBranchRemoval {
+    /// Checked out in this tab: switch to another branch first.
+    None,
+    /// Not checked out anywhere: `git branch -D`.
+    Delete,
+    /// Checked out in a linked worktree: remove that worktree (and the branch with it).
+    RemoveWorktree(std::path::PathBuf),
+    /// Checked out in the main worktree, which can't be removed: it lets go
+    /// of the branch (`switch --detach`, same commit, files untouched), then
+    /// the branch is deleted.
+    DetachMainWorktree(std::path::PathBuf),
+}
+
+/// `other`: the worktree other than this tab's that has the branch checked out.
+pub fn local_branch_removal(is_head: bool, other: Option<&crate::git::Worktree>) -> LocalBranchRemoval {
+    let Some(wt) = other else { return if is_head { LocalBranchRemoval::None } else { LocalBranchRemoval::Delete } };
+    if !wt.is_main {
+        return LocalBranchRemoval::RemoveWorktree(wt.path.clone());
+    }
+    // A bare main repository has no files and no branch checked out.
+    if wt.is_bare { LocalBranchRemoval::None } else { LocalBranchRemoval::DetachMainWorktree(wt.path.clone()) }
+}
+
+/// RepoModel.confirmDeleteLocalBranch(detaching:): the main worktree at
+/// `main` lets go of the branch first, then it is deleted.
+pub fn delete_local_detaching(root: &Path, main: &Path, name: &str, info: &LocalBranch) -> Result<Option<UndoRecord>, GitError> {
+    perform(main, &["switch", "--detach"])?;
+    delete_local(root, name, info)
+}
+
 /// Deletes a branch on the server. Already gone there: clean up the stale
 /// entry here (fetch --prune) and still report the failure.
 pub fn delete_remote(root: &Path, remote: &str, branch: &str) -> Result<(), GitError> {
@@ -188,6 +222,28 @@ pub fn remove_worktree(main: &Path, path: &Path, force: bool) -> Result<(), GitE
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn local_branch_removal_cases() {
+        // LocalBranchRemovalTests (PR #54).
+        let wt = |main: bool, bare: bool| crate::git::Worktree {
+            path: if main { "/repo".into() } else { "/repo-feature".into() },
+            head: Some("abc".into()),
+            branch: Some("feature".into()),
+            is_bare: bare,
+            is_locked: false,
+            is_prunable: false,
+            is_main: main,
+            changes: 0,
+        };
+        assert_eq!(local_branch_removal(false, None), LocalBranchRemoval::Delete);
+        assert_eq!(local_branch_removal(true, None), LocalBranchRemoval::None);
+        assert_eq!(local_branch_removal(false, Some(&wt(false, false))), LocalBranchRemoval::RemoveWorktree("/repo-feature".into()));
+        assert_eq!(local_branch_removal(false, Some(&wt(true, false))), LocalBranchRemoval::DetachMainWorktree("/repo".into()));
+        assert_eq!(local_branch_removal(false, Some(&wt(true, true))), LocalBranchRemoval::None);
+    }
+
     #[test]
     fn tracking_counts() {
         assert_eq!(super::track_counts("[ahead 2, behind 1]"), (2, 1));
@@ -195,8 +251,6 @@ mod tests {
         assert_eq!(super::track_counts("[gone]"), (0, 0));
         assert_eq!(super::track_counts(""), (0, 0));
     }
-
-    use super::*;
 
     #[test]
     fn push_arguments_follow_the_upstream() {
