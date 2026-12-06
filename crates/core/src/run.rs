@@ -133,14 +133,72 @@ pub fn execute_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str
             let _ = stdin.write_all(&data);
         });
     }
-    match child.wait_with_output() {
-        Ok(o) => Output {
-            code: o.status.code().unwrap_or(-1),
-            stdout: o.stdout,
-            stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
-        },
-        Err(e) => Output { code: -1, stdout: Vec::new(), stderr: e.to_string() },
+    wait_with_timeout(child, timeout(args))
+}
+
+/// GitDefaults.timeout(for:): commands that talk to a server stop after a
+/// while, so a hanging connection (SSH, a server that never answers) can't
+/// block the repository's actions forever. Clone has none (a big repository
+/// may take long), local commands have none either.
+pub fn timeout(args: &[&str]) -> Option<std::time::Duration> {
+    let secs = match *args.iter().find(|a| !a.starts_with('-'))? {
+        "ls-remote" => 60,
+        "fetch" | "pull" | "push" => 600,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(secs))
+}
+
+/// Collects the output; past `limit` the process is killed and stderr ends
+/// with "git stopped after N s." (Subprocess.run).
+pub fn wait_with_timeout(mut child: std::process::Child, limit: Option<std::time::Duration>) -> Output {
+    let Some(limit) = limit else {
+        return match child.wait_with_output() {
+            Ok(o) => Output { code: o.status.code().unwrap_or(-1), stdout: o.stdout, stderr: String::from_utf8_lossy(&o.stderr).trim().to_string() },
+            Err(e) => Output { code: -1, stdout: Vec::new(), stderr: e.to_string() },
+        };
+    };
+    use std::io::Read;
+    // Both pipes drain in their own threads, so a full pipe never stalls git.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let deadline = std::time::Instant::now() + limit;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => break None,
+        }
+    };
+    // After a kill, an ssh that git started may still hold the pipes open:
+    // what came so far is enough, the reader threads end with ssh.
+    let collect = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        if timed_out { rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or_default() } else { rx.recv().unwrap_or_default() }
+    };
+    let stdout = collect(out);
+    let mut stderr = String::from_utf8_lossy(&collect(err)).trim().to_string();
+    if timed_out {
+        stderr.push_str(&format!("\ngit stopped after {} s.", limit.as_secs()));
+        stderr = stderr.trim().to_string();
     }
+    Output { code: if timed_out { -1 } else { status.and_then(|s| s.code()).unwrap_or(-1) }, stdout, stderr }
 }
 
 /// stdout as text, or "" when git fails (for queries where failure just
@@ -158,5 +216,46 @@ pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output, Gi
     } else {
         let message = if o.stderr.is_empty() { format!("exit code {}", o.code) } else { o.stderr.clone() };
         Err(GitError { args: args.iter().map(|s| s.to_string()).collect(), message })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// GitDefaultsTests.onlyServerCommandsTimeOut.
+    #[test]
+    fn only_server_commands_time_out() {
+        assert_eq!(timeout(&["fetch", "--prune", "origin"]), Some(Duration::from_secs(600)));
+        assert_eq!(timeout(&["push", "-u", "origin", "main"]), Some(Duration::from_secs(600)));
+        assert_eq!(timeout(&["ls-remote", "origin"]), Some(Duration::from_secs(60)));
+        assert_eq!(timeout(&["clone", "url", "dir"]), None);
+        assert_eq!(timeout(&["status", "--porcelain"]), None);
+        // A branch named "push" isn't a push.
+        assert_eq!(timeout(&["switch", "push"]), None);
+    }
+
+    #[test]
+    fn a_hanging_process_is_stopped() {
+        let child = Command::new("sh").args(["-c", "echo started; echo oops >&2; exec sleep 30"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let t = Instant::now();
+        let o = wait_with_timeout(child, Some(Duration::from_millis(300)));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(!o.ok());
+        assert_eq!(o.text().trim(), "started");
+        assert_eq!(o.stderr, "oops\ngit stopped after 0 s.");
+
+        // A child that outlives the killed process (ssh under git) keeps
+        // the pipes open: still back soon, with what it had.
+        let child = Command::new("sh").args(["-c", "echo started; sleep 30 & exec sleep 30"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let t = Instant::now();
+        let o = wait_with_timeout(child, Some(Duration::from_millis(300)));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!(o.stderr, "git stopped after 0 s.");
+
+        let child = Command::new("sh").args(["-c", "echo done; exit 3"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let o = wait_with_timeout(child, Some(Duration::from_secs(10)));
+        assert_eq!((o.code, o.text().trim()), (3, "done"));
     }
 }
