@@ -115,12 +115,13 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(m::SECTION_GAP))
                     .p(pad)
+                    .bg(p.panel_header)
                     .child(message_card(
                         s.title().unwrap_or(tr("Stashed changes")).to_string(),
                         s.branch().map(|b| trf("On %@", &[&b])),
                         p,
                     ))
-                    .child(author_block(&c.author, &c.email, &c.stamp, Some(&c.parts.base), p))
+                    .child(author_block(&c.author, &c.email, &c.stamp, None, self.parent_links(std::slice::from_ref(&c.parts.base), p, cx), p))
                     .child(buttons);
                 let c2 = c.clone();
                 div()

@@ -241,6 +241,8 @@ pub fn parse_worktrees(output: &str) -> Vec<Worktree> {
 pub struct Details {
     pub body: String,
     pub files: Vec<FileChange>,
+    /// AuthorBlock's "committed by %@, %@": name, email and stamp.
+    pub committer: Option<(String, String, String)>,
 }
 
 /// Every git call goes through run.rs (the Mac's -c overrides and environment).
@@ -663,13 +665,17 @@ fn badges(refs: &[RefLabel], head: &str, remotes: &[String]) -> Vec<Badge> {
 /// Message body and changed files of one commit (against its first
 /// parent, like RepoModel.changedFiles). Runs git; call it off the UI thread.
 pub fn details(path: &Path, id: &str, parent: Option<&str>) -> Details {
-    let body = git(path, &["show", "-s", "--format=%b", id]).trim().to_string();
+    let head = git(path, &["show", "-s", "--date=format-local:%d.%m.%Y, %H:%M", "--format=%cn%x1f%ce%x1f%cd%x1f%b", id]);
+    let mut f = head.splitn(4, '\x1f');
+    let (name, email, stamp) = (f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string());
+    let body = f.next().unwrap_or("").trim().to_string();
+    let committer = (!name.is_empty() || !email.is_empty()).then_some((name, email, stamp));
     let mut args = vec!["diff-tree", "-r", "-z", "-M", "--name-status", "--no-commit-id"];
     match parent {
         Some(p) => args.extend([p, id]),
         None => args.extend(["--root", id]),
     }
-    Details { body, files: parse_name_status(&git(path, &args)) }
+    Details { body, files: parse_name_status(&git(path, &args)), committer }
 }
 
 /// `--name-status -z` output (Parsers.parseNameStatus).

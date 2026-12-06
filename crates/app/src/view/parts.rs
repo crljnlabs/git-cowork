@@ -13,62 +13,113 @@ use super::changes::{DiffTarget, neutral_button, primary_button};
 use super::{HistoryView, icon, text};
 use crate::theme::{self, Palette, alpha, metrics as m};
 
-/// MessageCard: subject in bold, body below, on a soft card.
-pub fn message_card(subject: String, body: Option<String>, p: &Palette) -> Div {
+/// MessageCard: the subject in large type (InspectorStyle.subjectFont, 17
+/// semibold) and the body below it, as plain text with no box; scrolls
+/// past InspectorStyle.messageMaxHeight (220).
+pub fn message_card(subject: String, body: Option<String>, p: &Palette) -> Stateful<Div> {
     div()
+        .id("message-card")
         .flex()
         .flex_col()
-        .gap(px(6.))
-        .p(px(10.))
-        .rounded(px(8.))
-        .bg(p.card_fill)
-        .border_1()
-        .border_color(p.card_border)
-        .child(text(subject, 15., p.text).font_weight(FontWeight::SEMIBOLD))
-        .when_some(body.filter(|b| !b.is_empty()), |d, b| d.child(text(b, 12., p.secondary).line_height(px(17.))))
+        .gap(px(8.))
+        .max_h(px(220.))
+        .overflow_y_scroll()
+        // Line heights of the system font at 17 and 13 (01-history).
+        .child(text(subject, 17., p.text).font_weight(FontWeight::SEMIBOLD).line_height(px(21.)))
+        .when_some(body.filter(|b| !b.is_empty()), |d, b| d.child(text(b, 13., p.secondary).line_height(px(16.))))
 }
 
-/// AuthorBlock: avatar with initials, name, "parent: abc1234", "authored …".
-pub fn author_block(name: &str, email: &str, stamp: &str, parent: Option<&str>, p: &Palette) -> Div {
+/// AuthorBlock: avatar with initials, name, "parent: abc1234" (or the
+/// parents of a merge), "authored …" and, when someone else committed it,
+/// "committed by …". The name and dates show the author's email on hover.
+pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<String>, parents: Option<AnyElement>, p: &Palette) -> Div {
     let avatar_c = theme::person(email);
+    // HStack(alignment: .top, spacing: Space.m), InspectorStyle.avatarSize 40.
     div()
         .flex()
-        .items_center()
-        .gap(px(10.))
+        .items_start()
+        .gap(px(8.))
         .child(
             div()
-                .size(px(36.))
+                .size(px(40.))
                 .flex_none()
                 .rounded_full()
                 .bg(avatar_c)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(text(git::initials(name), 14., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD)),
+                .child(text(git::initials(name), 16., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD)),
         )
         .child(
             div()
+                .id("author-names")
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
+                .tooltip(super::help::help(email.to_string(), p.dark))
+                .child(text(name.to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD).min_w_0().truncate())
+                .gap(px(2.))
+                .child(text(trf("authored %@", &[&stamp]), 11., p.secondary).whitespace_nowrap())
+                .when_some(committed, |d, c| d.child(text(c, 11., p.tertiary))),
+        )
+        .children(parents)
+}
+
+/// CoAuthorList: "Co-authors" and a wrapping row of small avatars with
+/// names, the email on hover.
+pub fn co_author_list(authors: &[git_cowork_core::commit_text::CoAuthor], p: &Palette) -> Div {
+    div().flex().flex_col().gap(px(4.)).child(text(tr("Co-authors"), 11., p.secondary).font_weight(FontWeight::SEMIBOLD)).child(
+        div().flex().flex_wrap().gap(px(8.)).children(authors.iter().enumerate().map(|(i, a)| {
+            let c = theme::person(&a.email);
+            div()
+                .id(("co-author", i))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .tooltip(super::help::help(a.email.clone(), p.dark))
                 .child(
                     div()
+                        .size(px(18.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(c)
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .child(text(name.to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD).flex_1().min_w_0().truncate())
-                        .children(parent.map(|parent| {
-                            div()
-                                .flex()
-                                .flex_none()
-                                .gap(px(4.))
-                                .child(text(tr("parent:"), 12., p.secondary))
-                                .child(text(parent[..7.min(parent.len())].to_string(), 12., p.accent).font_family(theme::MONO))
-                        })),
+                        .justify_center()
+                        .child(text(git::initials(&a.name), 8., theme::readable_text(c)).font_weight(FontWeight::SEMIBOLD)),
                 )
-                .child(text(trf("authored %@", &[&stamp]), 12., p.secondary).whitespace_nowrap()),
+                .child(text(a.name.clone(), 11., p.text).whitespace_nowrap())
+        })),
+    )
+}
+
+impl HistoryView {
+    /// AuthorBlock's "parent:" / "parents:" with a link per parent that
+    /// selects it in the history.
+    pub(super) fn parent_links(&self, parents: &[String], p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if parents.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .gap(px(4.))
+                .child(text(if parents.len() > 1 { tr("parents:") } else { tr("parent:") }, 11., p.secondary))
+                .child(div().flex().flex_col().items_end().gap(px(2.)).children(parents.iter().enumerate().map(|(i, sha)| {
+                    let id = sha.clone();
+                    div()
+                        .id(("parent-link", i))
+                        .cursor_pointer()
+                        .child(text(sha[..7.min(sha.len())].to_string(), 11., p.accent).font_family(theme::MONO))
+                        .tooltip(super::help::help(trf("Show parent %@", &[sha]), p.dark))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_in_history(id.clone(), cx)))
+                })))
+                .into_any_element(),
         )
+    }
 }
 
 /// ChangeSummary: "✎ 2 modified  + 1 added".

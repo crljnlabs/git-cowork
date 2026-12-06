@@ -104,6 +104,9 @@ pub struct HistoryView {
     undo_shown: Option<git_cowork_core::undo::UndoRecord>,
     undo_seen: Option<git_cowork_core::undo::UndoRecord>,
     undo_hide: Option<Task<()>>,
+    /// CommitPanel: "copied" in place of the sha for a moment.
+    sha_copied: bool,
+    sha_copied_task: Option<Task<()>>,
     /// Whether the sidebar shows. The widths the user chose are in the
     /// settings (RepoView's @AppStorage); the drawn ones come from `fitted`.
     sidebar_visible: bool,
@@ -464,6 +467,8 @@ impl HistoryView {
             undo_shown: None,
             undo_seen: None,
             undo_hide: None,
+            sha_copied: false,
+            sha_copied_task: None,
             divider_frame: DividerFrame::default(),
             _save_widths: None,
             sidebar_visible: true,
@@ -3081,7 +3086,28 @@ impl HistoryView {
             .border_b_1()
             .border_color(p.separator)
             .child(text("Commit", 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(c.short().to_string(), 13., p.accent).font_family(theme::MONO))
+            // CommitPanel.header: a click copies the full sha.
+            .child({
+                let full = c.id.clone();
+                div()
+                    .id("commit-sha")
+                    .cursor_pointer()
+                    .child(text(if self.sha_copied { tr("copied").to_string() } else { c.short().to_string() }, 13., p.accent).font_family(theme::MONO))
+                    .tooltip(help::help(trf("Copy full SHA %@", &[&c.id]), p.dark))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                        this.sha_copied = true;
+                        this.sha_copied_task = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+                            this.update(cx, |this, cx| {
+                                this.sha_copied = false;
+                                cx.notify();
+                            })
+                            .ok();
+                        }));
+                        cx.notify();
+                    }))
+            })
             .child(div().flex_1())
             // CommitPanel: "Open on github.com", a link to the commit's page.
             .children(self.links(None).map(|l| {
@@ -3100,12 +3126,21 @@ impl HistoryView {
                     })
             }));
 
-        let card = parts::message_card(c.subject.clone(), details.map(|d| d.body.clone()), p);
-        let author = parts::author_block(&c.author, &c.email, &c.stamp, c.parents.first().map(String::as_str), p);
+        let (body, co_authors) = details.map(|d| git_cowork_core::commit_text::split(&d.body)).unwrap_or_default();
+        let card = parts::message_card(c.subject.clone(), Some(body), p);
+        // AuthorBlock.committerDiffers.
+        let committed = details
+            .and_then(|d| d.committer.as_ref())
+            .filter(|(name, email, _)| *name != c.author || *email != c.email)
+            .map(|(name, _, stamp)| trf("committed by %@, %@", &[name, stamp]));
+        let author = parts::author_block(&c.author, &c.email, &c.stamp, committed, self.parent_links(&c.parents.clone(), p, cx), p);
+        let co_authors = (!co_authors.is_empty()).then(|| parts::co_author_list(&co_authors, p));
 
-        let chips = div().flex().flex_wrap().gap(px(4.)).children(c.badges.iter().map(|b| {
+        let chips = div().flex().flex_wrap().gap(px(4.)).children(c.badges.iter().enumerate().map(|(i, b)| {
             let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
             div()
+                .id(("commit-ref", i))
+                .tooltip(help::help(b.name.clone(), p.dark))
                 .flex()
                 .items_center()
                 .gap(px(4.))
@@ -3139,7 +3174,9 @@ impl HistoryView {
             .bg(p.content)
             .child(header)
             .children(self.working_copy_banner(p, cx))
-            .child(div().flex().flex_col().gap(px(m::SECTION_GAP)).p(pad).child(card).child(author).child(chips).children(links))
+            // The details sit on the panel's grey (sampled from 01-history:
+            // 246 light, 40 dark), the file list below on white.
+            .child(div().flex().flex_col().gap(px(m::SECTION_GAP)).p(pad).bg(p.panel_header).child(card).child(author).children(co_authors).child(chips).children(links))
             .child(files_header)
             .child(file_list)
             .into_any_element()
