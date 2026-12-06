@@ -117,6 +117,20 @@ impl RemoteLinks {
         if self.kind == Some(HostKind::Gitlab) { "Merge Request" } else { "Pull Request" }
     }
 
+    /// RepoModel.links(for:): a host's kind comes from Settings, else from a
+    /// signed-in account on that host (a self-hosted server such as GitHub
+    /// Enterprise at git.corp.com), else its name. `accounts` are (host, kind);
+    /// a port on the account's host is dropped, as remote hosts have none.
+    pub fn overrides_with_accounts<'a>(accounts: impl IntoIterator<Item = (&'a str, HostKind)>, settings: &str) -> HashMap<String, HostKind> {
+        let mut out: HashMap<String, HostKind> = HashMap::new();
+        for (host, kind) in accounts {
+            let host = host.split(':').next().unwrap_or(host).to_lowercase();
+            out.insert(host, kind);
+        }
+        out.extend(Self::parse_overrides(settings));
+        out
+    }
+
     /// Parses "git.example.com = gitlab" lines from settings.
     pub fn parse_overrides(text: &str) -> HashMap<String, HostKind> {
         let mut out = HashMap::new();
@@ -207,6 +221,21 @@ mod tests {
     fn overrides() {
         let o = RemoteLinks::parse_overrides("git.a.com = gitlab\n bad line\nforge.b = forgejo");
         assert_eq!(o, HashMap::from([("git.a.com".to_string(), HostKind::Gitlab), ("forge.b".to_string(), HostKind::Gitea)]));
+    }
+
+    #[test]
+    fn account_hosts_give_the_kind() {
+        let accounts = [("git.corp.com", HostKind::Github), ("Code.Corp:8443", HostKind::Gitlab), ("both.corp", HostKind::Github)];
+        let o = RemoteLinks::overrides_with_accounts(accounts, "both.corp = gitea");
+        // GitHub Enterprise on a name that doesn't say so.
+        let ghe = RemoteLinks::new("git@git.corp.com:team/app.git", &o).unwrap();
+        assert_eq!(ghe.kind, Some(HostKind::Github));
+        assert_eq!(RemoteLinks::new("https://code.corp/g/app", &o).unwrap().kind, Some(HostKind::Gitlab));
+        // Settings win over an account.
+        assert_eq!(RemoteLinks::new("https://both.corp/o/r", &o).unwrap().kind, Some(HostKind::Gitea));
+        // Without an account the name decides, or nothing.
+        assert_eq!(RemoteLinks::new("https://other.corp/o/r", &o).unwrap().kind, None);
+        assert_eq!(crate::host::api::api_base(HostKind::Github, "git.corp.com"), "https://git.corp.com/api/v3");
     }
 
     #[test]

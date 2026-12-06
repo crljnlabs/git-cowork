@@ -29,7 +29,11 @@ impl HistoryView {
     pub(super) fn links(&self, remote: Option<&str>) -> Option<RemoteLinks> {
         let name = remote.map(str::to_string).or_else(|| self.default_remote())?;
         let url = self.repo.remote_urls.iter().find(|(n, _)| *n == name).map(|(_, u)| u)?;
-        let overrides = RemoteLinks::parse_overrides(&git_cowork_core::settings::current().host_overrides);
+        let accounts = crate::accounts::all();
+        let overrides = RemoteLinks::overrides_with_accounts(
+            accounts.iter().map(|a| (a.host.as_str(), a.kind)),
+            &git_cowork_core::settings::current().host_overrides,
+        );
         RemoteLinks::new(url, &overrides)
     }
 
