@@ -266,12 +266,17 @@ impl HistoryView {
         };
         match ix {
             Some(ix) => self.press(ix, window, cx),
-            None => self.confirm_no(cx),
+            None => self.confirm_no(window, cx),
         }
     }
 
-    pub(super) fn confirm_no(&mut self, cx: &mut Context<Self>) {
-        if self.confirm.take().is_some() {
+    pub(super) fn confirm_no(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut c) = self.confirm.take() {
+            // A Cancel button with an action (a follow-up alert) runs it
+            // on Escape too.
+            if let Some(action) = c.buttons.iter_mut().find(|b| b.role == Role::Cancel).and_then(|b| b.action.take()) {
+                action(self, window, cx);
+            }
             cx.notify();
         }
     }
@@ -377,7 +382,7 @@ impl HistoryView {
                 .items_center()
                 .justify_center()
                 .bg(alpha(theme::rgb(0., 0., 0.), 0.25))
-                .on_click(cx.listener(|this, _, _, cx| this.confirm_no(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_no(window, cx)))
                 .child(card)
                 .into_any_element(),
         )

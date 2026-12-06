@@ -845,7 +845,7 @@ impl HistoryView {
             return;
         }
         if self.confirm.is_some() {
-            self.confirm_no(cx);
+            self.confirm_no(window, cx);
             return;
         }
         self.close_diff(cx);

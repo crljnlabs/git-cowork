@@ -135,7 +135,7 @@
 "Couldn't delete the workspace" = "Die Projektmappe konnte nicht gelöscht werden";
 "1 uncommitted change" = "1 nicht committete Änderung";
 "Commits are signed with a name and email. Set them once with git config --global user.name and user.email." = "Commits werden mit Name und E-Mail versehen. Trag sie einmal mit git config --global user.name und user.email ein.";
-"It's the first SSH connection to this server from this computer. Run the command once in a terminal and answer yes after checking the fingerprint (the server's documentation lists it)." = "Das ist die erste SSH-Verbindung von diesem Computer zu diesem Server. Führ den Befehl einmal in einem Terminal aus und antworte mit yes, nachdem du den Fingerabdruck geprüft hast (er steht in der Doku des Servers).";
+"It's the first SSH connection to this server from this computer. Run the command once in a terminal and answer yes after checking the fingerprint (the server's documentation lists it). The command is copied." = "Das ist die erste SSH-Verbindung von diesem Computer zu diesem Server. Führ den Befehl einmal in einem Terminal aus und antworte mit yes, nachdem du den Fingerabdruck geprüft hast (er steht in der Doku des Servers). Der Befehl ist kopiert.";
 "Language" = "Sprache";
 "Nothing assigned to you" = "Dir ist nichts zugewiesen";
 "Review: %@" = "Review: %@";

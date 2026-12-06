@@ -819,7 +819,7 @@ impl HistoryView {
         let mut remove = vec![];
         if !wt.is_main {
             remove.push(MenuItem::new(tr("Prune Stale Worktrees"), |this, window, cx| {
-                this.simple("Prune worktrees", |root| run::run(root, &[tr("worktree"), "prune"], None).map(|_| ()), window, cx)
+                this.simple("Prune worktrees", |root| run::run(root, &["worktree", "prune"], None).map(|_| ()), window, cx)
             }));
             if !current {
                 let r = p();

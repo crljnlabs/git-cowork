@@ -259,6 +259,10 @@ impl HistoryView {
             GitFailure::ProtectedBranch => {
                 title = trf("%@ is protected on the server", &[&branch]);
                 message = tr("The server doesn't allow pushing to this branch directly. Push your work to a new branch and open a pull request instead.").into();
+                let from = branch.clone();
+                actions.push(AlertButton::new(tr("New Branch…"), Role::Primary, move |this, window, cx| {
+                    this.open_sheet(super::sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
+                }));
             }
             GitFailure::ServerRejected { reason } => {
                 title = tr("The server refused the push").into();
@@ -293,7 +297,7 @@ impl HistoryView {
                             this.run_git(
                                 "Track",
                                 Refresh::All,
-                                move |root| remote::perform(root, &[tr("branch"), &flag]),
+                                move |root| remote::perform(root, &["branch", &flag]),
                                 |this, ok, window, cx| {
                                     if ok.is_some() {
                                         this.pull(PullMode::Default, window, cx)
@@ -309,6 +313,11 @@ impl HistoryView {
             GitFailure::UpstreamGone => {
                 title = trf("%@ doesn't exist anymore", &[&self.repo.status.upstream.clone().unwrap_or(branch.clone())]);
                 message = tr("It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.").into();
+                // baseBranch(), when it's another local branch.
+                let base = self.base_branch_name();
+                if base != branch && self.repo.locals.contains(&base) {
+                    actions.push(AlertButton::new(trf("Switch to %@", &[&base]), Role::Primary, move |this, window, cx| this.checkout_local(base, window, cx)));
+                }
             }
             GitFailure::LocalChangesOverwritten { files } | GitFailure::UntrackedOverwritten { files } => {
                 title = tr("Your uncommitted changes are in the way").into();
@@ -338,16 +347,30 @@ impl HistoryView {
             }
             GitFailure::HostKeyUnknown => {
                 title = tr("This server's SSH key isn't trusted yet").into();
-                message = tr("It's the first SSH connection to this server from this computer. Run the command once in a terminal and answer yes after checking the fingerprint (the server's documentation lists it).").into();
-                actions.push(AlertButton::new(tr("Open Terminal"), Role::Primary, |this, _, cx| this.open_terminal(cx)));
+                message = tr("It's the first SSH connection to this server from this computer. Run the command once in a terminal and answer yes after checking the fingerprint (the server's documentation lists it). The command is copied.").into();
+                let command = format!("git {}", args.join(" "));
+                actions.push(AlertButton::new(tr("Open Terminal"), Role::Primary, move |this, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command));
+                    this.open_terminal(cx)
+                }));
             }
             GitFailure::NoWriteAccess => {
                 title = tr("Your account can't push here").into();
                 message = tr("You're signed in, but this account may only read the repository. Ask its owner for write access, or pick an account that has it (status bar, or Settings > Accounts).").into();
+                actions.push(open_accounts());
             }
             GitFailure::SignIn => {
                 title = tr("The server wants you to sign in").into();
                 message = tr("Add your account under Settings > Accounts (for SSH remotes, also Create SSH Key there), or set up an SSH key or credential helper for git.").into();
+                // Credentials.hasSeveralOnOneHost.
+                let mut hosts: Vec<String> = crate::accounts::all().iter().map(|a| a.host.to_lowercase()).collect();
+                let n = hosts.len();
+                hosts.sort();
+                hosts.dedup();
+                if hosts.len() < n {
+                    message = format!("{message} {}", tr("If another of your accounts has access, pick it for this repository in the status bar."));
+                }
+                actions.push(open_accounts());
             }
             GitFailure::Offline => {
                 title = tr("Can't reach the server").into();
@@ -416,29 +439,65 @@ impl HistoryView {
         if same { vec![stash(Role::Normal), bring(Role::Primary)] } else { vec![bring(Role::Normal), stash(Role::Primary)] }
     }
 
-    /// "Stash, Run, Restore" (withStashedChanges).
+    /// "Stash, Run, Restore" (withStashedChanges): stashes the changes,
+    /// runs the command, then puts them back. If the command fails the
+    /// stash stays and an alert says where the changes are; if putting them
+    /// back conflicts, Changes says so (stash conflict banner).
     fn stash_run_restore(&self, label: String, args: Vec<String>) -> AlertButton {
         AlertButton::new(tr("Stash, Run, Restore"), Role::Primary, move |this, window, cx| {
             let dirty = !this.repo.status.is_clean();
-            let l2 = label.clone();
-            this.run_git(
+            let (l2, l3) = (label.clone(), label.clone());
+            this.run_git_result(
                 label,
                 Refresh::All,
                 move |root| {
-                    if dirty {
+                    let sha = if dirty {
                         stash::push(root, &trf("Before %@", &[&l2]))?;
-                    }
+                        Some(git_cowork_core::run::text(root, &["rev-parse", "stash@{0}"]).trim().to_string())
+                    } else {
+                        None
+                    };
                     let a: Vec<&str> = args.iter().map(String::as_str).collect();
                     let ran = remote::perform(root, &a);
-                    match (&ran, dirty) {
-                        (Ok(()), true) => stash::pop(root, None),
-                        _ => ran,
-                    }
+                    let popped = match (&ran, dirty) {
+                        (Ok(()), true) => Some(stash::pop(root, None)),
+                        _ => None,
+                    };
+                    Ok((sha, ran, popped))
                 },
-                |_, _, _, _| {},
+                move |this, r, _, cx| match r {
+                    Err(e) => this.report(&l3, e, cx),
+                    Ok((sha, Err(e), _)) => {
+                        this.report(&l3, e, cx);
+                        if sha.is_some()
+                            && let Some(c) = this.confirm.as_mut()
+                            && let Some(b) = c.buttons.iter_mut().find(|b| b.role == Role::Cancel)
+                        {
+                            // Shown once the failure is dismissed.
+                            b.action = Some(Box::new(|this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                                this.inform(
+                                    tr("Your changes are in a stash").into(),
+                                    tr("They were put aside before the command ran. Pop the newest stash in the sidebar once you're done.").into(),
+                                    cx,
+                                )
+                            }));
+                        }
+                    }
+                    Ok((sha, Ok(()), Some(Err(e)))) => {
+                        this.report(&tr("Pop"), e, cx);
+                        this.note_stash_conflict(true, sha, cx);
+                    }
+                    Ok(_) => {}
+                },
                 window,
                 cx,
             );
         })
     }
+}
+
+/// "Open Accounts" (RepoModel.openAccountsSettings): Settings, where the
+/// accounts are.
+fn open_accounts() -> AlertButton {
+    AlertButton::new(tr("Open Accounts"), Role::Primary, |this, _, cx| super::settings_window::open_settings(this.force_dark, cx))
 }
