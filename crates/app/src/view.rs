@@ -99,6 +99,11 @@ pub struct HistoryView {
     confirm: Option<parts::Confirm>,
     /// What Ctrl+Z takes back (RepoModel.lastUndo).
     last_undo: Option<git_cowork_core::undo::UndoRecord>,
+    /// UndoHint: the record shown in "Committed · Undo", for 8 seconds
+    /// after `last_undo` changes.
+    undo_shown: Option<git_cowork_core::undo::UndoRecord>,
+    undo_seen: Option<git_cowork_core::undo::UndoRecord>,
+    undo_hide: Option<Task<()>>,
     /// Whether the sidebar shows. The widths the user chose are in the
     /// settings (RepoView's @AppStorage); the drawn ones come from `fitted`.
     sidebar_visible: bool,
@@ -456,6 +461,9 @@ impl HistoryView {
             stash_contents: None,
             confirm: None,
             last_undo: None,
+            undo_shown: None,
+            undo_seen: None,
+            undo_hide: None,
             divider_frame: DividerFrame::default(),
             _save_widths: None,
             sidebar_visible: true,
@@ -1252,6 +1260,7 @@ impl Render for HistoryView {
         self.sync_task_editor(window, cx);
         self.sync_review_editor(window, cx);
         let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };
+        self.watch_undo(cx);
         let (center, inspector) = match (self.center, self.open_diff.is_some()) {
             // A review's file stays next to the review panel.
             (CenterMode::History, true) => (self.diff_pane(&p, cx), self.inspector(&p, window, cx)),
@@ -1388,7 +1397,7 @@ impl Render for HistoryView {
                                     .when(self.sidebar_visible, |d| {
                                         d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, sidebar_w, window, cx))).child(divider("divider-sidebar", Panel::Sidebar, &p))
                                     })
-                                    .child(center)
+                                    .child(div().relative().flex().flex_1().min_w_0().h_full().child(center).children(self.undo_hint(&p, cx)))
                                     .child(divider("divider-inspector", Panel::Inspector, &p))
                                     .child(div().w(px(inspector_w)).flex_none().h_full().child(inspector)),
                             )

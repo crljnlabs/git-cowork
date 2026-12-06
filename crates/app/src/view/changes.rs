@@ -296,6 +296,90 @@ impl HistoryView {
         );
     }
 
+    /// UndoHint.onChange(of: lastUndo): a new record shows the hint, which
+    /// hides itself after 8 seconds.
+    pub(super) fn watch_undo(&mut self, cx: &mut Context<Self>) {
+        if self.last_undo == self.undo_seen {
+            return;
+        }
+        self.undo_seen = self.last_undo.clone();
+        self.undo_shown = self.last_undo.clone();
+        self.undo_hide = self.undo_shown.is_some().then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+                this.update(cx, |this, cx| {
+                    this.undo_shown = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+    }
+
+    /// UndoHint (RepoView.swift): "✓ Committed  Undo  Ctrl+Z  ✕" floating at
+    /// the bottom of the center column while the record is still the last.
+    pub(super) fn undo_hint(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let record = self.undo_shown.as_ref().filter(|r| self.last_undo.as_ref() == Some(*r))?;
+        let done = match &record.action {
+            undo::UndoAction::Commit => tr("Committed").to_string(),
+            undo::UndoAction::Amend => tr("Amended the last commit").to_string(),
+            undo::UndoAction::Reset(_) => tr("Reset the branch").to_string(),
+            undo::UndoAction::Checkout => tr("Switched").to_string(),
+            undo::UndoAction::DeleteBranch { name, .. } => trf("Deleted %@", &[name]),
+            undo::UndoAction::Discard { .. } => tr("Discarded the changes").to_string(),
+        };
+        let undo_button = if self.busy {
+            disabled_button("undo-hint-undo", tr("Undo"), None, p).into_any_element()
+        } else {
+            neutral_button("undo-hint-undo", tr("Undo"), p)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.undo_shown = None;
+                    this.undo(window, cx);
+                }))
+                .into_any_element()
+        };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(16.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("undo-hint")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(16.))
+                        .py(px(4.))
+                        .rounded_full()
+                        .bg(p.menu)
+                        .border_1()
+                        .border_color(alpha(p.text, 0.08))
+                        .shadow_lg()
+                        .occlude()
+                        .child(icon("circle-check", 13., p.added))
+                        .child(text(done, 13., p.text).font_weight(FontWeight::MEDIUM))
+                        .child(undo_button)
+                        .child(text("Ctrl+Z", 11., p.tertiary))
+                        .child(
+                            div()
+                                .id("undo-hint-hide")
+                                .cursor_pointer()
+                                .child(icon("x", 9., p.secondary))
+                                .tooltip(super::help::help(tr("Hide"), p.dark))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.undo_shown = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Edit > Undo: checks the last record against the repo now, then runs it.
     pub(super) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(record) = self.last_undo.clone() else { return };
