@@ -850,6 +850,36 @@ fn hairline_v(p: &Palette) -> Div {
     div().w(px(1.)).h_full().flex_none().bg(p.separator)
 }
 
+/// `.lineLimit(1).truncationMode(.middle)`: `s` with an ellipsis in the
+/// middle so it is at most `max` wide in Inter at `size` and `weight`.
+fn fit_middle(s: &str, size: f32, weight: FontWeight, max: f32, window: &Window) -> String {
+    let width = |t: &str| {
+        let run = TextRun {
+            len: t.len(),
+            font: Font { weight, ..font(theme::FONT) },
+            color: black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        f32::from(window.text_system().shape_line(t.to_string().into(), px(size), &[run], None).width())
+    };
+    if width(s) <= max {
+        return s.to_string();
+    }
+    // The most characters that still fit.
+    let (mut lo, mut hi) = (1, s.chars().count());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if width(&board::middle_truncate(s, mid)) <= max {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    board::middle_truncate(s, lo)
+}
+
 fn text(s: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
     div().text_size(px(size)).text_color(color).child(s.into())
 }
@@ -1284,7 +1314,7 @@ impl Render for HistoryView {
             .text_size(px(13.))
             .text_color(p.text)
             .bg(p.content)
-            .child(self.toolbar(&p, cx))
+            .child(self.toolbar(&p, window, cx))
             .child(
                 // RepoWindow.workspaceSplit: the tree runs from the toolbar to
                 // the bottom; log and status bar belong to the repository beside it.
@@ -1327,7 +1357,7 @@ impl Render for HistoryView {
 impl HistoryView {
     // ------------------------------------------------------------ toolbar
 
-    fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let picker = |label: &'static str, value: String| {
             div()
                 .id(label)
@@ -1335,18 +1365,21 @@ impl HistoryView {
                 .flex()
                 .flex_col()
                 .justify_center()
-                .px(px(6.))
+                // StackedPicker in HoverFillStyle.chrome: 4 / 2 padding,
+                // caption ChromeStyle.toolbarLabel (10), title Theme.Font.headline (13).
+                .px(px(4.))
                 .py(px(2.))
                 .rounded(px(6.))
                 .hover(|s| s.bg(p.hover))
-                .child(text(label, 11., p.secondary).line_height(px(13.)))
+                .child(text(label, 10., p.secondary).line_height(px(12.)))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .child(text(value, 15., p.text).font_weight(FontWeight::SEMIBOLD).line_height(px(19.)))
-                        .child(icon("chevron-down", 11., p.secondary)),
+                        // StackedPicker: .frame(maxWidth: 220), the title cut in the middle.
+                        .child(text(fit_middle(&value, 13., FontWeight::SEMIBOLD, 220. - 13., window), 13., p.text).font_weight(FontWeight::SEMIBOLD).line_height(px(16.)))
+                        .child(icon("chevron-down", 9., p.secondary)),
                 )
         };
         let center = self.center;
@@ -1356,24 +1389,29 @@ impl HistoryView {
                 .id(name)
                 .flex()
                 .items_center()
-                .gap(px(5.))
-                .h(px(26.))
-                .px(px(9.))
+                // CenterModeSwitch.Segment: Theme.Space.s apart, Space.m padding,
+                // ChromeStyle.segmentHeight (22), segment 11 medium, symbol 10.
+                .gap(px(4.))
+                .h(px(22.))
+                .px(px(8.))
                 .rounded(px(6.))
                 .when(on, |d| d.bg(p.selection))
                 .when(!on, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |this, _, window, cx| this.set_center(mode, window, cx)))
                 .tooltip(help::help(format!("{name} (Ctrl+{})", mode as usize + 1), p.dark))
-                .child(icon(ic, 13., if on { p.accent } else { p.secondary }))
+                .child(icon(ic, 10., if on { p.accent } else { p.secondary }))
                 .child(
-                    text(name, 13., if on { p.readable_tint(p.accent) } else { p.text })
+                    text(name, 11., if on { p.readable_tint(p.accent) } else { p.text })
                         .font_weight(FontWeight::MEDIUM),
                 )
         };
         // ChromeButton: icon above a small label; ChromeSplitButton adds a ▾
         // beside the icon that opens the variants.
         let busy = self.busy;
-        let tool = |id: &'static str, label: &'static str, ic: &'static str, badge: usize, enabled: bool| {
+        // ChromeButtonLabel in HoverFillStyle.chrome: minWidth 40 (0 in a split
+        // button) plus 4 padding a side, Space.xs between icon and label,
+        // label ChromeStyle.toolbarLabel (10).
+        let tool = |id: &'static str, label: &'static str, ic: &'static str, badge: usize, enabled: bool, min: f32| {
             let c = if enabled { p.text } else { p.tertiary };
             div()
                 .id(id)
@@ -1381,10 +1419,10 @@ impl HistoryView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(3.))
-                .min_w(px(44.))
+                .gap(px(2.))
+                .min_w(px(min + 8.))
                 .h(px(44.))
-                .px(px(6.))
+                .px(px(4.))
                 .rounded(px(6.))
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
                 .child(
@@ -1409,7 +1447,7 @@ impl HistoryView {
                             )
                         }),
                 )
-                .child(text(label, 11., if enabled { p.secondary } else { p.tertiary }).whitespace_nowrap())
+                .child(text(label, 10., if enabled { p.secondary } else { p.tertiary }).whitespace_nowrap())
         };
         let chevron = |id: &'static str, enabled: bool| {
             div()
@@ -1421,7 +1459,7 @@ impl HistoryView {
                 .px(px(2.))
                 .rounded(px(5.))
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
-                .child(icon("chevron-down", 11., if enabled { p.secondary } else { p.tertiary }))
+                .child(icon("chevron-down", 9., if enabled { p.secondary } else { p.tertiary }))
         };
         let below = |ev: &ClickEvent| point(ev.position().x - px(16.), px(m::TABBAR + m::TOOLBAR - 4.));
         let st = &self.repo.status;
@@ -1526,7 +1564,6 @@ impl HistoryView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
                     .ml(px(8.))
                     .p(px(2.))
                     .rounded(px(8.))
@@ -1536,11 +1573,13 @@ impl HistoryView {
                     .child(segment(tr("Reviews"), "message-square-text", CenterMode::Reviews)),
             )
             .child(div().flex_1())
-            .child(tool("tb-fetch", tr("Fetch"), "refresh-cw", 0, !busy).tooltip(tip(tr("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)").into())).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
+            // ActionButtons: HStack(spacing: Theme.Space.s).
+            .child(div().flex().flex_none().items_center().gap(px(4.))
+            .child(tool("tb-fetch", tr("Fetch"), "refresh-cw", 0, !busy, 40.).tooltip(tip(tr("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)").into())).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
             .child(
                 div()
                     .flex()
-                    .child(tool("tb-pull", tr("Pull"), "arrow-down-to-line", behind, !busy).tooltip(tip(pull_help)).on_click(cx.listener(|this, _, window, cx| {
+                    .child(tool("tb-pull", tr("Pull"), "arrow-down-to-line", behind, !busy, 0.).tooltip(tip(pull_help)).on_click(cx.listener(|this, _, window, cx| {
                         this.pull(git_cowork_core::remote::PullMode::Default, window, cx)
                     })))
                     .child(chevron("tb-pull-menu", !busy).tooltip(tip(tr("More Pull options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -1551,31 +1590,31 @@ impl HistoryView {
             .child(
                 div()
                     .flex()
-                    .child(tool("tb-push", tr("Push"), "arrow-up-from-line", ahead, !busy).tooltip(tip(push_help)).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
+                    .child(tool("tb-push", tr("Push"), "arrow-up-from-line", ahead, !busy, 0.).tooltip(tip(push_help)).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
                     .child(chevron("tb-push-menu", !busy).tooltip(tip(tr("More Push options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let items = this.push_menu();
                         this.open_menu(below(ev), items, cx);
                     }))),
             )
-            .child(tool("tb-branch", tr("Branch"), "git-branch", 0, !busy).tooltip(tip(tr("New branch").into())).on_click(cx.listener(|this, _, window, cx| {
+            .child(tool("tb-branch", tr("Branch"), "git-branch", 0, !busy, 40.).tooltip(tip(tr("New branch").into())).on_click(cx.listener(|this, _, window, cx| {
                 let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
                 this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
             })))
-            .child(tool("tb-worktree", tr("Worktree"), "folder-git", 0, !busy).tooltip(tip(tr("Add worktree").into())).on_click(cx.listener(|this, _, window, cx| {
+            .child(tool("tb-worktree", tr("Worktree"), "folder-git", 0, !busy, 40.).tooltip(tip(tr("Add worktree").into())).on_click(cx.listener(|this, _, window, cx| {
                 let base = this.repo.status.branch.clone();
                 this.open_sheet(sheets::SheetKind::AddWorktree { base }, window, cx)
             })))
-            .child(tool("tb-stash", tr("Stash"), "archive", 0, !busy && !self.repo.status.is_clean()).tooltip(tip(tr("Stash changes").into())).when(!busy && !self.repo.status.is_clean(), |d| {
+            .child(tool("tb-stash", tr("Stash"), "archive", 0, !busy && !self.repo.status.is_clean(), 40.).tooltip(tip(tr("Stash changes").into())).when(!busy && !self.repo.status.is_clean(), |d| {
                 d.on_click(cx.listener(|this, _, window, cx| this.open_sheet(sheets::SheetKind::Stash, window, cx)))
             }))
             .child(
-                tool("tb-pop", tr("Pop"), "archive-restore", 0, !busy && !self.repo.stashes.is_empty())
+                tool("tb-pop", tr("Pop"), "archive-restore", 0, !busy && !self.repo.stashes.is_empty(), 40.)
                     .tooltip(tip(tr("Pop latest stash").into()))
                     .on_click(cx.listener(|this, _, window, cx| this.pop_latest(window, cx))),
             )
-            .child(div().w(px(1.)).h(px(28.)).mx(px(6.)).bg(p.separator))
-            .child(tool("tb-terminal", tr("Terminal"), "square-terminal", 0, true).tooltip(tip(trf("Open in %@", &[&crate::external::terminal_name().unwrap_or_else(|| tr("a terminal").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
-            .child(tool("tb-editor", tr("Editor"), "code-xml", 0, true).tooltip(tip(trf("Open in %@", &[&crate::external::editor_name().unwrap_or_else(|| tr("an editor").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx))))
+            .child(div().w(px(1.)).h(px(28.)).mx(px(4.)).bg(p.separator))
+            .child(tool("tb-terminal", tr("Terminal"), "square-terminal", 0, true, 40.).tooltip(tip(trf("Open in %@", &[&crate::external::terminal_name().unwrap_or_else(|| tr("a terminal").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
+            .child(tool("tb-editor", tr("Editor"), "code-xml", 0, true, 40.).tooltip(tip(trf("Open in %@", &[&crate::external::editor_name().unwrap_or_else(|| tr("an editor").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx)))))
             .child(div().flex_1())
             .child(self.inbox_bell(p, cx))
             .child(self.search_field(p, cx))

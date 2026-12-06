@@ -138,7 +138,12 @@ impl HistoryView {
             .flex()
             .items_center()
             .gap(px(6.))
+            // NSSearchToolbarItem: narrower when the toolbar is full, down
+            // to the magnifier, never past the window's edge.
             .w(px(240.))
+            .min_w(px(140.))
+            .flex_shrink(1.)
+            .overflow_hidden()
             .h(px(28.))
             .px(px(8.))
             .ml(px(6.))

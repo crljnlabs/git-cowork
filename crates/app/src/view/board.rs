@@ -690,7 +690,7 @@ impl HistoryView {
 }
 
 /// "featur…x-port": keep both ends of a long branch name.
-fn middle_truncate(s: &str, max: usize) -> String {
+pub(super) fn middle_truncate(s: &str, max: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max {
         return s.to_string();
