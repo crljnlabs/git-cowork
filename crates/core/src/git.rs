@@ -672,7 +672,7 @@ pub fn relative(time: i64, short_date: &str) -> String {
     } else if s < 7 * 86_400 {
         trf("%lldd ago", &[&(s / 86_400)])
     } else {
-        short_date.to_string()
+        crate::i18n::short_date(short_date.trim())
     }
 }
 

@@ -102,6 +102,25 @@ pub fn number(n: usize) -> String {
     out
 }
 
+/// Formatters.relative's short date ("d MMM yy") from git's or chrono's
+/// English "6 Nov 26": as it is in English, "6. Nov. 26" in German
+/// (Foundation's German month abbreviations).
+pub fn short_date(english: &str) -> String {
+    if !german() {
+        return english.to_string();
+    }
+    const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const DE: [&str; 12] = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
+    let parts: Vec<&str> = english.split_whitespace().collect();
+    match parts.as_slice() {
+        [day, month, year] => match EN.iter().position(|m| m == month) {
+            Some(i) => format!("{day}. {} {year}", DE[i]),
+            None => english.to_string(),
+        },
+        _ => english.to_string(),
+    }
+}
+
 /// Fills a format string's placeholders with `args`.
 pub fn fill(template: &str, args: &[&dyn Display]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
@@ -265,6 +284,18 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "no German text for:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn short_dates() {
+        let d = short_date(" 6 Nov 26");
+        assert!(d == "6 Nov 26" || d == "6. Nov. 26" || d == " 6 Nov 26", "{d:?}");
+        if german() {
+            assert_eq!(short_date("12 May 25"), "12. Mai 25");
+        } else {
+            assert_eq!(short_date("12 May 25"), "12 May 25");
+        }
+        assert_eq!(short_date(""), "");
     }
 
     #[test]

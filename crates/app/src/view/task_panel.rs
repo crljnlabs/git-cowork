@@ -43,11 +43,14 @@ pub struct TaskEditor {
     _subs: Vec<Subscription>,
 }
 
-/// "5. Dec 2026 at 04:10" in local time (Formatters.full).
+/// Formatters.full (medium date, short time) in local time: "5. Dec 2026
+/// at 04:10" in English as in the Mac's screenshot 03, "05.12.2026, 04:10"
+/// in German (Foundation's de medium style).
 pub fn full_date(d: Date) -> String {
     use chrono::{Local, TimeZone};
+    let format = if git_cowork_core::i18n::german() { "%d.%m.%Y, %H:%M" } else { "%-d. %b %Y at %H:%M" };
     match Local.timestamp_opt(d.unix() as i64, 0).single() {
-        Some(t) => t.format("%-d. %b %Y at %H:%M").to_string(),
+        Some(t) => t.format(format).to_string(),
         None => String::new(),
     }
 }
@@ -568,7 +571,7 @@ impl HistoryView {
     pub(super) fn mention_name(&self, email: Option<&str>) -> String {
         match email.filter(|e| !e.is_empty()) {
             None => tr("Unassigned").into(),
-            Some(e) if e.to_lowercase() == self.cowork.me.id() => format!("{} (me)", display_name(&self.cowork.me)),
+            Some(e) if e.to_lowercase() == self.cowork.me.id() => format!("{}{}", display_name(&self.cowork.me), tr(" (me)")),
             Some(e) => self.cowork.person(Some(e)).map(|m| display_name(&m)).unwrap_or_else(|| e.to_string()),
         }
     }
@@ -645,9 +648,12 @@ impl HistoryView {
             );
         }
         let focused = e.label.focus_handle(cx).is_focused(window);
+        // TaskFields: 84 wide plus Space.m a side; wider when the
+        // placeholder needs it (German "Label hinzufügen" in Inter).
+        let field = (super::text_width(tr("Add label"), 11., FontWeight::NORMAL, window).ceil() + 4.).max(84.);
         row = row.child(
             div()
-                .w(px(100.))
+                .w(px(field + 16.))
                 .h(px(m::CHIP))
                 .px(px(8.))
                 .flex()

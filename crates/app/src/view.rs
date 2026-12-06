@@ -885,20 +885,23 @@ impl ToolbarFit {
     }
 }
 
+/// How wide `s` is in Inter at `size` and `weight`.
+fn text_width(s: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
+    let run = TextRun {
+        len: s.len(),
+        font: Font { weight, ..font(theme::FONT) },
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(window.text_system().shape_line(s.to_string().into(), px(size), &[run], None).width())
+}
+
 /// `.lineLimit(1).truncationMode(.middle)`: `s` with an ellipsis in the
 /// middle so it is at most `max` wide in Inter at `size` and `weight`.
 fn fit_middle(s: &str, size: f32, weight: FontWeight, max: f32, window: &Window) -> String {
-    let width = |t: &str| {
-        let run = TextRun {
-            len: t.len(),
-            font: Font { weight, ..font(theme::FONT) },
-            color: black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        f32::from(window.text_system().shape_line(t.to_string().into(), px(size), &[run], None).width())
-    };
+    let width = |t: &str| text_width(t, size, weight, window);
     if width(s) <= max {
         return s.to_string();
     }
