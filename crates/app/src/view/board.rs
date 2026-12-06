@@ -654,33 +654,35 @@ impl HistoryView {
         {
             return self.task_panel(id, window, p, cx);
         }
+        // InspectorColumn: EmptyState with a ShortcutHint (Keycap: 11 pt
+        // mono, 4 / 1 padding, cardFill and cardBorder, radius 4).
+        let hint = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(text(tr("New task"), 11., p.secondary))
+            .child(
+                div()
+                    .px(px(4.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(p.card_fill)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .child(text(tr("Ctrl+Shift+T"), 11., p.secondary).font_family(theme::MONO)),
+            );
         div()
             .size_full()
             .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
             .bg(p.content)
-            .child(icon("columns-3", 34., p.tertiary))
-            .child(text(tr("No task selected"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(tr("Pick a card to see its details and comments."), 13., p.secondary))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .mt(px(8.))
-                    .child(text(tr("New task"), 13., p.secondary))
-                    .child(
-                        div()
-                            .px(px(4.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(p.separator)
-                            .child(text(tr("Ctrl+Shift+T"), 11., p.secondary)),
-                    ),
-            )
+            .child(empty_state_with(
+                "columns-3",
+                tr("No task selected"),
+                Some(tr("Pick a card to see its details and comments.").into()),
+                None,
+                Some(hint.into_any_element()),
+                p,
+            ))
             .into_any_element()
     }
 }
