@@ -350,7 +350,7 @@ impl HistoryView {
             .child(property_row("Status", self.status_value(&task, p, cx), p))
             .child(property_row("Assignee", self.assignee_value(&task, p, cx), p))
             .child(property_row("Labels", self.labels_value(&task, e, window, p, cx), p))
-            .child(property_row("Repos", self.repos_value(&task, p), p))
+            .child(property_row("Repos", self.repos_value(&task, p, cx), p))
             .child(property_row("Branch", self.branch_value(&task, p, cx), p));
 
         let body_focused = e.body.focus_handle(cx).is_focused(window);
@@ -699,18 +699,118 @@ impl HistoryView {
         col.into_any_element()
     }
 
-    /// TaskReposRow, read-only for now: sharing a task with another
-    /// repository needs CoworkHub, which isn't ported yet.
-    fn repos_value(&self, task: &CoworkTask, p: &Palette) -> AnyElement {
+    /// TaskReposRow: the repositories a task belongs to, this one first.
+    /// Adding one stores the task there too, so it shows on that
+    /// repository's board; removing one takes it off there (the hub keeps
+    /// the copies in step).
+    fn repos_value(&self, task: &CoworkTask, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(mine) = self.cowork.repo_id.clone() else {
             return text("Needs a remote to share with other repositories", 11., p.secondary).py(px(4.)).into_any_element();
         };
         let mut repos = vec![mine.clone()];
         repos.extend(task.repos.iter().filter(|r| r.to_lowercase() != mine.to_lowercase()).cloned());
-        let mut row = div().flex().flex_wrap().gap(px(4.)).py(px(4.));
-        for r in repos {
-            row = row.child(super::cowork_parts::chip(git_cowork_core::cowork::mirror::repo_name(&r), Some("folder"), super::cowork_parts::system_gray(), p));
+        let gray = super::cowork_parts::system_gray();
+        let fg = p.readable_tint(gray);
+        let mut row = div().flex().flex_wrap().items_center().gap(px(4.)).py(px(4.));
+        for (ix, r) in repos.iter().enumerate() {
+            let name = git_cowork_core::cowork::mirror::repo_name(r);
+            let tip = super::help::help(r.clone(), p.dark);
+            if ix == 0 {
+                row = row.child(super::cowork_parts::chip(name, Some("folder"), gray, p).id(("task-repo", ix)).tooltip(tip));
+                continue;
+            }
+            let (id, r2) = (task.id.clone(), r.to_lowercase());
+            row = row.child(
+                div()
+                    .id(("task-repo", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(m::CHIP))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .rounded_full()
+                    .bg(alpha(gray, 0.15))
+                    .tooltip(tip)
+                    .child(icon("folder", 9., fg))
+                    .child(text(name, 11., fg).font_weight(FontWeight::MEDIUM).whitespace_nowrap())
+                    .child(
+                        div()
+                            .id(("task-repo-x", ix))
+                            .size(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(alpha(p.text, 0.14)))
+                            .tooltip(super::help::help("Remove from this repository's board", p.dark))
+                            .child(icon("x", 8., fg))
+                            // Never empties the list: the task stays here, now only here.
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let r = r2.clone();
+                                this.update_task(&id, move |t| t.repos.retain(|x| x.to_lowercase() != r), cx)
+                            })),
+                    ),
+            );
         }
+        // AddChipLabel: a round chip of the same height, dashed like "Add label", filled while hovered.
+        let taken: HashSet<String> = repos.iter().map(|r| r.to_lowercase()).collect();
+        let id = task.id.clone();
+        row = row.child(
+            div()
+                .id("task-repo-add")
+                .size(px(m::CHIP))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_dashed()
+                .border_color(p.separator)
+                .cursor_pointer()
+                .hover(|s| s.bg(alpha(p.text, 0.10)).border_color(p.separator))
+                .tooltip(super::help::help("Also show this task on another repository's board", p.dark))
+                .child(icon("plus", 9., p.secondary))
+                .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
+                    let (at, taken, id, mine) = (ev.position(), taken.clone(), id.clone(), mine.clone());
+                    // The list is read again first, as the Mac does when the row appears.
+                    cx.spawn(async move |this, cx| {
+                        super::hub::refresh_known(cx).await;
+                        this.update(cx, |this, cx| {
+                            let known = cx.try_global::<super::hub::CoworkHub>().map(|h| h.known.clone()).unwrap_or_default();
+                            let mut items: Vec<MenuItem> = known
+                                .into_iter()
+                                .filter(|k| !taken.contains(&k.id))
+                                .map(|k| {
+                                    let (id, mine, add) = (id.clone(), mine.clone(), k.id.clone());
+                                    MenuItem::new(k.name(), move |this, _, cx| {
+                                        this.update_task(
+                                            &id,
+                                            move |t| {
+                                                if !t.repos.iter().any(|r| r.to_lowercase() == mine.to_lowercase()) {
+                                                    t.repos.insert(0, mine.clone());
+                                                }
+                                                if !t.repos.iter().any(|r| r.to_lowercase() == add.to_lowercase()) {
+                                                    t.repos.push(add.clone());
+                                                }
+                                            },
+                                            cx,
+                                        )
+                                    })
+                                })
+                                .collect();
+                            if items.is_empty() {
+                                items.push(MenuItem::disabled("Open another repository to add it here"));
+                            }
+                            this.open_menu(at, items, cx);
+                        })
+                        .ok();
+                    })
+                    .detach();
+                })),
+        );
         row.into_any_element()
     }
 
