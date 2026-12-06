@@ -43,7 +43,7 @@ use gpui_kit::*;
 
 use gpui_kit::base::input::Input;
 use git_cowork_core::status::ChangeCounts;
-use git_cowork_core::git::{self, Badge, Details, Repo, SidebarRow};
+use git_cowork_core::git::{self, Badge, Details, RefKind, Repo, SidebarRow};
 use git_cowork_core::graph::{Anchor, GraphLine, Span};
 use git_cowork_core::history::{HistoryRow, HistoryRows, WipInfo, WipSource};
 use git_cowork_core::status::{Area, WorkingStatus};
@@ -1937,9 +1937,24 @@ impl HistoryView {
                     let ci = ci_icon(ci_of.get(&full).copied());
                     div()
                     .id(SharedString::from(format!("side-branch-{full}-{remote}")))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        let items = if remote { this.sidebar_remote_branch_menu(full.clone()) } else { this.sidebar_local_menu(full.clone()) };
-                        this.open_menu(ev.position, items, cx);
+                    .on_mouse_down(MouseButton::Right, cx.listener({
+                        let full = full.clone();
+                        move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = if remote { this.sidebar_remote_branch_menu(full.clone()) } else { this.sidebar_local_menu(full.clone()) };
+                            this.open_menu(ev.position, items, cx);
+                        }
+                    }))
+                    // SidebarView: a click shows the branch's commit, a double
+                    // click checks it out (primaryAction).
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        if ev.click_count() < 2 {
+                            this.reveal_ref(&full, if remote { RefKind::Remote } else { RefKind::Local }, cx);
+                        } else if remote {
+                            this.checkout_and_pull(full.clone(), window, cx);
+                        } else if !current {
+                            this.checkout_local(full.clone(), window, cx);
+                        }
                     }))
                     .flex()
                     .items_center()
@@ -2075,6 +2090,19 @@ impl HistoryView {
                     .pr(px(6.))
                     .rounded(px(5.))
                     .hover(|s| s.bg(p.hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener({
+                        let name = name.clone();
+                        move |this, ev: &ClickEvent, window, cx| {
+                            if ev.click_count() < 2 {
+                                this.reveal_ref(&name, RefKind::Tag, cx);
+                            } else {
+                                // RepoActions.checkout for a tag: switch --detach.
+                                let tag = name.clone();
+                                this.undoable(tr("Checkout"), move |root| git_cowork_core::branch::checkout_detached(root, &tag), window, cx);
+                            }
+                        }
+                    }))
                     .child(icon("tag", 13., p.secondary))
                     .child(text(name, 13., p.text).flex_1().min_w_0().truncate())
                     .into_any_element(),
@@ -2257,6 +2285,15 @@ impl HistoryView {
             .bg(p.sidebar)
             .child(filter)
             .child(list)
+    }
+
+    /// SidebarView.reveal for a branch or tag: its commit in the history,
+    /// when it is among the loaded ones.
+    fn reveal_ref(&mut self, name: &str, kind: RefKind, cx: &mut Context<Self>) {
+        if let Some(c) = self.repo.commits.iter().find(|c| c.refs.iter().any(|r| r.kind == kind && r.name == name)) {
+            let id = c.id.clone();
+            self.show_in_history(id, cx);
+        }
     }
 
     // ------------------------------------------------------------ table

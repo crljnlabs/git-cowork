@@ -39,7 +39,7 @@ fn copy_item(title: &str, value: String) -> MenuItem {
 
 impl HistoryView {
     /// Runs an action that may move HEAD and keeps its undo record.
-    fn undoable(
+    pub(super) fn undoable(
         &mut self,
         label: &'static str,
         job: impl FnOnce(&Path) -> Result<Option<UndoRecord>, GitError> + Send + 'static,
