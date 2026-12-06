@@ -545,6 +545,24 @@ pub fn linkable_branch_names(refs: &[git_cowork_core::git::RefLabel]) -> HashSet
     names
 }
 
+/// CoworkLinkRow: "Task  [chip] CW-… Title  ›", clickable.
+pub(super) fn link_row(id: SharedString, label: &'static str, chip: Div, tag: Option<String>, title: String, tooltip: String, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(super::m::ROW))
+        .cursor_pointer()
+        .group("link")
+        .child(text(label, 11., p.secondary).w(px(LINK_LABEL)).flex_none())
+        .child(chip)
+        .when_some(tag, |d, t| d.child(text(t, 11., p.secondary).font_family(theme::MONO).font_weight(FontWeight::MEDIUM).flex_none()))
+        .child(text(title, 13., p.text).flex_1().min_w_0().truncate().group_hover("link", |s| s.underline()))
+        .child(icon("chevron-right", 10., p.tertiary))
+        .tooltip(help::help(tooltip, p.dark))
+}
+
 /// Most unfinished or failed checks listed (HostLinks.shownChecks).
 const SHOWN_CHECKS: usize = 5;
 /// InspectorStyle.linkLabelWidth.
@@ -557,22 +575,7 @@ impl HistoryView {
         use git_cowork_core::cowork::models::ReviewStatus;
         let branches = linkable_branch_names(refs);
         let mut rows: Vec<AnyElement> = Vec::new();
-        let row = |id: SharedString, label: &'static str, chip: Div, tag: Option<String>, title: String, tooltip: String, p: &Palette| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(super::m::ROW))
-                .cursor_pointer()
-                .group("link")
-                .child(text(label, 11., p.secondary).w(px(LINK_LABEL)).flex_none())
-                .child(chip)
-                .when_some(tag, |d, t| d.child(text(t, 11., p.secondary).font_family(theme::MONO).font_weight(FontWeight::MEDIUM).flex_none()))
-                .child(text(title, 13., p.text).flex_1().min_w_0().truncate().group_hover("link", |s| s.underline()))
-                .child(icon("chevron-right", 10., p.tertiary))
-                .tooltip(help::help(tooltip, p.dark))
-        };
+        let row = link_row;
         if !branches.is_empty() {
             let snap = &self.cowork.snapshot;
             for t in snap.tasks.iter().filter(|t| t.branch.as_ref().is_some_and(|b| branches.contains(b))) {

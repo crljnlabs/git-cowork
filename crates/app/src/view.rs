@@ -86,6 +86,9 @@ pub struct HistoryView {
     diff_task: Option<Task<()>>,
     /// Status of other worktrees, loaded when their WIP row is selected.
     wt_status: HashMap<std::path::PathBuf, WorkingStatus>,
+    /// BranchReviewBar: commits on HEAD that aren't on the base, and the base.
+    review_ahead: Option<(usize, String)>,
+    review_ahead_task: Option<Task<()>>,
     wt_task: Option<Task<()>>,
     /// Contents of the selected stash, keyed by its sha.
     stash_contents: Option<(String, git_cowork_core::stash::StashContents)>,
@@ -443,6 +446,8 @@ impl HistoryView {
             left_vanished: false,
             diff_task: None,
             wt_status: HashMap::new(),
+            review_ahead: None,
+            review_ahead_task: None,
             wt_task: None,
             stash_contents: None,
             confirm: None,
@@ -480,6 +485,7 @@ impl HistoryView {
         };
         view.start_cowork(window, cx);
         view.update_host_status(false, cx);
+        view.count_review_ahead(cx);
         view.restart_watcher(cx);
         view.start_auto_fetch(cx);
         if let Some(h) = first {
@@ -661,6 +667,7 @@ impl HistoryView {
         if self.search.query.searches_history() {
             self.run_history_search(cx);
         }
+        self.count_review_ahead(cx);
         // Worktrees may have come or gone.
         self.restart_watcher(cx);
         self.update_host_status(false, cx);

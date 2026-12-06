@@ -54,7 +54,7 @@ fn finish(done: Option<StartDone>, ok: bool, this: &mut HistoryView, window: &mu
 
 impl HistoryView {
     /// RepoModel.baseBranch()?.ref: "origin/main" when fetched, else a local main, else HEAD.
-    fn base_ref(&self) -> String {
+    pub(super) fn base_ref(&self) -> String {
         let name = self.base_branch_name();
         if let Some(r) = self.default_remote()
             && self.repo.remotes.contains(&format!("{r}/{name}"))

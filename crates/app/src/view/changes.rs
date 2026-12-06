@@ -102,9 +102,16 @@ impl Composer {
         let summary = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Summary")));
         let description = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Description")).rows(3));
         // The WIP row shows the summary as it is typed.
-        cx.subscribe(&summary, |_, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                cx.notify();
+        cx.subscribe_in(&summary, window, |this, _, e: &InputEvent, window, cx| match e {
+            InputEvent::Change => cx.notify(),
+            // CommitComposer's button: .keyboardShortcut(.return, modifiers: .command).
+            InputEvent::PressEnter { secondary: true, .. } => this.commit(window, cx),
+            _ => {}
+        })
+        .detach();
+        cx.subscribe_in(&description, window, |this, _, e: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { secondary: true, .. } = e {
+                this.commit(window, cx);
             }
         })
         .detach();
@@ -403,6 +410,7 @@ impl HistoryView {
                     let st = cx.background_executor().spawn(async move { WorkingStatus::load(&root) }).await;
                     this.update(cx, |this, cx| {
                         this.repo.set_status(st);
+                        this.count_review_ahead(cx);
                         this.rebuild_rows();
                         this.follow_open_diff(cx);
                         cx.notify();
@@ -578,6 +586,8 @@ impl HistoryView {
             .child(icon(ic, 12., col))
             .child(
                 div()
+                    .id("diff-title")
+                    .tooltip(super::help::help(file.path.clone(), p.dark))
                     .flex()
                     .flex_col()
                     .flex_shrink(1.)
@@ -615,9 +625,10 @@ impl HistoryView {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .child(chrome_button("diff-prev", "chevron-up", i > 0, p).on_click(cx.listener(|this, _, _, cx| this.step_diff(-1, cx))))
+                    .child(chrome_button("diff-prev", "chevron-up", i > 0, p).tooltip(super::help::help(tr("Previous file"), p.dark)).on_click(cx.listener(|this, _, _, cx| this.step_diff(-1, cx))))
                     .child(
                         chrome_button("diff-next", "chevron-down", i + 1 < n, p)
+                            .tooltip(super::help::help(tr("Next file"), p.dark))
                             .on_click(cx.listener(|this, _, _, cx| this.step_diff(1, cx))),
                     )
                     .child(text(trf("%lld of %lld", &[&(i + 1), &n]), 11., p.secondary)),
@@ -627,6 +638,8 @@ impl HistoryView {
         let split = self.diff_split;
         header = header.child(
             div()
+                .id("diff-mode")
+                .tooltip(super::help::help(tr("Hunk: one column. Split: old and new side by side."), p.dark))
                 .flex()
                 .flex_none()
                 .p(px(2.))
@@ -655,12 +668,12 @@ impl HistoryView {
             DiffTarget::Working(f) => (self.repo.path.clone(), f.path.clone()),
             DiffTarget::Commit { file, .. } => (self.repo.path.clone(), file.path.clone()),
         };
-        header = header.child(chrome_button("diff-editor", "square-pen", true, p).on_click(cx.listener(move |this, _, _, cx| {
+        header = header.child(chrome_button("diff-editor", "square-pen", true, p).tooltip(super::help::help(tr("Open in Editor"), p.dark)).on_click(cx.listener(move |this, _, _, cx| {
             if let Err(e) = crate::external::open_editor(&dir, &dir.join(&rel)) {
                 this.inform(tr("Couldn't open the editor").into(), e, cx);
             }
         })));
-        header = header.child(chrome_button("diff-close", "x", true, p).on_click(cx.listener(|this, _, _, cx| this.close_diff(cx))));
+        header = header.child(chrome_button("diff-close", "x", true, p).tooltip(super::help::help(tr("Back to history (Esc)"), p.dark)).on_click(cx.listener(|this, _, _, cx| this.close_diff(cx))));
 
         let body: AnyElement = match doc {
             None => div().flex_1().into_any_element(),
@@ -821,6 +834,7 @@ impl HistoryView {
             .child(body)
             .child(div().h(px(1.)).flex_none().bg(p.separator))
             .child(self.composer_view(p, window, cx))
+            .children(self.branch_review_bar(p, cx))
             .into_any_element()
     }
 
@@ -844,9 +858,11 @@ impl HistoryView {
             vec![
                 // ViewThatFits: shorter titles when the panel is narrow.
                 action_button("discard-all", if wide { tr("Discard All") } else { tr("Discard") }, Some("trash"), p.deleted, p)
+                    .tooltip(super::help::help(tr("Discard all unstaged changes and delete untracked files"), p.dark))
                     .on_click(cx.listener(move |this, _, _, cx| this.discard(discard_files.clone(), cx)))
                     .into_any_element(),
                 action_button("stage-all", if wide { tr("Stage All Changes") } else { tr("Stage All") }, Some("plus"), p.added, p)
+                    .tooltip(super::help::help(tr("Stage all changes"), p.dark))
                     .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx)))
                     .into_any_element(),
             ]
@@ -1043,6 +1059,10 @@ impl HistoryView {
 
         let checkbox = div()
             .id("amend")
+            .tooltip(super::help::help(
+                if can_amend { tr("Rewrite the last commit with the staged changes") } else { tr("Nothing to amend while a merge or another operation is in progress") },
+                p.dark,
+            ))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -1086,7 +1106,12 @@ impl HistoryView {
                     .px(px(8.))
                     .h(px(28.))
                     .child(div().flex_1().min_w_0().text_size(px(13.)).child(Input::new(&self.composer.summary)))
-                    .child(text(remaining.to_string(), 11., if remaining < 0 { p.modified } else { p.secondary })),
+                    .child(
+                        div()
+                            .id("summary-remaining")
+                            .child(text(remaining.to_string(), 11., if remaining < 0 { p.modified } else { p.secondary }))
+                            .tooltip(super::help::help(trf("Characters left before %lld", &[&SUMMARY_LIMIT]), p.dark)),
+                    ),
             )
             .child(
                 editor_box(details_focused)
@@ -1100,6 +1125,7 @@ impl HistoryView {
             .child(
                 div()
                     .id("commit")
+                    .tooltip(super::help::help(tr("Commit (Ctrl+Enter)"), p.dark))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1263,6 +1289,87 @@ impl HistoryView {
             .child(info)
             .child(body)
             .into_any_element()
+    }
+
+    /// BranchReviewBar.countAhead: commits on HEAD that aren't on the base
+    /// branch; on the base itself none, and without a base the upstream's
+    /// ahead count.
+    pub(super) fn count_review_ahead(&mut self, cx: &mut Context<Self>) {
+        let Some(branch) = self.repo.status.branch.clone().filter(|_| !self.repo.head_id.is_empty()) else {
+            self.review_ahead = None;
+            self.review_ahead_task = None;
+            return;
+        };
+        let fallback = self.repo.status.upstream.clone().filter(|_| self.repo.status.ahead > 0).map(|up| (self.repo.status.ahead, up));
+        let base = self.base_ref();
+        if base == "HEAD" {
+            self.review_ahead = fallback;
+            return;
+        }
+        if branch == self.base_branch_name() {
+            self.review_ahead = None;
+            return;
+        }
+        let root = self.repo.path.clone();
+        self.review_ahead_task = Some(cx.spawn(async move |this, cx| {
+            let range = format!("{base}..HEAD");
+            let n = cx
+                .background_executor()
+                .spawn(async move { git_cowork_core::run::text(&root, &["rev-list", "--count", &range]).trim().parse::<usize>().ok() })
+                .await;
+            this.update(cx, |this, cx| {
+                let next = match n {
+                    Some(n) => Some((n, base)),
+                    None => fallback,
+                };
+                if this.review_ahead != next {
+                    this.review_ahead = next;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// BranchReviewBar under the commit box: the open review of this branch,
+    /// else "3 commits ahead of origin/main · Request Review…".
+    fn branch_review_bar(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use git_cowork_core::cowork::models::ReviewStatus;
+        let branch = self.repo.status.branch.clone()?;
+        let review = self.cowork.snapshot.reviews.iter().find(|r| r.status == ReviewStatus::Open && r.branch == branch);
+        let bar = div().flex_none().border_t_1().border_color(p.separator).px(px(m::PANEL_PADDING));
+        if let Some(r) = review {
+            let (ic, c, title) = super::cowork_parts::verdict_style(r.overall(), p);
+            let id = r.id.clone();
+            return Some(
+                bar.py(px(4.))
+                    .child(
+                        super::host::link_row("branch-review".into(), tr("Review"), super::cowork_parts::chip(title, Some(ic), c, p), None, r.title.clone(), trf("Show the review of %@", &[&r.branch]), p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.show_review(&id, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let (n, base) = self.review_ahead.clone().filter(|(n, _)| *n > 0)?;
+        let label = if n == 1 { trf("1 commit ahead of %@", &[&base]) } else { trf("%lld commits ahead of %@", &[&n, &base]) };
+        Some(
+            bar.h(px(m::ROW + 8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(text(label, 11., p.secondary).min_w_0().truncate())
+                .child(div().flex_1().min_w(px(4.)))
+                .child(
+                    div()
+                        .id("branch-request-review")
+                        .flex_none()
+                        .cursor_pointer()
+                        .child(text(tr("Request Review…"), 11., p.accent))
+                        .tooltip(super::help::help(trf("Ask teammates to review %@", &[&branch]), p.dark))
+                        .on_click(cx.listener(move |this, _, window, cx| this.request_review_sheet(branch.clone(), window, cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Accent strip on the commit panel: "4 uncommitted files  View Changes".

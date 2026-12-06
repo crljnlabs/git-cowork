@@ -27,6 +27,7 @@ impl HistoryView {
         let s = settings::current();
         let sort = div()
             .id("file-sort")
+            .tooltip(super::help::help(tr("Sort files"), p.dark))
             .flex()
             .items_center()
             .justify_center()
