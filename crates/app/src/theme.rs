@@ -38,6 +38,9 @@ pub mod graph {
     /// Left inset of the first badge (Theme.Metrics.panelPadding).
     pub const BADGE_LEAD: f32 = 12.0;
     pub const DATE_COLUMN: f32 = 84.0;
+    /// HistoryColumn.width of the optional author and SHA columns.
+    pub const AUTHOR_COLUMN: f32 = 140.0;
+    pub const SHA_COLUMN: f32 = 76.0;
 
     pub mod band {
         pub const INSET: f32 = 2.0;

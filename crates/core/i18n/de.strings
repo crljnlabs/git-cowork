@@ -140,3 +140,4 @@
 "Nothing assigned to you" = "Dir ist nichts zugewiesen";
 "Review: %@" = "Review: %@";
 "Commit (Ctrl+Enter)" = "Committen (Strg+Eingabe)";
+"SHA" = "SHA";

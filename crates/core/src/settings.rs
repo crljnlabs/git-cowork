@@ -59,11 +59,14 @@ pub struct Settings {
     /// inspectorWidth; shared by every tab).
     pub sidebar_width: f32,
     pub inspector_width: f32,
+    /// History columns the user hid from the header menu: "author", "date",
+    /// "sha" (Prefs.historyHiddenColumns; Author and SHA when never set).
+    pub history_hidden_columns: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440. }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., history_hidden_columns: vec!["author".into(), "sha".into()] }
     }
 }
 
@@ -118,6 +121,9 @@ impl Settings {
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
+                "history_hidden_columns" => {
+                    s.history_hidden_columns = v.split(',').map(str::trim).filter(|c| ["author", "date", "sha"].contains(c)).map(str::to_string).collect()
+                }
                 "language" => {
                     s.language = match v.as_str() {
                         "en" => Language::En,
@@ -162,7 +168,7 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\nhistory_hidden_columns = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -174,7 +180,12 @@ impl Settings {
             self.scan_depth,
             self.workspace_show_branch,
             self.sidebar_width,
-            self.inspector_width
+            self.inspector_width,
+            {
+                let mut h = self.history_hidden_columns.clone();
+                h.sort();
+                h.join(",")
+            }
         )
     }
 }
@@ -248,8 +259,13 @@ mod tests {
             language: Language::De,
             sidebar_width: 250.5,
             inspector_width: 600.,
+            history_hidden_columns: vec!["date".into()],
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
+        // All shown is kept, not mistaken for "never set".
+        let all = Settings { history_hidden_columns: Vec::new(), ..Settings::default() };
+        assert_eq!(Settings::parse(&all.serialize()).history_hidden_columns, Vec::<String>::new());
+        assert_eq!(Settings::default().history_hidden_columns, ["author", "sha"]);
     }
 
     #[test]

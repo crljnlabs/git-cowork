@@ -107,6 +107,9 @@ pub struct HistoryView {
     /// CommitPanel: "copied" in place of the sha for a moment.
     sha_copied: bool,
     sha_copied_task: Option<Task<()>>,
+    /// The optional history columns shown (HistoryColumn.hiddenColumns),
+    /// read from the settings on each render.
+    columns: HistoryColumns,
     /// Whether the sidebar shows. The widths the user chose are in the
     /// settings (RepoView's @AppStorage); the drawn ones come from `fitted`.
     sidebar_visible: bool,
@@ -262,6 +265,54 @@ impl Render for DraggedDivider {
 
 /// The last layout: where the sidebar starts, the window's width, and the
 /// range each divider may move in now (RepoView.fitted's ranges).
+/// HistoryColumn.optional: which of Author, Date and SHA are shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HistoryColumns {
+    author: bool,
+    date: bool,
+    sha: bool,
+}
+
+impl HistoryColumns {
+    const OPTIONAL: [(&'static str, &'static str); 3] = [("author", "Author"), ("date", "Date"), ("sha", "SHA")];
+
+    fn current() -> Self {
+        let hidden = git_cowork_core::settings::current().history_hidden_columns;
+        let shown = |c: &str| !hidden.iter().any(|h| h == c);
+        HistoryColumns { author: shown("author"), date: shown("date"), sha: shown("sha") }
+    }
+}
+
+impl HistoryView {
+    /// HistoryHeaderMenu: "Columns", then the optional columns, checked
+    /// when shown; a choice is saved for every window (setColumn).
+    fn open_column_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let cols = self.columns;
+        let mut items = vec![menu::MenuItem::disabled(tr("Columns"))];
+        for (key, title) in HistoryColumns::OPTIONAL {
+            let visible = match key {
+                "author" => cols.author,
+                "date" => cols.date,
+                _ => cols.sha,
+            };
+            items.push(
+                menu::MenuItem::new(tr(title), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+                    let _ = git_cowork_core::settings::update(|s| {
+                        s.history_hidden_columns.retain(|c| c != key);
+                        if visible {
+                            s.history_hidden_columns.push(key.to_string());
+                        }
+                    });
+                    this.columns = HistoryColumns::current();
+                    cx.notify();
+                })
+                .checked(visible),
+            );
+        }
+        self.open_menu(at, items, cx);
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct DividerFrame {
     sidebar_left: f32,
@@ -469,6 +520,7 @@ impl HistoryView {
             undo_hide: None,
             sha_copied: false,
             sha_copied_task: None,
+            columns: HistoryColumns::current(),
             divider_frame: DividerFrame::default(),
             _save_widths: None,
             sidebar_visible: true,
@@ -1266,6 +1318,7 @@ impl Render for HistoryView {
         self.sync_review_editor(window, cx);
         let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };
         self.watch_undo(cx);
+        self.columns = HistoryColumns::current();
         let (center, inspector) = match (self.center, self.open_diff.is_some()) {
             // A review's file stays next to the review panel.
             (CenterMode::History, true) => (self.diff_pane(&p, cx), self.inspector(&p, window, cx)),
@@ -2463,10 +2516,32 @@ impl HistoryView {
             .child(div().w(px(gw - 1.)).pl(px(10.)).child(head(tr("Graph"))))
             .child(hairline_v(p).h(px(18.)))
             .child(div().flex_1().pl(px(10.)).child(head(tr("Commit message"))))
-            .child(hairline_v(p).h(px(18.)))
-            .child(div().w(px(g::DATE_COLUMN)).pl(px(10.)).flex().items_center().child(head(tr("Date")).flex_1()).child(
-                div().pr(px(10.)).child(icon("settings", 11., p.tertiary)),
-            ));
+            .when(self.columns.author, |d| d.child(hairline_v(p).h(px(18.))).child(div().w(px(g::AUTHOR_COLUMN)).pl(px(10.)).child(head(tr("Author")))))
+            .when(self.columns.date, |d| d.child(hairline_v(p).h(px(18.))).child(div().w(px(g::DATE_COLUMN)).pl(px(10.)).child(head(tr("Date")))))
+            .when(self.columns.sha, |d| d.child(hairline_v(p).h(px(18.))).child(div().w(px(g::SHA_COLUMN)).pl(px(10.)).child(head(tr("SHA")))))
+            // HistoryHeaderView: a gear at the right edge (over the last
+            // title) opens the column menu, as does a right-click anywhere.
+            .relative()
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.open_column_menu(ev.position, cx)))
+            .child(
+                div()
+                    .id("history-columns")
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .h_full()
+                    .pl(px(6.))
+                    .pr(px(10.))
+                    .flex()
+                    .items_center()
+                    .bg(p.content)
+                    .cursor_pointer()
+                    .child(icon("settings", 11., p.tertiary))
+                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                        let at = point(ev.position().x - px(10.), px(m::TABBAR + m::TOOLBAR + m::PANEL_HEADER + 2.));
+                        this.open_column_menu(at, cx)
+                    })),
+            );
 
         let count = self.rows.len();
         div()
@@ -2807,16 +2882,27 @@ impl HistoryView {
                         )
                     }),
             )
-            .child(
-                div()
-                    .w(px(g::DATE_COLUMN))
-                    .flex_none()
-                    .pl(px(10.))
-                    .text_size(px(12.))
-                    .text_color(date_c)
-                    .truncate()
-                    .child(git::relative(commit.time, &commit.short_date)),
-            )
+            // HistoryCell: author and date 12 pt, the short sha mono 11 pt.
+            .when(self.columns.author, |d| {
+                d.child(div().w(px(g::AUTHOR_COLUMN)).flex_none().pl(px(10.)).text_size(px(12.)).text_color(date_c).truncate().child(commit.author.clone()))
+            })
+            .when(self.columns.date, |d| {
+                d.child(
+                    div()
+                        .w(px(g::DATE_COLUMN))
+                        .flex_none()
+                        .pl(px(10.))
+                        .text_size(px(12.))
+                        .text_color(date_c)
+                        .truncate()
+                        .child(git::relative(commit.time, &commit.short_date)),
+                )
+            })
+            .when(self.columns.sha, |d| {
+                d.child(
+                    div().w(px(g::SHA_COLUMN)).flex_none().pl(px(10.)).text_size(px(11.)).font_family(theme::MONO).text_color(date_c).truncate().child(commit.short().to_string()),
+                )
+            })
             .children(initials)
             .into_any_element()
     }
@@ -3045,11 +3131,18 @@ impl HistoryView {
             })
             .child(div().w(px(g::BADGE_COLUMN + gw)).flex_none())
             .child(div().flex_1().min_w_0().px(px(10.)).child(message))
-            .child(
-                div().w(px(g::DATE_COLUMN)).flex_none().children(
+            .when(self.columns.author, |d| d.child(div().w(px(g::AUTHOR_COLUMN)).flex_none()))
+            .when(self.columns.date, |d| {
+                d.child(div().w(px(g::DATE_COLUMN)).flex_none().children(
                     stash.as_ref().and_then(|s| s.time.map(|t| text(git::relative(t, &s.short_date), 12., secondary).whitespace_nowrap())),
-                ),
-            )
+                ))
+            })
+            // A stash shows its selector where commits show the sha.
+            .when(self.columns.sha, |d| {
+                d.child(div().w(px(g::SHA_COLUMN)).flex_none().pl(px(10.)).children(
+                    stash.as_ref().map(|s| text(s.selector.clone(), 11., secondary).font_family(theme::MONO).whitespace_nowrap().truncate()),
+                ))
+            })
             .into_any_element()
     }
 
