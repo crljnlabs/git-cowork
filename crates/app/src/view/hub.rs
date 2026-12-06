@@ -54,9 +54,11 @@ impl Global for CoworkHub {}
 
 /// A shared task changed somewhere: copy it to the others soon.
 pub fn changed(cx: &mut App) {
+    // Only the wait is cancelled by a newer change; a reconcile that has
+    // started runs to the end in a task of its own (else `running` stays set).
     let task = cx.spawn(async move |cx: &mut AsyncApp| {
         cx.background_executor().timer(Duration::from_secs(1)).await;
-        reconcile(cx).await;
+        cx.update(|cx| cx.spawn(async move |cx: &mut AsyncApp| reconcile(cx).await).detach());
     });
     cx.default_global::<CoworkHub>().due = Some(task);
 }
@@ -238,7 +240,8 @@ async fn closed_snapshot(cx: &mut AsyncApp, path: &PathBuf) -> Option<CoworkSnap
 /// CoworkStore.write on a closed store: commit, then push when syncing.
 async fn write_closed(cx: &mut AsyncApp, path: &PathBuf, files: cowork::Changes) {
     let Some((repo, remote)) = cx.update(|cx| cx.default_global::<CoworkHub>().closed.get(path).map(|c| (c.repo.clone(), c.remote.clone()))) else { return };
-    let push = super::cowork::sync_enabled() && super::cowork::auto_sync_enabled();
+    // CoworkStore.write pushes after every write (schedulePush), whatever the auto-sync setting.
+    let push = super::cowork::sync_enabled();
     cx.background_executor()
         .spawn(async move {
             match repo.apply(&cowork::edit::mirror(files)) {
