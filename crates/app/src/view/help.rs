@@ -13,6 +13,8 @@ use crate::theme;
 struct HelpTag {
     text: SharedString,
     dark: bool,
+    /// Belongs to a control inside a sheet, so a sheet doesn't hide it.
+    in_sheet: bool,
 }
 
 thread_local! {
@@ -20,6 +22,22 @@ thread_local! {
     /// menu is open; GPUI would still show one that was waiting (a click
     /// before the tag appeared opens the menu under it).
     static MENUS: RefCell<HashSet<(WindowId, EntityId)>> = RefCell::default();
+    /// Views showing a sheet, by window. A sheet is modal on the Mac: the
+    /// window behind it shows no help tags (one that was waiting on the
+    /// toolbar button that opened the sheet stayed on top of it).
+    static SHEETS: RefCell<HashSet<(WindowId, EntityId)>> = RefCell::default();
+}
+
+/// Call from a view's render with whether it shows a sheet now.
+pub fn sheet_shown(window: &Window, view: EntityId, open: bool) {
+    let key = (window.window_handle().window_id(), view);
+    SHEETS.with_borrow_mut(|m| {
+        if open {
+            m.insert(key);
+        } else {
+            m.remove(&key);
+        }
+    });
 }
 
 /// Call from a view's render with whether it shows a menu now.
@@ -38,6 +56,9 @@ impl Render for HelpTag {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let id = window.window_handle().window_id();
         if MENUS.with_borrow(|m| m.iter().any(|(w, _)| *w == id)) {
+            return div();
+        }
+        if !self.in_sheet && SHEETS.with_borrow(|m| m.iter().any(|(w, _)| *w == id)) {
             return div();
         }
         let (bg, border, fg) = if self.dark {
@@ -68,5 +89,11 @@ impl Render for HelpTag {
 /// For `.tooltip(...)`: shows `text` after the pointer rests on the element.
 pub fn help(text: impl Into<SharedString>, dark: bool) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark }).into()
+    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark, in_sheet: false }).into()
+}
+
+/// `help` for a control inside a sheet.
+pub fn help_in_sheet(text: impl Into<SharedString>, dark: bool) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark, in_sheet: true }).into()
 }

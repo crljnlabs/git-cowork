@@ -781,6 +781,7 @@ impl Render for WelcomeView {
             self.open(path, window, cx);
         }
         super::help::menu_shown(window, cx.entity_id(), self.menu.is_some());
+        super::help::sheet_shown(window, cx.entity_id(), self.clone.is_some() || self.ask_delete.is_some());
         let p = self.palette(window);
         let section = |title: &'static str, n: usize| {
             div()

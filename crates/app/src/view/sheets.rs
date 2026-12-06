@@ -863,7 +863,7 @@ impl HistoryView {
                             .gap(px(7.))
                             .when(!available, |d| d.opacity(0.45))
                             .when(available, |d| d.cursor_pointer())
-                            .tooltip(super::help::help(t.id.clone(), p.dark))
+                            .tooltip(super::help::help_in_sheet(t.id.clone(), p.dark))
                             .child(check_box(on, p))
                             .child(text(t.name(), 13., p.text).whitespace_nowrap())
                             .child(text(note, 11., p.secondary).whitespace_nowrap())

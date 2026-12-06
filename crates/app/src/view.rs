@@ -1208,6 +1208,7 @@ impl HistoryView {
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         help::menu_shown(window, cx.entity_id(), self.menu.is_some());
+        help::sheet_shown(window, cx.entity_id(), self.sheet.is_some() || self.confirm.is_some());
         // Signed in or out in Settings: ask the host again with the new account.
         let accounts_now = crate::accounts::generation();
         if accounts_now != self.accounts_seen {
