@@ -1798,7 +1798,9 @@ impl HistoryView {
                     .bg(p.control)
                     .text_size(px(13.))
                     .child(icon("list-filter", 13., p.secondary))
-                    .child(div().flex_1().min_w_0().child(Input::new(&sidebar_input)))
+                    // Clipped: "Filter (Strg+Alt+F)" is longer than the
+                    // Mac's "Filter (⌥⌘F)" and ran into the count at 220.
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(Input::new(&sidebar_input)))
                     .child(text(count_label, 11., p.tertiary).flex_none())
                     .when(filtering, |d| {
                         d.child(

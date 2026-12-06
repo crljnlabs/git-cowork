@@ -843,7 +843,7 @@ impl HistoryView {
         } else {
             vec![
                 // ViewThatFits: shorter titles when the panel is narrow.
-                action_button("discard-all", if wide { tr("Discard All") } else { tr("Discard") }, Some("trash-2"), p.deleted, p)
+                action_button("discard-all", if wide { tr("Discard All") } else { tr("Discard") }, Some("trash"), p.deleted, p)
                     .on_click(cx.listener(move |this, _, _, cx| this.discard(discard_files.clone(), cx)))
                     .into_any_element(),
                 action_button("stage-all", if wide { tr("Stage All Changes") } else { tr("Stage All") }, Some("plus"), p.added, p)
@@ -874,6 +874,11 @@ impl HistoryView {
                             .flex()
                             .items_center()
                             .gap(px(4.))
+                            // Even the short buttons may not fit next to a
+                            // long German title in a narrow panel: the title
+                            // gives way with "…", as a compressed SwiftUI Text.
+                            .min_w_0()
+                            .overflow_hidden()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.collapsed_files.remove(key) {
@@ -882,8 +887,8 @@ impl HistoryView {
                                 cx.notify();
                             }))
                             .child(div().w(px(10.)).child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, 10., p.secondary)))
-                            .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
-                            .child(text(files.len().to_string(), 11., p.secondary)),
+                            .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).min_w_0().truncate())
+                            .child(text(files.len().to_string(), 11., p.secondary).flex_none()),
                     )
                     .child(div().flex_1())
                     .children(trailing),
@@ -1275,8 +1280,9 @@ impl HistoryView {
                 .border_b_1()
                 .border_color(p.separator)
                 .child(icon("pencil-line", 13., p.accent))
-                .child(text(if n == 1 { tr("1 uncommitted file").into() } else { trf("%lld uncommitted files", &[&n]) }, 13., p.text).font_weight(FontWeight::MEDIUM))
-                .child(div().flex_1())
+                .child(text(if n == 1 { tr("1 uncommitted file").into() } else { trf("%lld uncommitted files", &[&n]) }, 13., p.text).font_weight(FontWeight::MEDIUM).min_w_0().truncate())
+                // CommitPanel: the text has lineLimit(1), Spacer(minLength: Space.s).
+                .child(div().flex_1().min_w(px(4.)))
                 .child(action_button("view-changes", tr("View Changes"), None, p.accent, p).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(r) = this.rows.wip_row() {
                         this.select(r, cx);
