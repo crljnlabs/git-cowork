@@ -32,6 +32,8 @@ pub mod workspace;
 pub mod host;
 pub mod scan;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use git_cowork_core::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -104,6 +106,8 @@ pub struct HistoryView {
     busy_label: Option<String>,
     /// An open pop-up menu.
     menu: Option<menu::Menu>,
+    /// Which toolbar actions fit (the rest are in the » menu).
+    toolbar_fit: Rc<RefCell<ToolbarFit>>,
     /// The command log panel under the content (Ctrl+J).
     show_log: bool,
     log_this_worktree_only: bool,
@@ -449,6 +453,7 @@ impl HistoryView {
             inspector_w: layout::INSPECTOR_IDEAL,
             busy_label: None,
             menu: None,
+            toolbar_fit: Default::default(),
             show_log: false,
             log_this_worktree_only: true,
             sheet: None,
@@ -848,6 +853,36 @@ fn icon(name: &str, size: f32, color: Rgba) -> Svg {
 
 fn hairline_v(p: &Palette) -> Div {
     div().w(px(1.)).h_full().flex_none().bg(p.separator)
+}
+
+/// Fetch, Pull, Push, Branch, Worktree, Stash, Pop, Terminal, Editor.
+const TOOLBAR_ACTIONS: usize = 9;
+
+/// The toolbar actions' widths when last shown, and how many trailing ones
+/// are in the » menu now.
+#[derive(Default)]
+struct ToolbarFit {
+    widths: [f32; TOOLBAR_ACTIONS],
+    hidden: usize,
+}
+
+impl ToolbarFit {
+    const GAP: f32 = 4.;
+    const MORE: f32 = 24.;
+
+    /// How many trailing actions to hide so the rest (and the » button,
+    /// if any are hidden) fit in `room`.
+    fn hidden_for(&self, room: f32) -> usize {
+        let n = self.widths.len();
+        (0..=n)
+            .rev()
+            .find(|&k| {
+                let shown: f32 = self.widths[..k].iter().sum::<f32>() + Self::GAP * k.saturating_sub(1) as f32;
+                let more = if k < n { Self::MORE + if k > 0 { Self::GAP } else { 0. } } else { 0. };
+                shown + more <= room
+            })
+            .map_or(n, |k| n - k)
+    }
 }
 
 /// `.lineLimit(1).truncationMode(.middle)`: `s` with an ellipsis in the
@@ -1480,16 +1515,12 @@ impl HistoryView {
         };
         let main_path = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
 
-        div()
+        // Navigation (RepoToolbar): the column toggles, pickers and modes.
+        let left = div()
             .flex()
             .flex_none()
             .items_center()
-            .h(px(m::TOOLBAR))
-            .px(px(10.))
             .gap(px(6.))
-            .bg(p.toolbar)
-            .border_b_1()
-            .border_color(p.separator)
             .when(self.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some()), |d| {
                 // Leading edge, before the sidebar's (RepoToolbar).
                 d.child(
@@ -1572,52 +1603,159 @@ impl HistoryView {
                     .child(segment(tr("Board"), "kanban", CenterMode::Board))
                     .child(segment(tr("Reviews"), "message-square-text", CenterMode::Reviews)),
             )
-            .child(div().flex_1())
+            ;
+        // ActionButtons, in toolbar_action's order. NSToolbar moves the
+        // trailing items that don't fit into a » menu; so does this.
+        let on = self.toolbar_enabled();
+        let act = |i: usize| cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| this.toolbar_action(i, window, cx));
+        let items: Vec<AnyElement> = vec![
+            tool("tb-fetch", tr("Fetch"), "refresh-cw", 0, on[0], 40.).tooltip(tip(tr("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)").into())).on_click(act(0)).into_any_element(),
+            div()
+                .flex()
+                .child(tool("tb-pull", tr("Pull"), "arrow-down-to-line", behind, on[1], 0.).tooltip(tip(pull_help)).on_click(act(1)))
+                .child(chevron("tb-pull-menu", on[1]).tooltip(tip(tr("More Pull options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    let items = this.pull_menu();
+                    this.open_menu(below(ev), items, cx);
+                })))
+                .into_any_element(),
+            div()
+                .flex()
+                .child(tool("tb-push", tr("Push"), "arrow-up-from-line", ahead, on[2], 0.).tooltip(tip(push_help)).on_click(act(2)))
+                .child(chevron("tb-push-menu", on[2]).tooltip(tip(tr("More Push options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    let items = this.push_menu();
+                    this.open_menu(below(ev), items, cx);
+                })))
+                .into_any_element(),
+            tool("tb-branch", tr("Branch"), "git-branch", 0, on[3], 40.).tooltip(tip(tr("New branch").into())).on_click(act(3)).into_any_element(),
+            tool("tb-worktree", tr("Worktree"), "folder-git", 0, on[4], 40.).tooltip(tip(tr("Add worktree").into())).on_click(act(4)).into_any_element(),
+            tool("tb-stash", tr("Stash"), "archive", 0, on[5], 40.).tooltip(tip(tr("Stash changes").into())).on_click(act(5)).into_any_element(),
+            tool("tb-pop", tr("Pop"), "archive-restore", 0, on[6], 40.).tooltip(tip(tr("Pop latest stash").into())).on_click(act(6)).into_any_element(),
+            // ChromeDivider rides with Terminal, so it never ends the row.
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(div().w(px(1.)).h(px(28.)).mx(px(4.)).bg(p.separator))
+                .child(tool("tb-terminal", tr("Terminal"), "square-terminal", 0, on[7], 40.).tooltip(tip(trf("Open in %@", &[&crate::external::terminal_name().unwrap_or_else(|| tr("a terminal").into())]))).on_click(act(7)))
+                .into_any_element(),
+            tool("tb-editor", tr("Editor"), "code-xml", 0, on[8], 40.).tooltip(tip(trf("Open in %@", &[&crate::external::editor_name().unwrap_or_else(|| tr("an editor").into())]))).on_click(act(8)).into_any_element(),
+        ];
+        let fit = self.toolbar_fit.clone();
+        let shown = TOOLBAR_ACTIONS - fit.borrow().hidden.min(TOOLBAR_ACTIONS);
+        let more = (shown < TOOLBAR_ACTIONS).then(|| {
+            div()
+                .id("tb-more")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(ToolbarFit::MORE))
+                .h(px(44.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                .child(icon("chevrons-right", 15., p.secondary))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    let items = this.toolbar_overflow(shown);
+                    this.open_menu(below(ev), items, cx);
+                }))
+        });
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
             // ActionButtons: HStack(spacing: Theme.Space.s).
-            .child(div().flex().flex_none().items_center().gap(px(4.))
-            .child(tool("tb-fetch", tr("Fetch"), "refresh-cw", 0, !busy, 40.).tooltip(tip(tr("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)").into())).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))))
-            .child(
-                div()
-                    .flex()
-                    .child(tool("tb-pull", tr("Pull"), "arrow-down-to-line", behind, !busy, 0.).tooltip(tip(pull_help)).on_click(cx.listener(|this, _, window, cx| {
-                        this.pull(git_cowork_core::remote::PullMode::Default, window, cx)
-                    })))
-                    .child(chevron("tb-pull-menu", !busy).tooltip(tip(tr("More Pull options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        let items = this.pull_menu();
-                        this.open_menu(below(ev), items, cx);
-                    }))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .child(tool("tb-push", tr("Push"), "arrow-up-from-line", ahead, !busy, 0.).tooltip(tip(push_help)).on_click(cx.listener(|this, _, window, cx| this.push(false, window, cx))))
-                    .child(chevron("tb-push-menu", !busy).tooltip(tip(tr("More Push options").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        let items = this.push_menu();
-                        this.open_menu(below(ev), items, cx);
-                    }))),
-            )
-            .child(tool("tb-branch", tr("Branch"), "git-branch", 0, !busy, 40.).tooltip(tip(tr("New branch").into())).on_click(cx.listener(|this, _, window, cx| {
-                let from = this.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
-                this.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
-            })))
-            .child(tool("tb-worktree", tr("Worktree"), "folder-git", 0, !busy, 40.).tooltip(tip(tr("Add worktree").into())).on_click(cx.listener(|this, _, window, cx| {
-                let base = this.repo.status.branch.clone();
-                this.open_sheet(sheets::SheetKind::AddWorktree { base }, window, cx)
-            })))
-            .child(tool("tb-stash", tr("Stash"), "archive", 0, !busy && !self.repo.status.is_clean(), 40.).tooltip(tip(tr("Stash changes").into())).when(!busy && !self.repo.status.is_clean(), |d| {
-                d.on_click(cx.listener(|this, _, window, cx| this.open_sheet(sheets::SheetKind::Stash, window, cx)))
-            }))
-            .child(
-                tool("tb-pop", tr("Pop"), "archive-restore", 0, !busy && !self.repo.stashes.is_empty(), 40.)
-                    .tooltip(tip(tr("Pop latest stash").into()))
-                    .on_click(cx.listener(|this, _, window, cx| this.pop_latest(window, cx))),
-            )
-            .child(div().w(px(1.)).h(px(28.)).mx(px(4.)).bg(p.separator))
-            .child(tool("tb-terminal", tr("Terminal"), "square-terminal", 0, true, 40.).tooltip(tip(trf("Open in %@", &[&crate::external::terminal_name().unwrap_or_else(|| tr("a terminal").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))))
-            .child(tool("tb-editor", tr("Editor"), "code-xml", 0, true, 40.).tooltip(tip(trf("Open in %@", &[&crate::external::editor_name().unwrap_or_else(|| tr("an editor").into())]))).on_click(cx.listener(|this, _, _, cx| this.open_editor(cx)))))
+            .gap(px(ToolbarFit::GAP))
+            .children(items.into_iter().take(shown))
+            .children(more)
+            .on_children_prepainted({
+                let fit = fit.clone();
+                move |bounds, _, _| {
+                    let mut f = fit.borrow_mut();
+                    for (i, b) in bounds.iter().take(shown).enumerate() {
+                        f.widths[i] = f32::from(b.size.width);
+                    }
+                }
+            });
+        let right_edge = f32::from(window.viewport_size().width) - 10.;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(m::TOOLBAR))
+            .px(px(10.))
+            .gap(px(6.))
+            .bg(p.toolbar)
+            .border_b_1()
+            .border_color(p.separator)
+            .child(left)
+            .child(div().flex_1())
+            .child(actions)
             .child(div().flex_1())
             .child(self.inbox_bell(p, cx))
             .child(self.search_field(p, cx))
+            // Room for the actions from what doesn't depend on how many
+            // are shown: the navigation's end, the bell, the narrowest
+            // search field and the row's five gaps.
+            .on_children_prepainted(move |bounds, window, cx| {
+                let [left, _, _, _, bell, _] = bounds.as_slice() else { return };
+                let room = right_edge - f32::from(left.right()) - 5. * 6. - f32::from(bell.size.width) - search::SEARCH_MIN;
+                let mut f = fit.borrow_mut();
+                let hidden = f.hidden_for(room);
+                if hidden != f.hidden {
+                    f.hidden = hidden;
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            })
+    }
+
+    fn toolbar_enabled(&self) -> [bool; TOOLBAR_ACTIONS] {
+        let free = !self.busy;
+        [free, free, free, free, free, free && !self.repo.status.is_clean(), free && !self.repo.stashes.is_empty(), true, true]
+    }
+
+    /// A toolbar action, from its button or the » menu.
+    fn toolbar_action(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.toolbar_enabled()[i] {
+            return;
+        }
+        match i {
+            0 => self.fetch(window, cx),
+            1 => self.pull(git_cowork_core::remote::PullMode::Default, window, cx),
+            2 => self.push(false, window, cx),
+            3 => {
+                let from = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
+                self.open_sheet(sheets::SheetKind::NewBranch { from: from.clone(), label: from }, window, cx)
+            }
+            4 => {
+                let base = self.repo.status.branch.clone();
+                self.open_sheet(sheets::SheetKind::AddWorktree { base }, window, cx)
+            }
+            5 => self.open_sheet(sheets::SheetKind::Stash, window, cx),
+            6 => self.pop_latest(window, cx),
+            7 => self.open_terminal(cx),
+            _ => self.open_editor(cx),
+        }
+    }
+
+    /// The » menu: the actions from `from` on (NSToolbar's overflow menu).
+    fn toolbar_overflow(&self, from: usize) -> Vec<menu::MenuItem> {
+        use menu::MenuItem;
+        let titles = ["Fetch", "Pull", "Push", "Branch", "Worktree", "Stash", "Pop", "Terminal", "Editor"];
+        let on = self.toolbar_enabled();
+        let mut items = vec![];
+        for i in from..TOOLBAR_ACTIONS {
+            if i == 7 && from < 7 {
+                items.push(MenuItem::Divider);
+            }
+            let title = tr(titles[i]);
+            items.push(match i {
+                1 if on[i] => MenuItem::Submenu { title: title.into(), items: self.pull_menu() },
+                2 if on[i] => MenuItem::Submenu { title: title.into(), items: self.push_menu() },
+                _ if on[i] => MenuItem::new(title, move |this, window, cx| this.toolbar_action(i, window, cx)),
+                _ => MenuItem::disabled(title),
+            });
+        }
+        items
     }
 
     // ------------------------------------------------------------ sidebar
@@ -2961,5 +3099,24 @@ fn badge_view(b: &Badge, lane_c: Rgba, p: &Palette) -> AnyElement {
             .into_any_element()
     } else {
         inner.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod toolbar_fit_tests {
+    use super::ToolbarFit;
+
+    #[test]
+    fn hides_trailing_actions_that_dont_fit() {
+        let fit = ToolbarFit { widths: [40.; 9], hidden: 0 };
+        // All nine: 9 × 40 + 8 gaps of 4.
+        assert_eq!(fit.hidden_for(392.), 0);
+        // One short: eight (348) and the » button with its gap (28).
+        assert_eq!(fit.hidden_for(391.), 1);
+        assert_eq!(fit.hidden_for(375.), 2);
+        // Room for two and the » button: 40 + 4 + 40 + 4 + 24.
+        assert_eq!(fit.hidden_for(112.), 7);
+        assert_eq!(fit.hidden_for(24.), 9);
+        assert_eq!(fit.hidden_for(10.), 9);
     }
 }

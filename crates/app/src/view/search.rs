@@ -6,6 +6,9 @@ use git_cowork_core::i18n::{tr, trf};
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// The search field's narrowest (a full toolbar shrinks it to this first).
+pub(super) const SEARCH_MIN: f32 = 140.;
+
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -141,7 +144,7 @@ impl HistoryView {
             // NSSearchToolbarItem: narrower when the toolbar is full, down
             // to the magnifier, never past the window's edge.
             .w(px(240.))
-            .min_w(px(140.))
+            .min_w(px(SEARCH_MIN))
             .flex_shrink(1.)
             .overflow_hidden()
             .h(px(28.))

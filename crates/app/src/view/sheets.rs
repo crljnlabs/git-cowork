@@ -1683,6 +1683,7 @@ impl HistoryView {
 mod tests {
     // Not `super::*`: gpui's own `test` attribute would shadow the standard one.
     use super::{team_handle, team_problem};
+    use git_cowork_core::i18n::tr;
 
     fn row(h: &str, n: &str, e: &str) -> (String, String, String) {
         (h.into(), n.into(), e.into())
