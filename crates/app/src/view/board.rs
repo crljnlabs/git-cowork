@@ -565,7 +565,8 @@ impl HistoryView {
             .into_any_element()
     }
 
-    /// BoardCardMenu: Move To, Assign To, Copy ID, Delete….
+    /// BoardCardMenu: Move To, Assign To; Start Task or Checkout Branch, Open
+    /// Worktree or Start in New Worktree, Copy ID; Delete….
     fn card_menu(&self, id: &str) -> Vec<MenuItem> {
         let Some(t) = self.cowork.task(id).cloned() else { return Vec::new() };
         let moves = TaskStatus::ALL
@@ -596,14 +597,41 @@ impl HistoryView {
             .collect();
         let copy_id = t.id.clone();
         let del = t.id.clone();
+        // RepoModel.linkedBranch(of:): the linked branch, if it exists here.
+        let linked = git_cowork_core::names::linked_branch(&t).map(str::to_string);
+        let local = linked.as_ref().filter(|b| self.repo.branches.contains_key(*b));
+        let remote = linked.as_ref().and_then(|b| self.repo.remote_names.iter().map(|r| format!("{r}/{b}")).find(|r| self.repo.remotes.contains(r)));
+        let start_id = t.id.clone();
+        let start = move |this: &mut HistoryView, window: &mut Window, cx: &mut Context<HistoryView>| this.start_task_here(start_id, window, cx);
+        let mut work = vec![if local.is_some() || remote.is_some() {
+            let is_head = local.is_some() && self.repo.status.branch.as_deref() == linked.as_deref();
+            if is_head { MenuItem::disabled(tr("Checkout Branch")) } else { MenuItem::new(tr("Checkout Branch"), start) }
+        } else {
+            MenuItem::new(tr("Start Task"), start)
+        }];
+        // RepoModel.worktree(of:).
+        match linked.as_ref().and_then(|b| self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(b.as_str()))) {
+            Some(wt) if wt.path != self.repo.path => {
+                let path = wt.path.clone();
+                work.push(MenuItem::new(tr("Open Worktree"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.open_in_tab(path, cx)));
+            }
+            Some(_) => {}
+            None => {
+                let wt_id = t.id.clone();
+                work.push(MenuItem::new(tr("Start in New Worktree"), move |this: &mut HistoryView, window: &mut Window, cx: &mut Context<HistoryView>| {
+                    this.start_task_in_worktree(wt_id, window, cx)
+                }));
+            }
+        }
+        work.push(MenuItem::new(tr("Copy ID"), move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy_id))
+        }));
         sections(vec![
             vec![
                 MenuItem::Submenu { title: tr("Move To").into(), items: moves },
                 MenuItem::Submenu { title: tr("Assign To").into(), items: sections(vec![people, others]) },
             ],
-            vec![MenuItem::new(tr("Copy ID"), move |_: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_id))
-            })],
+            work,
             vec![MenuItem::new(tr("Delete…"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.confirm_delete_task(&del, cx))],
         ])
     }
