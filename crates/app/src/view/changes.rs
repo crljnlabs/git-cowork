@@ -1860,6 +1860,9 @@ pub(super) fn empty_state_with(
         .flex()
         .flex_col()
         .flex_1()
+        // In a row (the inbox popover) it may shrink below its message's
+        // one-line width, so the message wraps like EmptyState's Text.
+        .min_w_0()
         .items_center()
         .justify_center()
         .gap(px(8.))
