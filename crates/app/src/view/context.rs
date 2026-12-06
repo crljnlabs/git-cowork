@@ -153,6 +153,17 @@ impl HistoryView {
             self.pull(git_cowork_core::remote::PullMode::Default, window, cx);
             return;
         }
+        // RepoModel.refuseIfCheckedOutElsewhere: git won't move a branch
+        // that another worktree has checked out.
+        if let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(local.as_str()) && w.path != self.repo.path) {
+            let path = wt.path.display().to_string();
+            self.inform(
+                trf("%@ is checked out in another worktree", &[&local]),
+                trf("Git allows a branch in one worktree at a time. It's open in %@. Open that worktree instead, or create a new branch.", &[&path]),
+                cx,
+            );
+            return;
+        }
         let Some((remote, b)) = names::split_remote(&source, &self.repo.remote_names).map(|(r, b)| (r.to_string(), b.to_string())) else { return };
         let (l2, s2) = (local.clone(), source.clone());
         self.run_git(
