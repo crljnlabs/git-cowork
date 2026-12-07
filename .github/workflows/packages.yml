@@ -35,7 +35,7 @@ jobs:
             build-essential pkg-config cmake \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfontconfig-dev libfreetype-dev \
-            rpm file desktop-file-utils
+            rpm file desktop-file-utils openssh-client
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -43,6 +43,9 @@ jobs:
 
       - name: Test
         run: |
+          # The runner's git, not Ubuntu 22.04's 2.34: that one can't push
+          # to an empty SHA-256 repository, which one test needs.
+          git --version
           # Tests commit in throwaway repositories.
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"

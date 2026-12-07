@@ -158,8 +158,12 @@ pub fn local_branch_removal(is_head: bool, other: Option<&crate::git::Worktree>)
 
 /// RepoModel.confirmDeleteLocalBranch(detaching:): the main worktree at
 /// `main` lets go of the branch first, then it is deleted.
+/// Detaches only while the main worktree still has the branch checked out:
+/// it may have switched since the menu was built (v0.10.2).
 pub fn delete_local_detaching(root: &Path, main: &Path, name: &str, info: &LocalBranch) -> Result<Option<UndoRecord>, GitError> {
-    perform(main, &["switch", "--detach"])?;
+    if crate::run::text(main, &["symbolic-ref", "--quiet", "--short", "HEAD"]).trim() == name {
+        perform(main, &["switch", "--detach"])?;
+    }
     delete_local(root, name, info)
 }
 
@@ -244,6 +248,43 @@ mod tests {
         assert_eq!(local_branch_removal(false, Some(&wt(false, false))), LocalBranchRemoval::RemoveWorktree("/repo-feature".into()));
         assert_eq!(local_branch_removal(false, Some(&wt(true, false))), LocalBranchRemoval::DetachMainWorktree("/repo".into()));
         assert_eq!(local_branch_removal(false, Some(&wt(true, true))), LocalBranchRemoval::None);
+    }
+
+    #[test]
+    fn detaching_rechecks_the_main_worktree() {
+        // RepoActions v0.10.2: the main worktree is only detached while it
+        // still has the branch checked out.
+        let dir = std::env::temp_dir().join(format!("gc-detach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let main = dir.join("main");
+        let wt = dir.join("wt");
+        std::fs::create_dir_all(&main).unwrap();
+        let g = |d: &Path, args: &[&str]| run::run(d, args, None).unwrap();
+        g(&main, &["init", "-q", "-b", "main"]);
+        g(&main, &["config", "user.name", "T"]);
+        g(&main, &["config", "user.email", "t@example.com"]);
+        g(&main, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(main.join("a"), "1").unwrap();
+        g(&main, &["add", "."]);
+        g(&main, &["commit", "-qm", "one"]);
+        g(&main, &["branch", "gone"]);
+        g(&main, &["branch", "other"]);
+        g(&main, &["worktree", "add", "-q", wt.to_str().unwrap(), "other"]);
+        let info = |b: &str| LocalBranch { target: run::text(&main, &["rev-parse", b]).trim().to_string(), ..Default::default() };
+
+        // Checked out in main: detached, then deleted.
+        g(&main, &["switch", "-q", "gone"]);
+        delete_local_detaching(&wt, &main, "gone", &info("gone")).unwrap();
+        assert_eq!(current_head(&main).branch, None);
+        assert!(run::text(&main, &["branch", "--list", "gone"]).trim().is_empty());
+
+        // Main switched to another branch since: it stays on that branch.
+        g(&main, &["switch", "-q", "main"]);
+        g(&main, &["branch", "late"]);
+        delete_local_detaching(&wt, &main, "late", &info("late")).unwrap();
+        assert_eq!(current_head(&main).branch.as_deref(), Some("main"));
+        assert!(run::text(&main, &["branch", "--list", "late"]).trim().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
