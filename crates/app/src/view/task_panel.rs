@@ -821,6 +821,7 @@ impl HistoryView {
                                             cx,
                                         )
                                     })
+                                    .help(k.path.to_string_lossy().into_owned())
                                 })
                                 .collect();
                             if items.is_empty() {

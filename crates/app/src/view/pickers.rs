@@ -136,6 +136,7 @@ impl HistoryView {
                     }
                 })
                 .checked(here)
+                .help(w.path.to_string_lossy().into_owned())
             })
             .collect();
         let others: Vec<MenuItem> = list
@@ -165,7 +166,8 @@ impl HistoryView {
         if let Some(w) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(name) && w.path != self.repo.path) {
             let p = w.path.clone();
             let folder = self.worktree_name(w);
-            return MenuItem::new(trf("%@ — in %@", &[&label, &folder]), move |this, _, cx| this.open_worktree_here(p, cx));
+            let help = trf("Checked out in worktree %@", &[&w.path.to_string_lossy()]);
+            return MenuItem::new(trf("%@ — in %@", &[&label, &folder]), move |this, _, cx| this.open_worktree_here(p, cx)).help(help);
         }
         let head = self.repo.status.branch.as_deref() == Some(name);
         let n = name.to_string();

@@ -10,7 +10,8 @@ use super::{HistoryView, icon, text};
 use crate::theme::{self, Palette};
 
 pub enum MenuItem {
-    Action { title: String, enabled: bool, checked: bool, action: Option<AlertAction> },
+    /// `help`: the item's help tag (`.help` on a menu's Button or Toggle).
+    Action { title: String, enabled: bool, checked: bool, help: Option<SharedString>, action: Option<AlertAction> },
     /// Small grey caption ("Recent").
     Header(String),
     Divider,
@@ -32,10 +33,16 @@ pub fn sections(parts: Vec<Vec<MenuItem>>) -> Vec<MenuItem> {
 
 impl MenuItem {
     pub fn new(title: impl Into<String>, action: impl FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>) + 'static) -> Self {
-        MenuItem::Action { title: title.into(), enabled: true, checked: false, action: Some(Box::new(action)) }
+        MenuItem::Action { title: title.into(), enabled: true, checked: false, help: None, action: Some(Box::new(action)) }
     }
     pub fn disabled(title: impl Into<String>) -> Self {
-        MenuItem::Action { title: title.into(), enabled: false, checked: false, action: None }
+        MenuItem::Action { title: title.into(), enabled: false, checked: false, help: None, action: None }
+    }
+    pub fn help(mut self, text: impl Into<SharedString>) -> Self {
+        if let MenuItem::Action { help, .. } = &mut self {
+            *help = Some(text.into());
+        }
+        self
     }
     pub fn checked(mut self, on: bool) -> Self {
         if let MenuItem::Action { checked, .. } = &mut self {
@@ -149,7 +156,7 @@ impl HistoryView {
             card = card.child(match item {
                 MenuItem::Divider => div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(p.separator).into_any_element(),
                 MenuItem::Header(t) => div().px(px(9.)).pt(px(4.)).pb(px(2.)).child(text(t.clone(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD)).into_any_element(),
-                MenuItem::Action { title, enabled, checked, .. } => {
+                MenuItem::Action { title, enabled, checked, help, .. } => {
                     let enabled = *enabled;
                     let lit = enabled && hot == Some((parent, ix));
                     let fg = if lit { theme::white(1., 1.) } else if enabled { p.text } else { p.tertiary };
@@ -188,6 +195,7 @@ impl HistoryView {
                                 cx.notify();
                             }
                         }))
+                        .when_some(help.clone(), |d, h| d.tooltip(super::help::help_in_menu(h, p.dark)))
                         .when(checks, |d| d.child(div().w(px(12.)).flex_none().when(*checked, |d| d.child(icon("check", 12., fg)))))
                         .child(div().text_size(px(13.)).child(title.clone()))
                         .into_any_element()

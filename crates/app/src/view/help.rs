@@ -15,6 +15,8 @@ struct HelpTag {
     dark: bool,
     /// Belongs to a control inside a sheet, so a sheet doesn't hide it.
     in_sheet: bool,
+    /// Belongs to a menu item, so the open menu doesn't hide it.
+    in_menu: bool,
 }
 
 thread_local! {
@@ -64,7 +66,7 @@ pub fn menu_shown(window: &Window, view: EntityId, open: bool) {
 impl Render for HelpTag {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let id = window.window_handle().window_id();
-        if MENUS.with_borrow(|m| m.iter().any(|(w, _)| *w == id)) {
+        if !self.in_menu && MENUS.with_borrow(|m| m.iter().any(|(w, _)| *w == id)) {
             return div();
         }
         if !self.in_sheet && SHEETS.with_borrow(|m| m.iter().any(|(w, _)| *w == id)) {
@@ -98,11 +100,17 @@ impl Render for HelpTag {
 /// For `.tooltip(...)`: shows `text` after the pointer rests on the element.
 pub fn help(text: impl Into<SharedString>, dark: bool) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark, in_sheet: false }).into()
+    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark, in_sheet: false, in_menu: false }).into()
 }
 
 /// `help` for a control inside a sheet.
 pub fn help_in_sheet(text: impl Into<SharedString>, dark: bool) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark, in_sheet: true }).into()
+    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark, in_sheet: true, in_menu: false }).into()
+}
+
+/// `help` for a menu item (an NSMenuItem's toolTip).
+pub fn help_in_menu(text: impl Into<SharedString>, dark: bool) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| HelpTag { text: text.clone(), dark, in_sheet: false, in_menu: true }).into()
 }
