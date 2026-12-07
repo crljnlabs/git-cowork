@@ -123,6 +123,8 @@ pub const FIRST_COMMITS: usize = 2000;
 /// …and loadMoreCommits adds this many when the table nears its end.
 pub const MORE_COMMITS: usize = 3000;
 
+/// Default: no repository, for a workspace tab that shows only its tree.
+#[derive(Default)]
 pub struct Repo {
     pub name: String,
     pub path: PathBuf,

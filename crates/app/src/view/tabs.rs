@@ -4,7 +4,7 @@
 //! on the selected or hovered tab, middle-click closes, "+" opens a new tab,
 //! drag a tab onto another to move it there.
 
-use git_cowork_core::i18n::{tr, trf};
+use git_cowork_core::i18n::tr;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -100,8 +100,9 @@ impl Tab {
     /// The folder a repository tab shows; None for a welcome tab.
     fn path(&self, cx: &App) -> Option<PathBuf> {
         match &self.content {
-            Content::Repo(v) => Some(v.read(cx).repo_path()),
-            Content::Unloaded(p) => Some(p.clone()),
+            Content::Repo(v) => Some(v.read(cx)).filter(|v| !v.choosing()).map(|v| v.repo_path()),
+            // A workspace tab waiting to show only its tree has no folder.
+            Content::Unloaded(p) => Some(p.clone()).filter(|p| !p.as_os_str().is_empty()),
             Content::Welcome(_) => None,
         }
     }
@@ -242,15 +243,16 @@ impl TabsView {
         let saved = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id);
         let path = match (t.path, &saved) {
             (Some(p), _) => p,
-            (None, Some(w)) => PathBuf::from(w.start_repo().filter(|r| git_cowork_core::workspace::exists(r))?),
+            // Nothing to show beside the tree: it loads as the chooser.
+            (None, Some(w)) => w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).map(PathBuf::from).unwrap_or_default(),
             (None, None) => return None,
         };
         // A deleted workspace: the repository alone.
         if saved.is_none() {
             return Some(Tab::new(Content::Unloaded(path), None, vec![]));
         }
-        let current = git_cowork_core::workspace::real(&path.to_string_lossy());
-        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, Some(current), cx));
+        let current = (!path.as_os_str().is_empty()).then(|| git_cowork_core::workspace::real(&path.to_string_lossy()));
+        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, current, cx));
         Some(Tab::new(Content::Unloaded(path), Some(state), vec![]))
     }
 
@@ -316,6 +318,15 @@ impl TabsView {
         let view = cx.new(|cx| WelcomeView::new(force_dark, window, cx));
         let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event)];
         Tab::new(Content::Welcome(view), None, subs)
+    }
+
+    /// A workspace tab with only its tree ("Choose a repository").
+    fn chooser_tab(&mut self, ws: Entity<super::workspace::WorkspaceState>, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let force_dark = self.force_dark;
+        let w = ws.clone();
+        let view = cx.new(|cx| HistoryView::chooser(w, force_dark, window, cx));
+        let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event), cx.observe(&view, |_, _, cx| cx.notify()), cx.observe(&ws, |_, _, cx| cx.notify())];
+        Tab::new(Content::Repo(view), Some(ws), subs)
     }
 
     fn index_of(&self, id: EntityId) -> Option<usize> {
@@ -495,19 +506,14 @@ impl TabsView {
             return;
         }
         let Some(w) = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id) else { return };
-        let start = w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).or_else(|| w.repos.iter().find(|r| git_cowork_core::workspace::exists(r)).map(|s| s.as_str())).map(|s| s.to_string());
-        let Some(start) = start else {
-            // Nothing to show beside the tree (the Mac's "Choose a repository" tab isn't ported): say so.
-            let message = if w.repos.is_empty() { trf("%@ has no repositories yet.", &[&w.name]) } else { trf("None of the repositories in %@ are there anymore.", &[&w.name]) };
-            match from.and_then(|ix| self.tabs.get(ix)).map(|t| &t.content) {
-                Some(Content::Welcome(v)) => v.update(cx, |v, cx| v.note(message, cx)),
-                Some(Content::Repo(v)) => v.update(cx, |v, cx| v.inform(tr("Nothing to open").into(), message, cx)),
-                _ => {}
-            }
-            return;
+        // Its start repository if that is still there; otherwise only the tree
+        // ("Choose a repository"), from which another one or a new one is picked.
+        let start = w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).map(|s| s.to_string());
+        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, start.clone(), cx));
+        let tab = match start {
+            Some(start) => Tab::new(Content::Unloaded(PathBuf::from(&start)), Some(state), vec![]),
+            None => self.chooser_tab(state, window, cx),
         };
-        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, Some(start.clone()), cx));
-        let tab = Tab::new(Content::Unloaded(PathBuf::from(&start)), Some(state), vec![]);
         let at = match from {
             Some(ix) if matches!(self.tabs.get(ix).map(|t| &t.content), Some(Content::Welcome(_))) => {
                 self.replace_tab(ix, tab);
@@ -626,6 +632,16 @@ impl TabsView {
     /// Loads a tab from the last session in the background; a folder that
     /// is no repository anymore turns into a welcome tab.
     fn load(&mut self, id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if path.as_os_str().is_empty() {
+            let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
+            let tab = match self.tabs[ix].workspace.clone() {
+                Some(ws) => self.chooser_tab(ws, window, cx),
+                None => self.welcome_tab(window, cx),
+            };
+            self.replace_tab(ix, tab);
+            cx.notify();
+            return;
+        }
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
             let repo = cx

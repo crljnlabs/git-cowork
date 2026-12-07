@@ -645,11 +645,14 @@ impl HistoryView {
             accounts_seen: crate::accounts::generation(),
             account_config: String::new(),
         };
-        view.start_cowork(window, cx);
-        view.update_host_status(false, cx);
-        view.count_review_ahead(cx);
-        view.restart_watcher(cx);
-        view.start_auto_fetch(cx);
+        // A workspace tab without a repository (chooser) has nothing to watch.
+        if !view.choosing() {
+            view.start_cowork(window, cx);
+            view.update_host_status(false, cx);
+            view.count_review_ahead(cx);
+            view.restart_watcher(cx);
+            view.start_auto_fetch(cx);
+        }
         if let Some(h) = first {
             view.select(h, cx);
         }
@@ -1009,6 +1012,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-j", ToggleLog, Some("History")),
         // ⌃⌘P on the Mac.
         KeyBinding::new("ctrl-alt-p", ToggleWorkspace, Some("History")),
+        KeyBinding::new("ctrl-alt-p", ToggleWorkspace, Some("Chooser")),
+        KeyBinding::new("escape", CloseDiff, Some("Chooser")),
+        KeyBinding::new("enter", Confirm, Some("Chooser")),
         KeyBinding::new("ctrl-shift-f", Fetch, Some("History")),
         KeyBinding::new("enter", Confirm, Some("History")),
         // AppCommands.swift, with Ctrl for ⌘.
@@ -1444,6 +1450,56 @@ impl HistoryView {
         cx.notify();
     }
 
+    /// RepoWindow.workspaceSplit: a workspace tab with no repository to
+    /// show beside its tree.
+    pub fn chooser(workspace: Entity<workspace::WorkspaceState>, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::new(Repo::default(), force_dark, Start::default(), window, cx);
+        v.set_workspace(Some(workspace), cx);
+        v
+    }
+
+    /// No repository: only the workspace's tree and "Choose a repository".
+    pub fn choosing(&self) -> bool {
+        self.repo.path.as_os_str().is_empty()
+    }
+
+    /// RepoWindow.workspaceSplit's empty side: the tree, and beside it
+    /// "Choose a repository" (with Show Workspace while the tree is hidden).
+    /// No toolbar and no shortcuts of a repository.
+    fn chooser_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette(window);
+        let column = self.workspace_shown(cx);
+        let window_w = f32::from(window.viewport_size().width);
+        let column_w = workspace::width().min((window_w - layout::CENTER_MIN - 1.).max(workspace::MIN_WIDTH));
+        let show = (!column).then(|| {
+            changes::action_button("chooser-show-workspace", tr("Show Workspace"), None, p.text, &p)
+                .on_click(cx.listener(|_, _, _, cx| toggle_workspace_column(cx)))
+                .into_any_element()
+        });
+        div()
+            .id("history-root")
+            .on_drag_move::<DraggedDivider>(cx.listener(|this, e: &DragMoveEvent<DraggedDivider>, _, cx| this.drag_divider(e.drag(cx).0, f32::from(e.event.position.x), cx)))
+            // The workspace shortcut, and Esc / Enter for its menus, sheets and
+            // alerts: there is no repository for the others.
+            .key_context("Chooser")
+            .on_action(cx.listener(|_, _: &ToggleWorkspace, _, cx| toggle_workspace_column(cx)))
+            .on_action(cx.listener(Self::close_diff_action))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_yes(window, cx)))
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .bg(p.content)
+            .text_color(p.text)
+            .font_family(theme::FONT)
+            .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(&p, cx))).child(divider("divider-workspace", Panel::Workspace, &p)))
+            .child(changes::empty_state_with("layers", tr("Choose a repository"), Some(tr("Pick one in the workspace on the left.").into()), None, show, &p))
+            .relative()
+            .children(self.sheet_overlay(&p, window, cx))
+            .children(self.menu_overlay(&p, window, cx))
+            .children(self.confirm_overlay(&p, cx))
+            .into_any_element()
+    }
+
     pub fn repo_path(&self) -> std::path::PathBuf {
         self.repo.path.clone()
     }
@@ -1469,6 +1525,9 @@ impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         help::menu_shown(window, cx.entity_id(), self.menu.is_some() || self.inbox.open_at.is_some());
         help::sheet_shown(window, cx.entity_id(), self.sheet.is_some() || self.confirm.is_some());
+        if self.choosing() {
+            return self.chooser_view(window, cx);
+        }
         // Signed in or out in Settings: ask the host again with the new account.
         let accounts_now = crate::accounts::generation();
         if accounts_now != self.accounts_seen {
@@ -1668,6 +1727,7 @@ impl Render for HistoryView {
             .children(self.inbox_overlay(&p, cx))
             .children(self.menu_overlay(&p, window, cx))
             .children(self.confirm_overlay(&p, cx))
+            .into_any_element()
     }
 }
 

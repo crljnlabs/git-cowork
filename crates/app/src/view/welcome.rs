@@ -149,11 +149,6 @@ impl WelcomeView {
         cx.notify();
     }
 
-    pub fn note(&mut self, text: String, cx: &mut Context<Self>) {
-        self.note = Some(text);
-        cx.notify();
-    }
-
     /// Loads `path` and opens it in a window of its own, closing this one.
     fn open(&mut self, path: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
         if self.opening {

@@ -125,9 +125,6 @@
 "Existing branch" = "Vorhandener Branch";
 "Open in a new window" = "In neuem Fenster öffnen";
 "No remote. Add a remote to push the tag to." = "Kein Remote. Füge ein Remote hinzu, um den Tag dorthin zu pushen.";
-"%@ has no repositories yet." = "%@ enthält noch keine Repositorys.";
-"None of the repositories in %@ are there anymore." = "Keines der Repositorys in %@ ist noch vorhanden.";
-"Nothing to open" = "Nichts zu öffnen";
 "Move Tab to New Window" = "Tab in neues Fenster verschieben";
 "Link Branch ▾" = "Branch verknüpfen ▾";
 "%@ isn't a git repository or worktree folder." = "%@ ist kein Git-Repository- oder Worktree-Ordner.";
