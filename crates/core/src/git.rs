@@ -335,15 +335,20 @@ impl Repo {
         let mut worktrees = parse_worktrees(&git(&path, &["worktree", "list", "--porcelain"]));
         // RepoModel.name: the main checkout's folder, in a linked worktree too.
         let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+        // RepoModel.refreshWorktreeInfo: the other worktrees' changes, ahead
+        // and behind, several at once and without -uall (an untracked folder
+        // counts once, as on the Mac; only this worktree lists every file).
+        let others: Vec<String> = worktrees
+            .iter()
+            .filter(|w| w.path != path && !w.is_bare && !w.is_prunable)
+            .map(|w| w.path.to_string_lossy().into_owned())
+            .collect();
+        let infos = crate::workspace::each(&others, crate::workspace::status_of);
         for wt in &mut worktrees {
-            // WorktreeInfo(status): changes, ahead and behind.
             (wt.changes, wt.ahead, wt.behind) = if wt.path == path {
                 (status.change_count(), status.ahead, status.behind)
-            } else if wt.is_bare || wt.is_prunable {
-                (0, 0, 0)
             } else {
-                let st = WorkingStatus::load(&wt.path);
-                (st.change_count(), st.ahead, st.behind)
+                infos.get(wt.path.to_string_lossy().as_ref()).map(|i| (i.changes, i.ahead, i.behind)).unwrap_or((0, 0, 0))
             };
         }
 
