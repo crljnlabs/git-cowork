@@ -49,6 +49,8 @@ pub enum SheetKind {
     CreateRelease { tag: Option<String>, sha: String },
     /// StartTaskSheet: a task shared between repositories, started in the ones ticked.
     StartTask { id: String, worktree: bool },
+    /// IdentitySheet: the name and email git signs commits with.
+    Identity,
 }
 
 pub struct Sheet {
@@ -128,6 +130,8 @@ impl HistoryView {
             SheetKind::RenameBranch(old) => vec![field(tr("New name"), old, window, cx)],
             SheetKind::RenameWorkspace { old } => vec![field(tr("Name"), old, window, cx)],
             SheetKind::Stash => vec![field(tr("Message (optional)"), "", window, cx)],
+            // "Use for all repositories" starts on.
+            SheetKind::Identity => vec![field(tr("Name"), &full_user_name(), window, cx), field(tr("Email"), "", window, cx)],
             SheetKind::PushTarget { branch } => {
                 pick = self.default_remote().unwrap_or_else(|| "origin".into());
                 vec![field(tr("Branch name"), branch, window, cx)]
@@ -349,6 +353,7 @@ impl HistoryView {
                 (names::is_valid(&v0) && v0 != *old && !taken, taken.then(|| trf("A branch named %@ already exists.", &[&v0])))
             }
             SheetKind::Stash => (true, None),
+            SheetKind::Identity => (!v0.trim().is_empty() && s.value(1, cx).contains('@'), None),
             SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::StartTask { id, .. } => {
@@ -605,6 +610,25 @@ impl HistoryView {
             SheetKind::NewTag { sha } => self.run_sheet("Create tag", move |root| refs::create_tag(root, &v0, &sha, v1.trim()), |_, _, _| {}, window, cx),
             SheetKind::RenameBranch(old) => self.run_sheet("Rename branch", move |root| refs::rename_branch(root, &old, &v0), |_, _, _| {}, window, cx),
             SheetKind::Stash => self.run_sheet(tr("Stash"), move |root| stash::push(root, v0.trim()), |_, _, _| {}, window, cx),
+            // RepoModel.saveIdentity, then what was waiting.
+            SheetKind::Identity => {
+                let scope = if check { "--global" } else { "--local" };
+                let (name, email) = (v0.trim().to_string(), v1.trim().to_string());
+                self.run_sheet(
+                    "Set name",
+                    move |root| {
+                        git_cowork_core::log::run(root, &["config", scope, "user.name", &name], None)?;
+                        git_cowork_core::log::run(root, &["config", scope, "user.email", &email], None).map(|_| ())
+                    },
+                    |this, window, cx| {
+                        if let Some(next) = this.after_identity.take() {
+                            next(this, window, cx);
+                        }
+                    },
+                    window,
+                    cx,
+                )
+            }
             SheetKind::PushTarget { branch } => {
                 let remote = s.pick.clone();
                 self.run_sheet(tr("Push"), move |root| remote::push_to(root, &branch, &remote, &v0), |_, _, _| {}, window, cx)
@@ -883,6 +907,14 @@ impl HistoryView {
                 }
                 body = body.child(rows).child(checkbox("sheet-check", tr("Each in its own worktree"), s.check, p, cx));
                 (trf("Start %@", &[&id]), tr("Start"))
+            }
+            SheetKind::Identity => {
+                body = body
+                    .child(small(tr("Git signs every commit with a name and email. Use the email of your GitHub or GitLab account so commits link to you there.").into()))
+                    .child(field(&s.inputs[0], p))
+                    .child(field(&s.inputs[1], p))
+                    .child(checkbox("sheet-check", tr("Use for all repositories"), s.check, p, cx));
+                (tr("Who Are You?").into(), tr("Save and Commit"))
             }
             SheetKind::Stash => {
                 body = body.child(field(&s.inputs[0], p)).child(small(tr("Stashes all changes, including new files, and leaves a clean working copy.").into()));
@@ -1772,6 +1804,27 @@ fn check_box(on: bool, p: &Palette) -> Div {
         .when(on, |d| d.bg(p.accent))
         .when(!on, |d| d.border_1().border_color(p.tertiary))
         .when(on, |d| d.child(icon("check", 11., theme::white(1., 1.))))
+}
+
+/// NSFullUserName: the full name from the password database (the GECOS
+/// field up to its first comma), or nothing.
+fn full_user_name() -> String {
+    let user = std::env::var("USER").unwrap_or_default();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    passwd
+        .lines()
+        .map(|l| l.split(':').collect::<Vec<_>>())
+        .find(|f| f.len() > 4 && !user.is_empty() && f[0] == user)
+        .map(|f| f[4].split(',').next().unwrap_or("").trim().to_string())
+        .unwrap_or_default()
+}
+
+impl HistoryView {
+    /// RepoModel: `afterIdentity = then; sheet = .identity`.
+    pub(super) fn ask_identity(&mut self, then: impl FnOnce(&mut HistoryView, &mut Window, &mut Context<HistoryView>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_identity = Some(Box::new(then));
+        self.open_sheet(SheetKind::Identity, window, cx);
+    }
 }
 
 fn checkbox(id: &'static str, label: impl Into<SharedString>, on: bool, p: &Palette, cx: &mut Context<HistoryView>) -> Stateful<Div> {

@@ -99,6 +99,9 @@ pub struct HistoryView {
     confirm: Option<parts::Confirm>,
     /// What Ctrl+Z takes back (RepoModel.lastUndo).
     last_undo: Option<git_cowork_core::undo::UndoRecord>,
+    /// RepoModel.afterIdentity: what runs once the identity sheet saved
+    /// (the commit that was waiting). Replaced each time the sheet opens.
+    after_identity: Option<parts::AlertAction>,
     /// UndoHint: the record shown in "Committed · Undo", for 8 seconds
     /// after `last_undo` changes.
     undo_shown: Option<git_cowork_core::undo::UndoRecord>,
@@ -515,6 +518,7 @@ impl HistoryView {
             stash_contents: None,
             confirm: None,
             last_undo: None,
+            after_identity: None,
             undo_shown: None,
             undo_seen: None,
             undo_hide: None,

@@ -343,7 +343,9 @@ impl HistoryView {
             }
             GitFailure::IdentityUnknown => {
                 title = tr("Git doesn't know who you are yet").into();
-                message = tr("Commits are signed with a name and email. Set them once with git config --global user.name and user.email.").into();
+                message = tr("Commits are signed with a name and email. Set them once, and git-cowork commits right away.").into();
+                let again = retry(label_owned.clone(), args.clone());
+                actions.push(AlertButton::new(tr("Set Name and Email…"), Role::Primary, move |this, window, cx| this.ask_identity(again, window, cx)));
             }
             GitFailure::HostKeyUnknown => {
                 title = tr("This server's SSH key isn't trusted yet").into();

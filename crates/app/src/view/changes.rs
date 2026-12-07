@@ -437,10 +437,17 @@ impl HistoryView {
                 if all {
                     status::stage_all(root)?;
                 }
-                undo::commit_with_undo(root, &msg, amend)
+                // No name or email yet: ask for them once, then commit (git
+                // would only print instructions). RepoModel.commit.
+                if git_cowork_core::run::run(root, &["var", "GIT_AUTHOR_IDENT"], None).is_err() {
+                    return Ok(None);
+                }
+                undo::commit_with_undo(root, &msg, amend).map(Some)
             },
             |this, record, window, cx| {
-                if let Some(record) = record {
+                if let Some(None) = record {
+                    this.ask_identity(|this, window, cx| this.commit(window, cx), window, cx);
+                } else if let Some(Some(record)) = record {
                     this.last_undo = record;
                     this.composer.summary.update(cx, |s, cx| s.clean(window, cx));
                     this.composer.description.update(cx, |s, cx| s.clean(window, cx));
