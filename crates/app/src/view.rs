@@ -127,6 +127,9 @@ pub struct HistoryView {
     /// Where the history table starts in the window and how wide it is, from
     /// the last layout, for dragging its column dividers.
     table_frame: (f32, f32),
+    /// Where the Author or Date column being dragged started: its left edge
+    /// moves as the message gives way, so the drag measures from here.
+    col_anchor: Option<(Col, f32)>,
     /// Whether the sidebar shows. The widths the user chose are in the
     /// settings (RepoView's @AppStorage); the drawn ones come from `fitted`.
     sidebar_visible: bool,
@@ -618,6 +621,7 @@ impl HistoryView {
             columns: HistoryColumns::current(),
             col_w: ColWidths::default(),
             table_frame: (0., 0.),
+            col_anchor: None,
             divider_frame: DividerFrame::default(),
             _save_widths: None,
             sidebar_visible: true,
@@ -1427,13 +1431,22 @@ impl HistoryView {
             }
             Col::Sha => {}
             Col::Author | Col::Date => {
-                let mut col_left = message_left + message + 1.;
-                for (k, cw) in &shown {
-                    if *k == col {
-                        break;
+                // NSTableView fits the message only when the mouse goes up:
+                // the column's left edge as the drag began.
+                let col_left = match self.col_anchor {
+                    Some((c, left)) if c == col => left,
+                    _ => {
+                        let mut left = message_left + message + 1.;
+                        for (k, cw) in &shown {
+                            if *k == col {
+                                break;
+                            }
+                            left += cw + 1.;
+                        }
+                        self.col_anchor = Some((col, left));
+                        left
                     }
-                    col_left += cw + 1.;
-                }
+                };
                 let current = if col == Col::Author { w.author } else { w.date };
                 let v = fit(at - col_left, col_min::OTHER, current + room);
                 if col == Col::Author { w.author = v } else { w.date = v }
@@ -1598,6 +1611,9 @@ impl Render for HistoryView {
         self.sync_task_editor(window, cx);
         self.sync_review_editor(window, cx);
         let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };
+        if self.col_anchor.is_some() && !cx.has_active_drag() {
+            self.col_anchor = None;
+        }
         self.table_frame = ((if column { column_w + 1. } else { 0. }) + if self.sidebar_visible { sidebar_w + 1. } else { 0. }, center_w);
         self.watch_undo(cx);
         self.columns = HistoryColumns::current();
