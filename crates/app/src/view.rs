@@ -28,6 +28,7 @@ mod search;
 mod sheets;
 mod parts;
 mod stash;
+mod removals;
 pub mod workspace;
 pub mod host;
 pub mod scan;
@@ -162,6 +163,8 @@ pub struct HistoryView {
     /// Pull requests and CI of the default remote's host (RepoModel.hostStatus).
     host: Option<Entity<host::HostStatus>>,
     _host_sub: Option<Subscription>,
+    /// Redraws when a worktree removal starts or ends (any tab).
+    _removals_sub: Subscription,
     /// The host's open pull requests and whether the app can create one,
     /// kept here for the menus, which are built without a context.
     host_menu: HostMenu,
@@ -558,6 +561,7 @@ impl HistoryView {
             _workspace_sub: None,
             host: None,
             _host_sub: None,
+            _removals_sub: cx.observe_global::<removals::WorktreeRemovals>(|_, cx| cx.notify()),
             host_menu: HostMenu::default(),
             accounts_seen: crate::accounts::generation(),
             account_config: String::new(),
@@ -2177,15 +2181,20 @@ impl HistoryView {
                     // ViewThatFits: the folder only when both names fit whole;
                     // otherwise the branch gets the width (the folder stays in
                     // the help text).
+                    // SidebarRows: "Removing…" while git deletes the folder.
+                    let removing = removals::contains(&path, cx);
                     let trailing = {
                         let mut w = 0.;
+                        if removing {
+                            w += 6. + 11. + 4. + text_width(tr("Removing…"), 11., FontWeight::NORMAL, window);
+                        }
                         if dirty > 0 {
                             w += 6. + (text_width(&dirty.to_string(), 10., FontWeight::SEMIBOLD, window) + 8.).max(16.);
                         }
                         if ahead > 0 || behind > 0 {
                             w += 6. + text_width("↑0 ↓0", 11., FontWeight::NORMAL, window);
                         }
-                        w += (locked as u8 + prunable as u8) as f32 * 18.;
+                        w += (locked as u8 + (prunable && !removing) as u8) as f32 * 18.;
                         if ci.is_some() {
                             w += 18.;
                         }
@@ -2201,7 +2210,7 @@ impl HistoryView {
                     .on_mouse_down(MouseButton::Right, cx.listener({
                         let path = path.clone();
                         move |this, ev: &MouseDownEvent, _, cx| {
-                            let items = this.sidebar_worktree_menu(path.clone());
+                            let items = this.sidebar_worktree_menu(path.clone(), cx);
                             this.open_menu(ev.position, items, cx);
                         }
                     }))
@@ -2243,7 +2252,18 @@ impl HistoryView {
                         d.child(div().flex().flex_none().items_center().gap(px(4.)).child(icon("folder", 12., p.secondary)).child(text(f, 11., p.secondary)))
                     })
                     .child(div().flex_1())
-                    .when(prunable, |d| {
+                    .when(removing, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(icon("loader-circle", 11., p.secondary))
+                                .child(text(tr("Removing…"), 11., p.secondary)),
+                        )
+                    })
+                    .when(prunable && !removing, |d| {
                         d.child(
                             div()
                                 .id(SharedString::from(format!("side-prune-{shown_path}")))

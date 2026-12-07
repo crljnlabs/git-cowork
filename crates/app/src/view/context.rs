@@ -243,7 +243,8 @@ impl HistoryView {
             );
             message = format!("{detached} {message}");
         }
-        message.push_str(" Undo (Ctrl+Z) brings the branch back until you run another git command.");
+        message.push(' ');
+        message.push_str(tr("Undo (Ctrl+Z) brings the branch back until you run another git command."));
         let remote = info.upstream.clone().filter(|u| !info.upstream_gone && self.repo.remotes.contains(u));
         let delete = {
             let (name, info, detach) = (name.clone(), info.clone(), detach.clone());
@@ -360,27 +361,98 @@ impl HistoryView {
         );
     }
 
+    /// RepoActions.removeWorktree: asks, then removes the worktree's folder
+    /// in the background (the branch stays). This tab's own worktree too: the
+    /// tab first moves to the main worktree. Never the main one.
     fn remove_worktree(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(wt) = self.repo.worktrees.iter().find(|w| w.path == path).cloned() else { return };
-        if wt.is_main || wt.path == self.repo.path {
+        if wt.is_main || super::removals::contains(&wt.path, cx) {
+            return;
+        }
+        let current = wt.path == self.repo.path;
+        if current && !self.can_leave_for_main_worktree() {
             return;
         }
         let dirty = wt.changes > 0;
         let b = wt.branch.clone().unwrap_or_default();
-        let message = if dirty {
+        let mut message = if dirty {
             trf("It has uncommitted changes. They will be lost. The branch %@ stays.", &[&b])
         } else {
             trf("Deletes the folder %@. The branch %@ stays.", &[&wt.path.display(), &b])
         };
-        let main = self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
+        if current {
+            message = format!("{message}\n\n{}", tr("This tab then shows the main worktree."));
+        }
+        let main = self.main_worktree();
         let name = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.ask(
             trf("Remove worktree %@?", &[&name]),
             message,
             tr("Remove"),
-            move |this, window, cx| this.simple("Remove worktree", move |_| branch::remove_worktree(&main, &wt.path, dirty), window, cx),
+            move |this, window, cx| this.remove_in_background(wt.path, dirty, main, current, None, window, cx),
             cx,
         );
+    }
+
+    /// RepoModel.canLeaveForMainWorktree: not when the main one is bare
+    /// (it has no files to show).
+    pub(super) fn can_leave_for_main_worktree(&self) -> bool {
+        self.repo.worktrees.iter().any(|w| w.is_main && !w.is_bare)
+    }
+
+    /// RepoActions.removeInBackground: without `busy`, so pull, commit and
+    /// the rest keep working meanwhile; git runs from the main worktree,
+    /// never inside the folder it deletes. `leave_first` moves this tab to
+    /// the main worktree before the folder goes. `then` runs once it's gone.
+    #[allow(clippy::too_many_arguments)]
+    fn remove_in_background(
+        &mut self,
+        path: PathBuf,
+        force: bool,
+        main: PathBuf,
+        leave_first: bool,
+        then: Option<super::parts::AlertAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !super::removals::begin(&path, cx) {
+            return;
+        }
+        if leave_first {
+            self.last_undo = None;
+            self.open_worktree_here(main.clone(), cx);
+        }
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let (p, m) = (path.clone(), main.clone());
+            let r = cx.background_executor().spawn(async move { branch::remove_worktree(&m, &p, force) }).await;
+            // The tab that left still loads the main worktree: refresh that,
+            // not the folder that is gone.
+            for _ in 0..100 {
+                if !this.update(cx, |this, _| this.repo.path == path).unwrap_or(false) {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            }
+            this.update_in(cx, |this, window, cx| {
+                super::removals::end(&path, cx);
+                this.refresh(Refresh::All, cx);
+                match r {
+                    Ok(()) => {
+                        if let Some(then) = then {
+                            then(this, window, cx);
+                        }
+                    }
+                    Err(e) => {
+                        let (_, message, info, actions) = this.describe("Remove worktree", &e);
+                        let command = Some(format!("git {}", e.args.join(" ")));
+                        this.problem(tr("Remove worktree failed").into(), message, info, Some((command, e.message)), actions, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// RepoActions.removeWorktreeAndDeleteBranch: asks once, removes the
@@ -389,7 +461,7 @@ impl HistoryView {
     fn remove_worktree_and_delete(&mut self, path: PathBuf, name: String, cx: &mut Context<Self>) {
         let Some(wt) = self.repo.worktrees.iter().find(|w| w.path == path).cloned() else { return };
         let Some(info) = self.repo.branches.get(&name).cloned() else { return };
-        if wt.is_main || wt.path == self.repo.path || wt.branch.as_deref() != Some(name.as_str()) {
+        if wt.is_main || wt.path == self.repo.path || wt.branch.as_deref() != Some(name.as_str()) || super::removals::contains(&wt.path, cx) {
             return;
         }
         let dirty = wt.changes > 0;
@@ -400,23 +472,21 @@ impl HistoryView {
         };
         message.push(' ');
         message.push_str(&branch::only_on_branch_message(&self.repo.path, &name));
-        message.push_str(" Undo (Ctrl+Z) brings the branch back, but not the worktree's folder.");
-        let main = self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
+        message.push(' ');
+        message.push_str(tr("Undo (Ctrl+Z) brings the branch back, but not the worktree's folder."));
+        let main = self.main_worktree();
         let folder = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.ask(
             trf("Remove worktree %@ and delete %@?", &[&folder, &name]),
             message,
             tr("Remove and Delete"),
             move |this, window, cx| {
-                this.undoable(
-                    "Delete branch",
-                    move |_| {
-                        branch::remove_worktree(&main, &wt.path, dirty)?;
-                        branch::delete_local(&main, &name, &info)
-                    },
-                    window,
-                    cx,
-                )
+                let m = main.clone();
+                // The branch only once the folder is gone.
+                let delete: super::parts::AlertAction = Box::new(move |this: &mut HistoryView, window: &mut Window, cx: &mut Context<HistoryView>| {
+                    this.undoable("Delete branch", move |_| branch::delete_local(&m, &name, &info), window, cx)
+                });
+                this.remove_in_background(wt.path, dirty, main, false, Some(delete), window, cx)
             },
             cx,
         );
@@ -805,8 +875,12 @@ impl HistoryView {
         ])
     }
 
-    pub(super) fn sidebar_worktree_menu(&self, path: PathBuf) -> Vec<MenuItem> {
+    pub(super) fn sidebar_worktree_menu(&self, path: PathBuf, cx: &App) -> Vec<MenuItem> {
         let Some(wt) = self.repo.worktrees.iter().find(|w| w.path == path).cloned() else { return vec![] };
+        // SidebarMenu.worktree: only the path while it's being removed.
+        if super::removals::contains(&path, cx) {
+            return vec![MenuItem::disabled(tr("Removing…")), copy_item(tr("Copy Path"), path.to_string_lossy().into_owned())];
+        }
         let current = wt.path == self.repo.path;
         let p = || path.clone();
         let mut open = vec![];
@@ -821,9 +895,14 @@ impl HistoryView {
             remove.push(MenuItem::new(tr("Prune Stale Worktrees"), |this, window, cx| {
                 this.simple("Prune worktrees", |root| run::run(root, &["worktree", "prune"], None).map(|_| ()), window, cx)
             }));
-            if !current {
+            // This tab's own worktree too: it then moves to the main worktree.
+            if !current || self.can_leave_for_main_worktree() {
                 let r = p();
                 remove.push(MenuItem::new(tr("Remove Worktree…"), move |this, _, cx| this.remove_worktree(r, cx)));
+            } else {
+                remove.push(MenuItem::disabled(tr("Remove Worktree…")));
+            }
+            if !current {
                 if let Some(b) = wt.branch.clone().filter(|b| self.repo.branches.contains_key(b)) {
                     let r2 = p();
                     remove.push(MenuItem::new(trf("Remove Worktree and Delete %@…", &[&b]), move |this, _, cx| this.remove_worktree_and_delete(r2, b.clone(), cx)));
