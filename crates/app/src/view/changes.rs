@@ -1340,10 +1340,12 @@ impl HistoryView {
                     .gap(px(8.))
                     .child(
                         primary_button("wt-new-tab", tr("Open in New Tab"), Some("copy-plus"), p.accent, p)
+                            .tooltip(super::help::help(tr("Switch to this worktree in a tab of its own (double-click the row)"), p.dark))
                             .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(new_window.clone(), cx)))),
                     )
                     .child(
                         neutral_button("wt-open-here", tr("Open Here"), p)
+                            .tooltip(super::help::help(tr("Show this worktree in this tab instead"), p.dark))
                             .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
                     )
                     .child(div().flex_1())

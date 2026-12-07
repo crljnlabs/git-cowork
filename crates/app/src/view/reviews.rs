@@ -533,6 +533,7 @@ impl HistoryView {
                 d.child(
                     div()
                         .id("review-add")
+                        .tooltip(super::help::help(tr("Add reviewer"), p.dark))
                         .flex()
                         .items_center()
                         .gap(px(3.))
@@ -599,6 +600,7 @@ impl HistoryView {
             people = people.child(
                 div()
                     .id("review-task")
+                    .tooltip(super::help::help(tr("Open task"), p.dark))
                     .flex()
                     .items_center()
                     .gap(px(8.))

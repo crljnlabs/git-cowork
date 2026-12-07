@@ -3379,6 +3379,13 @@ impl HistoryView {
                 d.child(
                     div()
                         .id("auto-fetch-paused")
+                        .tooltip(help::help(
+                            trf(
+                                "Automatic fetch couldn't sign in and stopped, so it doesn't retry with the same credentials:\n%@\n\nClick to fetch now. It resumes after you sign in under Settings › Accounts or a fetch, pull or push works.",
+                                &[&self.auto_fetch.paused.clone().unwrap_or_default()],
+                            ),
+                            p.dark,
+                        ))
                         .flex()
                         .items_center()
                         .gap(px(5.))

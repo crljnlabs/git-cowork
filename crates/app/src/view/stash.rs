@@ -100,10 +100,12 @@ impl HistoryView {
                     .gap(px(8.))
                     .child(
                         primary_button("stash-pop", tr("Pop"), None, p.accent, p)
+                            .tooltip(super::help::help(tr("Put the changes back and delete the stash"), p.dark))
                             .when(!busy, |d| d.on_click(cx.listener(move |this, _, window, cx| this.pop_stash(pop.clone(), window, cx)))),
                     )
                     .child(
                         neutral_button("stash-apply", tr("Apply"), p)
+                            .tooltip(super::help::help(tr("Put the changes back and keep the stash"), p.dark))
                             .when(!busy, |d| d.on_click(cx.listener(move |this, _, window, cx| this.apply_stash(apply.clone(), window, cx)))),
                     )
                     .child(div().flex_1())
