@@ -73,20 +73,31 @@ fn write_list(key: &std::path::Path, kind: &str, list: &[String]) {
     let _ = std::fs::write(file, list[start..].join("\n") + "\n");
 }
 
-/// A desktop notification, if notify-send is there (libnotify).
-fn notify(title: &str, body: &str, repo_name: &str) {
-    let _ = std::process::Command::new("notify-send")
-        .args(["--app-name=git-cowork", "--icon=git-cowork", &format!("{title} · {repo_name}"), body])
+/// A desktop notification, if notify-send is there (libnotify). Its
+/// default action (a click on it) is reported through `clicked`, which is
+/// set once notify-send exits: Some(true) for a click, Some(false) for
+/// anything else.
+fn notify(title: &str, body: &str, repo_name: &str) -> std::sync::Arc<std::sync::Mutex<Option<bool>>> {
+    let clicked = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let result = clicked.clone();
+    let spawned = std::process::Command::new("notify-send")
+        .args(["--app-name=git-cowork", "--icon=git-cowork", "--action=default=Open", &format!("{title} · {repo_name}"), body])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|mut child| {
-            // Reaped off the UI thread, so no zombie stays behind.
+        .spawn();
+    match spawned {
+        // Waited for off the UI thread (it lasts as long as the
+        // notification does), so no zombie stays behind.
+        Ok(child) => {
             std::thread::spawn(move || {
-                let _ = child.wait();
-            })
-        });
+                let out = child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "default").unwrap_or(false);
+                *result.lock().unwrap() = Some(out);
+            });
+        }
+        Err(_) => *result.lock().unwrap() = Some(false),
+    }
+    clicked
 }
 
 impl HistoryView {
@@ -95,7 +106,7 @@ impl HistoryView {
     }
 
     /// CoworkStore.inbox after a reload, plus CoworkNotifier.deliver.
-    pub(super) fn refresh_inbox(&mut self) {
+    pub(super) fn refresh_inbox(&mut self, cx: &mut Context<Self>) {
         let me = self.cowork.me.email.clone();
         let emails: Vec<String> = self.cowork.known_authors.iter().map(|(_, e)| e.clone()).collect();
         let names: HashMap<String, String> = self.cowork.known_authors.iter().map(|(n, e)| (e.to_lowercase(), n.clone())).collect();
@@ -117,7 +128,25 @@ impl HistoryView {
                         stored.extend(fresh.iter().map(|i| i.id.clone()));
                         write_list(&key, "notified", &stored);
                         for i in fresh.iter().take(5) {
-                            notify(&i.title, &i.detail, &self.repo.name);
+                            let clicked = notify(&i.title, &i.detail, &self.repo.name);
+                            // A click brings this tab to the front and opens the item.
+                            let item = i.clone();
+                            cx.spawn(async move |this, cx| {
+                                let click = loop {
+                                    if let Some(c) = *clicked.lock().unwrap() {
+                                        break c;
+                                    }
+                                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                                };
+                                if click {
+                                    this.update(cx, |this, cx| {
+                                        cx.emit(super::tabs::TabEvent::Reveal);
+                                        this.open_inbox_item(item, cx);
+                                    })
+                                    .ok();
+                                }
+                            })
+                            .detach();
                         }
                     }
                 }

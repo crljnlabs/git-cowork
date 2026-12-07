@@ -37,6 +37,9 @@ pub enum TabEvent {
     /// This tab's worktree was removed elsewhere: show this main worktree
     /// (RepoWindow.openHere for a gone folder, git-cowork PR #55).
     LeaveVanished(PathBuf),
+    /// A notification of this tab was clicked: this tab and its window to
+    /// the front.
+    Reveal,
 }
 
 actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository]);
@@ -329,6 +332,12 @@ impl TabsView {
             TabEvent::OpenInTab(path) => {
                 let except = from.map(|ix| self.tabs[ix].id);
                 self.open_in_tab(path.clone(), except, window, cx)
+            }
+            TabEvent::Reveal => {
+                if let Some(ix) = from {
+                    self.select(ix, window, cx);
+                }
+                window.activate_window();
             }
             TabEvent::Loaded(repo) => {
                 let Some(repo) = repo.borrow_mut().take() else { return };

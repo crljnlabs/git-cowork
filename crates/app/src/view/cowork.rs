@@ -264,7 +264,7 @@ impl HistoryView {
                     this.cowork.tip = tip;
                     let shared = super::hub::has_shared(&snap);
                     this.cowork.snapshot = snap;
-                    this.refresh_inbox();
+                    this.refresh_inbox(cx);
                     if shared {
                         super::hub::changed(cx);
                     }
