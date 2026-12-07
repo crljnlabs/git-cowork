@@ -534,6 +534,32 @@ impl TabsView {
         .detach();
     }
 
+    /// RepoWindow.dropDestination → open: the first folder (or the first
+    /// item), resolved to its repository; "Not a git repository" otherwise.
+    fn drop_folder(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        // The clone sheet over the tab takes it itself.
+        if self.clone.is_some() {
+            return;
+        }
+        let Some(Content::Repo(view)) = self.tabs.get(self.active).map(|t| &t.content) else { return };
+        let view = view.clone();
+        let list = paths.paths();
+        let Some(chosen) = list.iter().find(|p| p.is_dir()).or(list.first()).cloned() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let p = chosen.clone();
+            let top = cx.background_executor().spawn(async move { git_cowork_core::run::text(&p, &["rev-parse", "--show-toplevel"]).trim().to_string() }).await;
+            this.update_in(cx, |this, window, cx| {
+                if top.is_empty() {
+                    view.update(cx, |v, cx| v.inform(tr("Not a git repository").into(), chosen.display().to_string(), cx));
+                } else {
+                    this.open_in_tab(PathBuf::from(top), None, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// OpenSession.window(showing:except:).
     fn tab_showing(&self, path: &std::path::Path, except: Option<u64>, cx: &App) -> Option<usize> {
         let want = git_cowork_core::session::real(path);
@@ -1017,6 +1043,13 @@ impl Render for TabsView {
             .id("tabs")
             .key_context("Tabs")
             .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| this.drag_dropped(cx)))
+            // RepoWindow: drop a folder anywhere; over a repository it opens
+            // in a new tab (a welcome tab opens it itself).
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_folder(paths, window, cx)))
+            .drag_over::<ExternalPaths>({
+                let accent = p.accent;
+                move |s, _, _, _| s.border_2().border_color(accent)
+            })
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloneRepository, window, cx| this.show_clone(window, cx)))
