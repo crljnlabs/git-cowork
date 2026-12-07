@@ -118,6 +118,11 @@ pub struct HistoryView {
     /// The optional history columns shown (HistoryColumn.hiddenColumns),
     /// read from the settings on each render.
     columns: HistoryColumns,
+    /// The history's column widths, dragged in its header.
+    col_w: ColWidths,
+    /// Where the history table starts in the window and how wide it is, from
+    /// the last layout, for dragging its column dividers.
+    table_frame: (f32, f32),
     /// Whether the sidebar shows. The widths the user chose are in the
     /// settings (RepoView's @AppStorage); the drawn ones come from `fitted`.
     sidebar_visible: bool,
@@ -271,6 +276,78 @@ impl Render for DraggedDivider {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
     }
+}
+
+/// A history column whose right-hand divider is dragged in the header.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Col {
+    Refs,
+    Graph,
+    Message,
+    Author,
+    Date,
+    /// Always the last column: it has no divider of its own.
+    Sha,
+}
+
+/// What is dragged while a column divider moves; draws nothing.
+#[derive(Clone)]
+pub struct DraggedColumn(Col);
+
+impl Render for DraggedColumn {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The history's column widths (HistoryColumn.width and minWidth). The
+/// columns resize by dragging the dividers in the header, as the Mac's
+/// NSTableView columns do (resizingMask .userResizingMask), and like there
+/// the widths aren't saved. The graph follows its lanes until it is dragged
+/// (graphUserResized); the commit message takes the rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ColWidths {
+    refs: f32,
+    graph: Option<f32>,
+    author: f32,
+    date: f32,
+    sha: f32,
+}
+
+impl Default for ColWidths {
+    fn default() -> Self {
+        ColWidths { refs: g::BADGE_COLUMN, graph: None, author: g::AUTHOR_COLUMN, date: g::DATE_COLUMN, sha: g::SHA_COLUMN }
+    }
+}
+
+/// HistoryColumn.minWidth.
+mod col_min {
+    pub const REFS: f32 = 60.;
+    pub const GRAPH: f32 = 40.;
+    pub const MESSAGE: f32 = 160.;
+    pub const OTHER: f32 = 50.;
+}
+
+/// `v` within lo...hi; lo wins when the range is empty (a narrow window).
+fn fit(v: f32, lo: f32, hi: f32) -> f32 {
+    v.min(hi).max(lo).round()
+}
+
+/// The divider at the right of `col` in the header: a hairline with a
+/// wider grip, like the panels' dividers.
+fn col_divider(id: &'static str, col: Col, p: &Palette) -> Div {
+    div().relative().flex_none().w(px(1.)).h(px(18.)).bg(p.separator).child(
+        div()
+            .id(id)
+            .absolute()
+            .top(px(-6.))
+            .left(px(-3.))
+            .w(px(7.))
+            .h(px(30.))
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_drag(DraggedColumn(col), |d: &DraggedColumn, _, _, cx| cx.new(|_| d.clone())),
+    )
 }
 
 /// The last layout: where the sidebar starts, the window's width, and the
@@ -534,6 +611,8 @@ impl HistoryView {
             sha_copied: false,
             sha_copied_task: None,
             columns: HistoryColumns::current(),
+            col_w: ColWidths::default(),
+            table_frame: (0., 0.),
             divider_frame: DividerFrame::default(),
             _save_widths: None,
             sidebar_visible: true,
@@ -974,10 +1053,6 @@ fn icon(name: &str, size: f32, color: Rgba) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).flex_none().size(px(size)).text_color(color)
 }
 
-fn hairline_v(p: &Palette) -> Div {
-    div().w(px(1.)).h_full().flex_none().bg(p.separator)
-}
-
 /// Fetch, Pull, Push, Branch, Worktree, Stash, Pop, Terminal, Editor.
 const TOOLBAR_ACTIONS: usize = 9;
 
@@ -1265,6 +1340,68 @@ impl HistoryView {
         self.host.as_ref()?.read(cx).ci_state(sha)
     }
 
+    /// The graph column's width: its lanes', until it is dragged.
+    fn graph_w(&self) -> f32 {
+        self.col_w.graph.unwrap_or(self.graph_width)
+    }
+
+    /// Widest the row's badges and "+N" may be in the Branch / tag column.
+    fn badge_room(&self) -> f32 {
+        (self.col_w.refs - g::BADGE_LEAD - 6.).max(0.)
+    }
+
+    /// HistoryColumns.tableViewColumnDidResize: the divider right of `col`
+    /// follows the mouse. The commit message takes what the others leave and
+    /// keeps its minimum; its own divider moves width to and from the next
+    /// shown column, so nothing ends up past the right edge.
+    fn drag_column(&mut self, col: Col, x: f32, cx: &mut Context<Self>) {
+        let (left, total) = self.table_frame;
+        let at = x - left;
+        let c = self.columns;
+        let mut w = self.col_w;
+        let gw = self.graph_w();
+        // The optional columns shown, left to right, each after a 1 px divider.
+        let shown: Vec<(Col, f32)> =
+            [(c.author, Col::Author, w.author), (c.date, Col::Date, w.date), (c.sha, Col::Sha, w.sha)].iter().filter(|t| t.0).map(|t| (t.1, t.2)).collect();
+        let others: f32 = shown.iter().map(|(_, cw)| cw + 1.).sum();
+        let message_left = w.refs + gw + 1.;
+        let message = total - message_left - others;
+        // What the message can give before it reaches its minimum.
+        let room = (message - col_min::MESSAGE).max(0.);
+        match col {
+            Col::Refs => w.refs = fit(at, col_min::REFS, w.refs + room),
+            Col::Graph => w.graph = Some(fit(at - w.refs, col_min::GRAPH, gw + room)),
+            Col::Message => {
+                let Some(&(next, next_w)) = shown.first() else { return };
+                let next_right = message_left + message + 1. + next_w;
+                let v = fit(next_right - at - 1., col_min::OTHER, next_w + room);
+                match next {
+                    Col::Author => w.author = v,
+                    Col::Date => w.date = v,
+                    _ => w.sha = v,
+                }
+            }
+            Col::Sha => {}
+            Col::Author | Col::Date => {
+                let mut col_left = message_left + message + 1.;
+                for (k, cw) in &shown {
+                    if *k == col {
+                        break;
+                    }
+                    col_left += cw + 1.;
+                }
+                let current = if col == Col::Author { w.author } else { w.date };
+                let v = fit(at - col_left, col_min::OTHER, current + room);
+                if col == Col::Author { w.author = v } else { w.date = v }
+            }
+        }
+        if w != self.col_w {
+            self.col_w = w;
+            self.close_badge_list(cx);
+            cx.notify();
+        }
+    }
+
     /// ResizeDivider.onChanged: the panel follows the mouse within its range;
     /// the width is saved once the divider rests.
     fn drag_divider(&mut self, panel: Panel, x: f32, cx: &mut Context<Self>) {
@@ -1364,6 +1501,7 @@ impl Render for HistoryView {
         self.sync_task_editor(window, cx);
         self.sync_review_editor(window, cx);
         let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };
+        self.table_frame = ((if column { column_w + 1. } else { 0. }) + if self.sidebar_visible { sidebar_w + 1. } else { 0. }, center_w);
         self.watch_undo(cx);
         self.columns = HistoryColumns::current();
         let (center, inspector) = match (self.center, self.open_diff.is_some()) {
@@ -1377,6 +1515,7 @@ impl Render for HistoryView {
         div()
             .id("history-root")
             .on_drag_move::<DraggedDivider>(cx.listener(|this, e: &DragMoveEvent<DraggedDivider>, _, cx| this.drag_divider(e.drag(cx).0, f32::from(e.event.position.x), cx)))
+            .on_drag_move::<DraggedColumn>(cx.listener(|this, e: &DragMoveEvent<DraggedColumn>, _, cx| this.drag_column(e.drag(cx).0, f32::from(e.event.position.x), cx)))
             .key_context("History")
             .track_focus(&self.focus)
             // BoardView: "n" makes a new task while the board has the focus
@@ -2580,8 +2719,10 @@ impl HistoryView {
     // ------------------------------------------------------------ table
 
     fn table(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let gw = self.graph_width;
-        let head = |s: &'static str| text(s, 11., p.secondary).font_weight(FontWeight::SEMIBOLD);
+        let gw = self.graph_w();
+        let refs = self.col_w.refs;
+        // NSTableHeaderCell: one line, cut with "…" in a narrow column.
+        let head = |s: &'static str| text(s, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).truncate();
         let header = div()
             .flex()
             .flex_none()
@@ -2589,14 +2730,20 @@ impl HistoryView {
             .h(px(m::PANEL_HEADER + 1.))
             .border_b_1()
             .border_color(p.separator)
-            .child(div().w(px(g::BADGE_COLUMN)).pl(px(g::BADGE_LEAD)).child(head(tr("Branch / tag"))))
-            .child(hairline_v(p).h(px(18.)))
-            .child(div().w(px(gw - 1.)).pl(px(10.)).child(head(tr("Graph"))))
-            .child(hairline_v(p).h(px(18.)))
-            .child(div().flex_1().pl(px(10.)).child(head(tr("Commit message"))))
-            .when(self.columns.author, |d| d.child(hairline_v(p).h(px(18.))).child(div().w(px(g::AUTHOR_COLUMN)).pl(px(10.)).child(head(tr("Author")))))
-            .when(self.columns.date, |d| d.child(hairline_v(p).h(px(18.))).child(div().w(px(g::DATE_COLUMN)).pl(px(10.)).child(head(tr("Date")))))
-            .when(self.columns.sha, |d| d.child(hairline_v(p).h(px(18.))).child(div().w(px(g::SHA_COLUMN)).pl(px(10.)).child(head(tr("SHA")))))
+            .child(div().w(px(refs)).flex_none().overflow_hidden().pl(px(g::BADGE_LEAD)).child(head(tr("Branch / tag"))))
+            .child(col_divider("col-refs", Col::Refs, p))
+            .child(div().w(px(gw - 1.)).flex_none().overflow_hidden().pl(px(10.)).child(head(tr("Graph"))))
+            .child(col_divider("col-graph", Col::Graph, p))
+            .child(div().flex_1().min_w_0().pl(px(10.)).child(head(tr("Commit message"))))
+            .when(self.columns.author, |d| d.child(col_divider("col-message", Col::Message, p)).child(div().w(px(self.col_w.author)).flex_none().overflow_hidden().pl(px(10.)).child(head(tr("Author")))))
+            .when(self.columns.date, |d| {
+                let left = if self.columns.author { Col::Author } else { Col::Message };
+                d.child(col_divider("col-before-date", left, p)).child(div().w(px(self.col_w.date)).flex_none().overflow_hidden().pl(px(10.)).child(head(tr("Date"))))
+            })
+            .when(self.columns.sha, |d| {
+                let left = if self.columns.date { Col::Date } else if self.columns.author { Col::Author } else { Col::Message };
+                d.child(col_divider("col-before-sha", left, p)).child(div().w(px(self.col_w.sha)).flex_none().overflow_hidden().pl(px(10.)).child(head(tr("SHA"))))
+            })
             // HistoryHeaderView: a gear at the right edge (over the last
             // title) opens the column menu, as does a right-click anywhere.
             .relative()
@@ -2670,7 +2817,8 @@ impl HistoryView {
     fn row(&self, ix: usize, i: usize, p: &Palette, spans: &[Span], cx: &mut Context<Self>) -> AnyElement {
         let commit = &self.repo.commits[i];
         let row = self.repo.graph.rows[i];
-        let gw = self.graph_width;
+        let gw = self.graph_w();
+        let refs = self.col_w.refs;
         let selected = self.selected == Some(ix);
         let hovered = self.hovered == Some(ix);
         let is_head = commit.id == self.repo.head_id;
@@ -2679,7 +2827,7 @@ impl HistoryView {
         let lane_c = theme::lane(row.color as usize);
         // While filtering every node sits in the first lane, without lines.
         let filtering = self.search.filtering();
-        let node_x = g::BADGE_COLUMN + g::node_x(if filtering { 0 } else { row.lane as usize }, gw);
+        let node_x = refs + g::node_x(if filtering { 0 } else { row.lane as usize }, gw);
         let mid = g::ROW / 2.0;
         let bg = p.content;
 
@@ -2706,14 +2854,14 @@ impl HistoryView {
         // the last slot; one line per slot is enough.
         let mut through: Vec<(f32, u32)> = Vec::new();
         for s in spans.iter().filter(|s| !filtering && s.start as usize <= i && i <= s.end as usize) {
-            let x = g::BADGE_COLUMN + g::node_x(s.lane as usize, gw);
+            let x = refs + g::node_x(s.lane as usize, gw);
             match through.iter_mut().find(|(tx, _)| *tx == x) {
                 Some(t) => t.1 = s.color,
                 None => through.push((x, s.color)),
             }
         }
         let badge = commit.badges.first().cloned();
-        let expandable = badge.as_ref().is_some_and(|b| commit.badges.len() > 1 || badge_name_cut(b, cx));
+        let expandable = badge.as_ref().is_some_and(|b| commit.badges.len() > 1 || badge_name_cut(b, self.badge_room(), cx));
         let expanded = self.badge_list == Some(ix);
         let connector = badge.as_ref().map(|_| alpha(lane_c, if dimmed { 0.5 } else { 0.9 }));
         let fade = move |c: Rgba| if dimmed { blend(c, bg, 1.0 - g::DIMMED) } else { c };
@@ -2748,7 +2896,7 @@ impl HistoryView {
                     );
                 }
                 if let Some(c) = connector {
-                    let x0 = g::BADGE_COLUMN;
+                    let x0 = refs;
                     window.paint_quad(fill(Bounds::new(at(x0, mid - 0.75), size(px(node_x - g::NODE / 2. - x0), px(1.5))), c));
                 }
                 let y = |a: Anchor| match a {
@@ -2766,8 +2914,8 @@ impl HistoryView {
                 }
                 let r = g::BEND;
                 for line in &lines {
-                    let x1 = g::BADGE_COLUMN + g::node_x(line.from_lane as usize, gw);
-                    let x2 = g::BADGE_COLUMN + g::node_x(line.to_lane as usize, gw);
+                    let x1 = refs + g::node_x(line.from_lane as usize, gw);
+                    let x2 = refs + g::node_x(line.to_lane as usize, gw);
                     let (y1, y2) = (y(line.from), y(line.to));
                     let mut b = PathBuilder::stroke(px(g::LINE));
                     b.move_to(at(x1, y1));
@@ -2792,7 +2940,7 @@ impl HistoryView {
                 for j in &joins {
                     // GraphDrawing.drawWIPJoin: down its own lane from the
                     // top, then sideways into the node.
-                    let x = g::BADGE_COLUMN + g::node_x(j.lane, gw);
+                    let x = refs + g::node_x(j.lane, gw);
                     let dir = if node_x > x { 1.0 } else { -1.0 };
                     let mut b = PathBuilder::stroke(px(2.)).dash_array(&[px(g::WIP_DASH.0), px(g::WIP_DASH.1)]);
                     b.move_to(at(x, 0.));
@@ -2897,7 +3045,7 @@ impl HistoryView {
                 // Badges, then the connector from their right edge to the
                 // column end (HistoryCell.drawBadges); never behind a badge.
                 div()
-                    .w(px(g::BADGE_COLUMN))
+                    .w(px(refs))
                     .flex_none()
                     .relative()
                     .flex()
@@ -2913,7 +3061,7 @@ impl HistoryView {
                                 .items_center()
                                 .gap(px(4.))
                                 .min_w_0()
-                                .max_w(px(g::BADGE_COLUMN - g::BADGE_LEAD - 6.))
+                                .max_w(px(self.badge_room()))
                                 .child(badge_view(&b, lane_c, p))
                                 .when(more > 0, |d| {
                                     d.child(
@@ -2968,12 +3116,12 @@ impl HistoryView {
             )
             // HistoryCell: author and date 12 pt, the short sha mono 11 pt.
             .when(self.columns.author, |d| {
-                d.child(div().w(px(g::AUTHOR_COLUMN)).flex_none().pl(px(10.)).text_size(px(12.)).text_color(date_c).truncate().child(commit.author.clone()))
+                d.child(div().w(px(self.col_w.author)).flex_none().pl(px(10.)).text_size(px(12.)).text_color(date_c).truncate().child(commit.author.clone()))
             })
             .when(self.columns.date, |d| {
                 d.child(
                     div()
-                        .w(px(g::DATE_COLUMN))
+                        .w(px(self.col_w.date))
                         .flex_none()
                         .pl(px(10.))
                         .text_size(px(12.))
@@ -2984,7 +3132,7 @@ impl HistoryView {
             })
             .when(self.columns.sha, |d| {
                 d.child(
-                    div().w(px(g::SHA_COLUMN)).flex_none().pl(px(10.)).text_size(px(11.)).font_family(theme::MONO).text_color(date_c).truncate().child(commit.short().to_string()),
+                    div().w(px(self.col_w.sha)).flex_none().pl(px(10.)).text_size(px(11.)).font_family(theme::MONO).text_color(date_c).truncate().child(commit.short().to_string()),
                 )
             })
             .children(initials)
@@ -3006,12 +3154,13 @@ impl HistoryView {
             _ => None,
         };
         let is_stash = stash.is_some();
-        let gw = self.graph_width;
+        let gw = self.graph_w();
+        let refs = self.col_w.refs;
         let selected = self.selected == Some(ix);
         let hovered = self.hovered == Some(ix);
         let dimmed = other.is_some() && !selected;
         let lane_c = theme::lane(w.color as usize);
-        let node_x = g::BADGE_COLUMN + g::node_x(w.lane, gw);
+        let node_x = refs + g::node_x(w.lane, gw);
         let mid = g::ROW / 2.0;
         let bg = p.content;
 
@@ -3052,7 +3201,7 @@ impl HistoryView {
                 let dash = [px(g::WIP_DASH.0), px(g::WIP_DASH.1)];
                 // Lanes entering the commit below pass straight through.
                 for (lane, color) in &pass {
-                    let x = g::BADGE_COLUMN + g::node_x(*lane, gw);
+                    let x = refs + g::node_x(*lane, gw);
                     let mut b = PathBuilder::stroke(px(g::LINE));
                     b.move_to(at(x, 0.));
                     b.line_to(at(x, if *lane == own_lane { mid - r } else { g::ROW }));
@@ -3062,7 +3211,7 @@ impl HistoryView {
                 }
                 // WIP rows higher up on the same commit pass by in their own lanes.
                 for (lane, color) in &dashed {
-                    let x = g::BADGE_COLUMN + g::node_x(*lane, gw);
+                    let x = refs + g::node_x(*lane, gw);
                     let mut b = PathBuilder::stroke(px(2.)).dash_array(&dash);
                     b.move_to(at(x, 0.));
                     b.line_to(at(x, g::ROW));
@@ -3213,17 +3362,17 @@ impl HistoryView {
             .when(is_stash, |d| {
                 d.child(div().absolute().top(px(mid - 5.5)).left(px(node_x - 5.5)).child(icon("archive", 11., lane_c)))
             })
-            .child(div().w(px(g::BADGE_COLUMN + gw)).flex_none())
+            .child(div().w(px(refs + gw)).flex_none())
             .child(div().flex_1().min_w_0().px(px(10.)).child(message))
-            .when(self.columns.author, |d| d.child(div().w(px(g::AUTHOR_COLUMN)).flex_none()))
+            .when(self.columns.author, |d| d.child(div().w(px(self.col_w.author)).flex_none()))
             .when(self.columns.date, |d| {
-                d.child(div().w(px(g::DATE_COLUMN)).flex_none().children(
+                d.child(div().w(px(self.col_w.date)).flex_none().children(
                     stash.as_ref().and_then(|s| s.time.map(|t| text(git::relative(t, &s.short_date), 12., secondary).whitespace_nowrap())),
                 ))
             })
             // A stash shows its selector where commits show the sha.
             .when(self.columns.sha, |d| {
-                d.child(div().w(px(g::SHA_COLUMN)).flex_none().pl(px(10.)).children(
+                d.child(div().w(px(self.col_w.sha)).flex_none().pl(px(10.)).children(
                     stash.as_ref().map(|s| text(s.selector.clone(), 11., secondary).font_family(theme::MONO).whitespace_nowrap().truncate()),
                 ))
             })
@@ -3471,22 +3620,19 @@ fn badge_name_width(b: &Badge, cx: &App) -> f32 {
     b.name.chars().map(|c| ts.advance(id, px(11.), c).map(|s| f32::from(s.width)).unwrap_or(6.)).sum()
 }
 
-/// Widest the row's badges and "+N" may be.
-const BADGE_ROOM: f32 = g::BADGE_COLUMN - g::BADGE_LEAD - 6.;
-
 /// The badge's name doesn't fit the Branch / Tag column whole
-/// (BadgeRowFit.hidesSomething for a lone badge).
-fn badge_name_cut(b: &Badge, cx: &App) -> bool {
-    badge_name_width(b, cx) > BADGE_ROOM - badge_chrome(b)
+/// (BadgeRowFit.hidesSomething for a lone badge). `room`: badge_room.
+fn badge_name_cut(b: &Badge, room: f32, cx: &App) -> bool {
+    badge_name_width(b, cx) > room - badge_chrome(b)
 }
 
 /// How wide the row's own badge and "+N" are drawn, so the expanded list
 /// covers them (BadgeListLayout's `covering`).
-fn badge_row_extent(badges: &[Badge], cx: &App) -> f32 {
+fn badge_row_extent(badges: &[Badge], room: f32, cx: &App) -> f32 {
     let Some(first) = badges.first() else { return 0. };
     let more = badges.len() - 1;
     let chip = if more > 0 { 4. + 10. + 6.5 * more.to_string().len() as f32 } else { 0. };
-    (badge_chrome(first) + badge_name_width(first, cx) + chip).min(BADGE_ROOM)
+    (badge_chrome(first) + badge_name_width(first, cx) + chip).min(room)
 }
 
 fn badge_view(b: &Badge, lane_c: Rgba, p: &Palette) -> AnyElement {

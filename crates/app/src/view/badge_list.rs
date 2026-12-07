@@ -102,7 +102,7 @@ impl HistoryView {
             .bg(p.content)
             .border_1()
             .border_color(p.separator)
-            .min_w(px(super::badge_row_extent(&commit.badges, cx) + PADDING * 2. + 2.))
+            .min_w(px(super::badge_row_extent(&commit.badges, self.badge_room(), cx) + PADDING * 2. + 2.))
             .rounded(px(6.))
             .shadow_lg()
             .children(lines)
