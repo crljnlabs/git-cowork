@@ -5,7 +5,7 @@
 //! ref means re-reading tasks. Changes are picked up in batches every
 //! 0.3 s, like FSEvents' latency.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -34,6 +34,10 @@ pub struct Watch {
     pub pass_start: Option<Instant>,
     /// The window is focused: changes that keep coming are read more often.
     pub active: bool,
+    /// Other worktrees whose files changed: their counts are read again
+    /// (scheduleWorktreeInfo), not the whole repository.
+    due_worktrees: HashSet<PathBuf>,
+    worktree_info: Option<Task<()>>,
     _drain: Option<Task<()>>,
     _setup: Option<Task<()>>,
 }
@@ -223,10 +227,102 @@ impl HistoryView {
         .detach();
     }
 
-    /// A relevant change in `wt`: this worktree is read again; another one's
-    /// counts come with the same read (Repo::load reads every worktree).
-    fn changed_in(&mut self, _wt: &Path, cx: &mut Context<Self>) {
-        self.schedule_refresh(cx);
+    /// sortOut: a relevant change in this worktree is read again with the
+    /// whole repository; in another one only its counts are.
+    fn changed_in(&mut self, wt: &Path, cx: &mut Context<Self>) {
+        if wt == self.repo.path {
+            self.schedule_refresh(cx);
+        } else {
+            self.schedule_worktree_info(wt.to_path_buf(), cx);
+        }
+    }
+
+    /// scheduleWorktreeInfo: another worktree's files changed: its counts
+    /// are read after a gap, once for every change that arrives meanwhile.
+    /// Nobody acts on these counts, so there is no hurry.
+    fn schedule_worktree_info(&mut self, wt: PathBuf, cx: &mut Context<Self>) {
+        self.watch.due_worktrees.insert(wt);
+        if self.watch.worktree_info.is_some() {
+            return;
+        }
+        self.watch.worktree_info = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(active) = this.update(cx, |this, _| this.watch.active) else { return };
+                let gap = if active { pacing::WATCHED_GAP } else { pacing::UNWATCHED_GAP };
+                cx.background_executor().timer(Duration::from_secs_f64(gap)).await;
+                let Ok(paths) = this.update(cx, |this, _| std::mem::take(&mut this.watch.due_worktrees)) else { return };
+                if !paths.is_empty() {
+                    let asked: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                    let infos = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let found = git_cowork_core::workspace::each(&asked, git_cowork_core::workspace::status_of);
+                            (asked, found)
+                        })
+                        .await;
+                    if this.update(cx, |this, cx| this.apply_worktree_info(infos.0, infos.1, cx)).is_err() {
+                        return;
+                    }
+                }
+                // Done when nothing came in while reading; checked and
+                // cleared in one step, so no change is left waiting.
+                let done = this.update(cx, |this, _| {
+                    let done = this.watch.due_worktrees.is_empty();
+                    if done {
+                        this.watch.worktree_info = None;
+                    }
+                    done
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// refreshWorktreeInfo: new counts for the "// WIP" rows of other
+    /// worktrees (none where git failed, as Repo::load), and the open
+    /// worktree panel reads its files again (WorktreePanel's reloadKey).
+    fn apply_worktree_info(
+        &mut self,
+        asked: Vec<String>,
+        found: HashMap<String, git_cowork_core::workspace::WorktreeInfo>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for path in &asked {
+            let counts = found.get(path).map(|i| (i.changes, i.ahead, i.behind)).unwrap_or((0, 0, 0));
+            let Some(w) = self.repo.worktrees.iter_mut().find(|w| w.path.to_string_lossy() == path.as_str()) else { continue };
+            if (w.changes, w.ahead, w.behind) != counts {
+                (w.changes, w.ahead, w.behind) = counts;
+                changed = true;
+            }
+        }
+        let shown = self.selected.and_then(|r| match self.rows.rows.get(r) {
+            Some(super::HistoryRow::OtherWip(w)) => Some(*w),
+            _ => None,
+        });
+        if changed {
+            self.rebuild_rows();
+        }
+        // The selection may have moved (a WIP row came or went).
+        let now = self.selected.and_then(|r| match self.rows.rows.get(r) {
+            Some(super::HistoryRow::OtherWip(w)) => Some(*w),
+            _ => None,
+        });
+        if let Some(w) = now
+            && self.repo.worktrees.get(w).is_some_and(|x| asked.iter().any(|a| x.path.to_string_lossy() == a.as_str()))
+        {
+            self.load_worktree_status(w, cx);
+        } else if shown.is_some() && now.is_none() && self.selected.is_some() {
+            // Its WIP row is gone (all committed or discarded): HEAD is selected now.
+            if let Some(r) = self.selected.take() {
+                self.select_row(r, false, cx);
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     /// scheduleRefresh: one change shows after a short settle time; while
