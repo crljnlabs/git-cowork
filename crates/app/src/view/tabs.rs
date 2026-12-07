@@ -320,6 +320,33 @@ impl TabsView {
         Tab::new(Content::Welcome(view), None, subs)
     }
 
+    /// RepoWindow.body: a tab with neither a workspace (deleted, here or in
+    /// another window) nor a repository is the welcome screen.
+    fn retire_gone_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone: Vec<usize> = (0..self.tabs.len())
+            .filter(|&ix| {
+                let t = &self.tabs[ix];
+                let choosing = match &t.content {
+                    Content::Repo(v) => v.read(cx).choosing(),
+                    Content::Unloaded(p) => p.as_os_str().is_empty(),
+                    Content::Welcome(_) => false,
+                };
+                choosing && t.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_none())
+            })
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        for ix in gone {
+            let tab = self.welcome_tab(window, cx);
+            self.replace_tab(ix, tab);
+            if ix == self.active {
+                self.focus_active(window, cx);
+            }
+        }
+        self.save_session(cx);
+    }
+
     /// A workspace tab with only its tree ("Choose a repository").
     fn chooser_tab(&mut self, ws: Entity<super::workspace::WorkspaceState>, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let force_dark = self.force_dark;
@@ -1022,6 +1049,7 @@ impl EventEmitter<TabEvent> for WelcomeView {}
 
 impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.retire_gone_choosers(window, cx);
         let p = self.palette(window);
         super::help::menu_shown(window, cx.entity_id(), self.menu.is_some());
         // Only the shown tab's menus and sheets hide help tags.
