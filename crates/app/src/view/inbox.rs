@@ -76,27 +76,37 @@ fn write_list(key: &std::path::Path, kind: &str, list: &[String]) {
 /// A desktop notification, if notify-send is there (libnotify). Its
 /// default action (a click on it) is reported through `clicked`, which is
 /// set once notify-send exits: Some(true) for a click, Some(false) for
-/// anything else.
+/// anything else. libnotify before 0.8 (Ubuntu 22.04, Debian 12) has no
+/// --action and refuses the call: then it is sent again without one.
 fn notify(title: &str, body: &str, repo_name: &str) -> std::sync::Arc<std::sync::Mutex<Option<bool>>> {
+    use std::process::{Command, Stdio};
     let clicked = std::sync::Arc::new(std::sync::Mutex::new(None));
     let result = clicked.clone();
-    let spawned = std::process::Command::new("notify-send")
-        .args(["--app-name=git-cowork", "--icon=git-cowork", "--action=default=Open", &format!("{title} · {repo_name}"), body])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    match spawned {
-        // Waited for off the UI thread (it lasts as long as the
-        // notification does), so no zombie stays behind.
-        Ok(child) => {
-            std::thread::spawn(move || {
-                let out = child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "default").unwrap_or(false);
-                *result.lock().unwrap() = Some(out);
-            });
+    let summary = format!("{title} · {repo_name}");
+    let send = |action: bool| {
+        let mut c = Command::new("notify-send");
+        c.args(["--app-name=git-cowork", "--icon=git-cowork"]);
+        if action {
+            c.arg("--action=default=Open");
         }
-        Err(_) => *result.lock().unwrap() = Some(false),
-    }
+        c.args([summary.as_str(), body]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    };
+    let mut with_action = send(true);
+    let mut plain = send(false);
+    // Waited for off the UI thread (it lasts as long as the notification
+    // does), so no zombie stays behind.
+    std::thread::spawn(move || {
+        let click = match with_action.spawn().and_then(|c| c.wait_with_output()) {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim() == "default",
+            Ok(o) if String::from_utf8_lossy(&o.stderr).contains("--action") => {
+                let _ = plain.status();
+                false
+            }
+            _ => false,
+        };
+        *result.lock().unwrap() = Some(click);
+    });
     clicked
 }
 
