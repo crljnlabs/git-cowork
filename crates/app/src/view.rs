@@ -57,6 +57,10 @@ pub struct HistoryView {
     rows: HistoryRows,
     /// Selected list row.
     selected: Option<usize>,
+    /// The selection while the filter hides its row: the table shows none,
+    /// the inspector keeps showing it, and it comes back when the filter
+    /// does (HistoryTable.applySelection; model.selection stays).
+    kept: Option<(SelKey, HistoryRow)>,
     details: Option<Details>,
     details_task: Option<Task<()>>,
     hovered: Option<usize>,
@@ -532,7 +536,7 @@ fn graph_width(rows: &HistoryRows) -> f32 {
 }
 
 /// A selection that survives a rebuild of the rows.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum SelKey {
     Wip,
     Stash(String),
@@ -573,6 +577,7 @@ impl HistoryView {
             repo,
             rows,
             selected: None,
+            kept: None,
             details: None,
             details_task: None,
             hovered: None,
@@ -779,7 +784,8 @@ impl HistoryView {
     }
 
     fn sel_key(&self) -> Option<SelKey> {
-        Some(match self.rows.rows.get(self.selected?)? {
+        let Some(sel) = self.selected else { return self.kept.as_ref().map(|k| k.0.clone()) };
+        Some(match self.rows.rows.get(sel)? {
             HistoryRow::Wip => SelKey::Wip,
             HistoryRow::OtherWip(w) => SelKey::Worktree(self.repo.worktrees.get(*w)?.path.clone()),
             HistoryRow::Stash(i) => SelKey::Stash(self.repo.stashes.get(*i)?.sha.clone()),
@@ -797,6 +803,23 @@ impl HistoryView {
         })
     }
 
+    /// The row `key` stands for in the repository, shown or not.
+    fn row_in_repo(&self, key: &SelKey) -> Option<HistoryRow> {
+        match key {
+            SelKey::Wip => Some(HistoryRow::Wip),
+            SelKey::Worktree(p) => self.repo.worktrees.iter().position(|w| &w.path == p).map(HistoryRow::OtherWip),
+            SelKey::Stash(sha) => self.repo.stashes.iter().position(|s| &s.sha == sha).map(HistoryRow::Stash),
+            SelKey::Commit(id) => self.repo.commits.iter().position(|c| &c.id == id).map(HistoryRow::Commit),
+        }
+    }
+
+    /// While filtering, a selection the filter hides is kept (not shown in
+    /// the table); returns whether it was.
+    fn keep_hidden(&mut self, key: Option<SelKey>) -> bool {
+        self.kept = key.filter(|_| self.search.filtering()).and_then(|k| self.row_in_repo(&k).map(|r| (k, r)));
+        self.kept.is_some()
+    }
+
     /// New rows for the current repo; keeps the selection on the same thing.
     fn rebuild_rows(&mut self) {
         let key = self.sel_key();
@@ -804,8 +827,16 @@ impl HistoryView {
         // One lane while filtering (HistoryColumns.autoSizeGraphColumn).
         self.graph_width = graph_width(&self.rows);
         let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
-        // A WIP that disappeared (all committed): select HEAD instead.
-        self.selected = key.and_then(|k| self.row_of(&k)).or(head);
+        let row = key.as_ref().and_then(|k| self.row_of(k));
+        self.selected = match row {
+            Some(r) => {
+                self.kept = None;
+                Some(r)
+            }
+            None if self.keep_hidden(key) => None,
+            // A WIP that disappeared (all committed): select HEAD instead.
+            None => head,
+        };
         self.hovered = None;
         // Row numbers changed: an open badge list would show another commit.
         self.badge_list = None;
@@ -823,7 +854,13 @@ impl HistoryView {
         self.badge_list = None;
         self.badge_pending = None;
         let head = self.repo.commits.iter().position(|c| c.id == self.repo.head_id).and_then(|i| self.rows.row_of_commit(i));
-        let row = key.and_then(|k| self.row_of(&k)).or(head);
+        let shown = key.as_ref().and_then(|k| self.row_of(k));
+        let row = if shown.is_none() && self.keep_hidden(key) {
+            None
+        } else {
+            self.kept = None;
+            shown.or(head)
+        };
         self.selected = None;
         if let Some(r) = row {
             self.select_row(r, false, cx);
@@ -896,6 +933,7 @@ impl HistoryView {
             return;
         }
         self.selected = Some(ix);
+        self.kept = None;
         self.details = None;
         self.details_task = None;
         if reveal {
@@ -3442,7 +3480,7 @@ impl HistoryView {
     // ------------------------------------------------------------ inspector
 
     fn inspector(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let row = self.selected.and_then(|r| self.rows.rows.get(r)).cloned();
+        let row = self.selected.and_then(|r| self.rows.rows.get(r)).cloned().or_else(|| self.kept.as_ref().map(|k| k.1.clone()));
         let ix = match row {
             Some(HistoryRow::Commit(i)) => i,
             Some(HistoryRow::Wip) => return self.changes_panel(p, window, cx),

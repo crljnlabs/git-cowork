@@ -1283,6 +1283,7 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.selected = None;
+                this.kept = None;
                 this.replace_repo(repo, cx);
                 // Another worktree is a first load: show its selection.
                 if let Some(ix) = this.selected {
