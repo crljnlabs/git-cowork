@@ -493,6 +493,8 @@ impl HistoryView {
             return;
         }
         let root = self.repo.path.clone();
+        // RepoModel.commitLimit: grows when the history is scrolled down.
+        let limit = self.commit_limit;
         let started = std::time::Instant::now();
         self.watch.pass_start = Some(started);
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
@@ -509,7 +511,7 @@ impl HistoryView {
                     .ok();
                 }
                 Refresh::All => {
-                    let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&root, 20_000) }).await;
+                    let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&root, limit) }).await;
                     this.update(cx, |this, cx| {
                         this.note_refresh_duration(started.elapsed().as_secs_f64());
                         this.replace_repo(repo, cx);
@@ -1263,14 +1265,19 @@ impl HistoryView {
         self.open_diff = None;
         // Another repository: the undo belongs to this one.
         self.last_undo = None;
+        self.commit_limit = git_cowork_core::git::FIRST_COMMITS;
         self.busy = true;
         cx.notify();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&path, 20_000) }).await;
+            let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&path, git_cowork_core::git::FIRST_COMMITS) }).await;
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.selected = None;
                 this.replace_repo(repo, cx);
+                // Another worktree is a first load: show its selection.
+                if let Some(ix) = this.selected {
+                    this.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
+                }
                 // Another worktree: its own FETCH_HEAD.
                 this.start_auto_fetch(cx);
                 if this.selected.is_none() {

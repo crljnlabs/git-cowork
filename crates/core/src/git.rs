@@ -118,6 +118,11 @@ impl SidebarHost {
     }
 }
 
+/// RepoModel.commitLimit: the history starts with this many commits…
+pub const FIRST_COMMITS: usize = 2000;
+/// …and loadMoreCommits adds this many when the table nears its end.
+pub const MORE_COMMITS: usize = 3000;
+
 pub struct Repo {
     pub name: String,
     pub path: PathBuf,

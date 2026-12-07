@@ -102,6 +102,10 @@ pub struct HistoryView {
     /// RepoModel.afterIdentity: what runs once the identity sheet saved
     /// (the commit that was waiting). Replaced each time the sheet opens.
     after_identity: Option<parts::AlertAction>,
+    /// RepoModel.commitLimit: how many commits a refresh loads.
+    commit_limit: usize,
+    /// HistoryTable.loadMoreRequestedAt.
+    more_requested_at: usize,
     /// UndoHint: the record shown in "Committed · Undo", for 8 seconds
     /// after `last_undo` changes.
     undo_shown: Option<git_cowork_core::undo::UndoRecord>,
@@ -519,6 +523,8 @@ impl HistoryView {
             confirm: None,
             last_undo: None,
             after_identity: None,
+            commit_limit: git_cowork_core::git::FIRST_COMMITS,
+            more_requested_at: 0,
             undo_shown: None,
             undo_seen: None,
             undo_hide: None,
@@ -734,7 +740,7 @@ impl HistoryView {
         let row = key.and_then(|k| self.row_of(&k)).or(head);
         self.selected = None;
         if let Some(r) = row {
-            self.select(r, cx);
+            self.select_row(r, false, cx);
         }
         // file: / change: again over the new history.
         if self.search.query.searches_history() {
@@ -772,6 +778,16 @@ impl HistoryView {
         }
     }
 
+    /// RepoModel.loadMoreCommits: 3,000 more, once the current limit has
+    /// actually loaded (a refresh in flight must not grow it twice).
+    fn load_more_commits(&mut self, cx: &mut Context<Self>) {
+        if !self.repo.has_more || self.repo.commits.len() < self.commit_limit {
+            return;
+        }
+        self.commit_limit += git_cowork_core::git::MORE_COMMITS;
+        self.refresh(changes::Refresh::All, cx);
+    }
+
     fn shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>)) {
         if !self.modal_open() {
             f(self, window, cx)
@@ -783,13 +799,22 @@ impl HistoryView {
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.select_row(ix, true, cx);
+    }
+
+    /// `reveal`: scroll the row into view. A reload keeps the scroll
+    /// position (HistoryTable.applySelection scrolls only on first load or
+    /// an explicit reveal), so loading more history doesn't jump to the top.
+    fn select_row(&mut self, ix: usize, reveal: bool, cx: &mut Context<Self>) {
         if self.selected == Some(ix) {
             return;
         }
         self.selected = Some(ix);
         self.details = None;
         self.details_task = None;
-        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        if reveal {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
         let i = match self.rows.rows[ix] {
             HistoryRow::Commit(i) => i,
             HistoryRow::OtherWip(w) => {
@@ -2586,6 +2611,12 @@ impl HistoryView {
             .child(header)
             .child(
                 uniform_list("history", count, cx.processor(|this, range: Range<usize>, window, cx| {
+                    // HistoryTable: near the end, load more history, once per size.
+                    let n = this.rows.rows.len();
+                    if range.end + 50 >= n && this.more_requested_at != n && this.repo.has_more && !this.search.filtering() {
+                        this.more_requested_at = n;
+                        this.load_more_commits(cx);
+                    }
                     let p = this.palette(window);
                     let spans = this.repo.graph.spans_in(this.rows.commit_range(range.clone()));
                     range

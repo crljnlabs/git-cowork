@@ -79,7 +79,7 @@ fn main() {
     let repo = match &path {
         Some(p) if in_repo(p) => {
             let started = std::time::Instant::now();
-            let repo = git::Repo::load(p, 20_000);
+            let repo = git::Repo::load(p, git::FIRST_COMMITS);
             eprintln!("loaded {} commits in {:?}", repo.commits.len(), started.elapsed());
             Some(repo)
         }

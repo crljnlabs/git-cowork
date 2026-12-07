@@ -167,7 +167,7 @@ impl WelcomeView {
                 .background_executor()
                 .spawn(async move {
                     let top = git_cowork_core::run::text(&p, &["rev-parse", "--show-toplevel"]);
-                    (!top.trim().is_empty() && p.is_dir()).then(|| Repo::load(&p, 20_000))
+                    (!top.trim().is_empty() && p.is_dir()).then(|| Repo::load(&p, git_cowork_core::git::FIRST_COMMITS))
                 })
                 .await;
             let Some(repo) = repo else {

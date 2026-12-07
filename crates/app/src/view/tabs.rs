@@ -454,7 +454,7 @@ impl TabsView {
         let Some(ws) = self.tabs.get(ix).and_then(|t| t.workspace.clone()) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let p = path.clone();
-            let repo = cx.background_executor().spawn(async move { Repo::load(&p, 20_000) }).await;
+            let repo = cx.background_executor().spawn(async move { Repo::load(&p, git_cowork_core::git::FIRST_COMMITS) }).await;
             this.update_in(cx, |this, window, cx| {
                 // Still the same tab, and still wanting this folder.
                 let Some(ix) = this.tabs.iter().position(|t| t.workspace.as_ref().is_some_and(|w| w.entity_id() == ws.entity_id())) else { return };
@@ -528,7 +528,7 @@ impl TabsView {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
-            let repo = cx.background_executor().spawn(async move { Repo::load(&path, 20_000) }).await;
+            let repo = cx.background_executor().spawn(async move { Repo::load(&path, git_cowork_core::git::FIRST_COMMITS) }).await;
             this.update_in(cx, |this, window, cx| this.add_repo_tab(repo, except, window, cx)).ok();
         })
         .detach();
@@ -597,7 +597,7 @@ impl TabsView {
                 .background_executor()
                 .spawn(async move {
                     let top = git_cowork_core::run::text(&p, &["rev-parse", "--show-toplevel"]);
-                    (!top.trim().is_empty()).then(|| Repo::load(&p, 20_000))
+                    (!top.trim().is_empty()).then(|| Repo::load(&p, git_cowork_core::git::FIRST_COMMITS))
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
