@@ -6,7 +6,7 @@
 use git_cowork_core::i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
-use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -668,7 +668,35 @@ impl WelcomeView {
             .overflow_hidden()
             .child(div().id("clone-repos").size_full().py(px(4.)).overflow_y_scroll().children(rows))
             .children(status.map(|s| div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().px(px(16.)).child(s)));
-        div().flex().flex_col().gap(px(8.)).child(header).child(field(&l.filter, p)).child(list).into_any_element()
+        // SearchField("Filter repositories", clearHelp: "Clear filter"):
+        // magnifying glass, the text, and a clear button while there is text.
+        let input = l.filter.clone();
+        let filtering = !input.read(cx).value().is_empty();
+        let filter = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .px(px(8.))
+            .rounded(px(7.))
+            .bg(p.control)
+            .text_size(px(13.))
+            .child(icon("search", 13., p.secondary))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(Input::new(&input)))
+            .when(filtering, |d| {
+                d.child(
+                    div()
+                        .id("clone-filter-clear")
+                        .tooltip(super::help::help_in_sheet(tr("Clear filter"), p.dark))
+                        .cursor_pointer()
+                        .child(icon("circle-x", 13., p.secondary))
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            input.update(cx, |s, cx| s.set_value("", window, cx));
+                            cx.notify();
+                        })),
+                )
+            });
+        div().flex().flex_col().gap(px(8.)).child(header).child(filter).child(list).into_any_element()
     }
 
     fn tile(&self, id: &'static str, title: &'static str, subtitle: &'static str, ic: &'static str, shortcut: &'static str, p: &Palette) -> Stateful<Div> {
@@ -915,6 +943,10 @@ impl Render for WelcomeView {
                 if this.ask_delete.is_some() || this.menu.is_some() {
                     this.ask_delete = None;
                     this.menu = None;
+                    cx.notify();
+                } else if let Some(input) = this.clone.as_ref().and_then(|c| c.list.as_ref()).map(|l| l.filter.clone()).filter(|f| f.focus_handle(cx).is_focused(window) && !f.read(cx).value().is_empty()) {
+                    // SearchField.onExitCommand: Esc in the filter clears it first.
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
                     cx.notify();
                 } else if this.clone.as_ref().is_some_and(|c| !c.running) {
                     this.cancel_clone(window, cx);
