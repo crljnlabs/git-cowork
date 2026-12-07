@@ -676,7 +676,7 @@ impl HistoryView {
             .bg(p.toolbar)
             .border_b_1()
             .border_color(p.separator)
-            .child(icon(ic, 12., col))
+            .child(div().id("diff-status").child(icon(ic, 12., col)).tooltip(super::help::help(file.status.label().to_string(), p.dark)))
             .child(
                 div()
                     .id("diff-title")
@@ -1039,8 +1039,10 @@ impl HistoryView {
         let menu_file = f.clone();
         let hover_id = id.clone();
         let menu_target = target.clone();
+        let row_help = f.path.clone();
         div()
             .id(id)
+            .tooltip(super::help::help(row_help, p.dark))
             .flex()
             .items_center()
             .gap(px(4.))
@@ -1071,7 +1073,15 @@ impl HistoryView {
                     this.open_menu(ev.position, items, cx);
                 }),
             )
-            .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 11., col)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("status-{:?}-{}", f.area, f.path)))
+                    .w(px(16.))
+                    .flex()
+                    .justify_center()
+                    .child(icon(ic, 11., col))
+                    .tooltip(super::help::help(f.status.label().to_string(), p.dark)),
+            )
             .child(
                 div()
                     .flex()
@@ -1316,7 +1326,14 @@ impl HistoryView {
             .border_b_1()
             .border_color(p.separator)
             .child(text(tr("Worktree"), 15., p.text).font_weight(FontWeight::SEMIBOLD).flex_none())
-            .child(text(name, 13., p.secondary).font_family(theme::MONO).min_w_0().truncate())
+            // WorktreePanel: the path on hover.
+            .child(
+                div()
+                    .id("wt-panel-name")
+                    .min_w_0()
+                    .child(text(name, 13., p.secondary).font_family(theme::MONO).truncate())
+                    .tooltip(super::help::help(path.display().to_string(), p.dark)),
+            )
             .child(div().flex_1())
             .when(dirty, |d| d.child(self.file_view_controls(p, cx)));
 
@@ -1332,7 +1349,13 @@ impl HistoryView {
             .border_b_1()
             .border_color(p.separator)
             .child(text(tr("Changes in another worktree. Open it to stage and commit them."), 11., p.secondary))
-            .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).min_w_0().text_ellipsis_start())
+            .child(
+                div()
+                    .id("wt-panel-path")
+                    .min_w_0()
+                    .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).text_ellipsis_start())
+                    .tooltip(super::help::help(path.display().to_string(), p.dark)),
+            )
             .child(
                 div()
                     .flex()

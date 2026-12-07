@@ -238,6 +238,18 @@ impl HistoryView {
         } else {
             tr("Not synced yet").into()
         };
+        // InboxPopover: the error behind "Sync failed", the full time behind "Synced …".
+        let status_help = if c.syncing {
+            None
+        } else if let Some(e) = &c.sync_error {
+            Some(e.clone())
+        } else {
+            c.last_sync.map(|t| {
+                let ago = t.elapsed().as_secs() as i64;
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                super::task_panel::full_date_unix(now - ago)
+            })
+        };
         let can_sync = !c.syncing && c.remote.is_some();
         let footer = div()
             .flex()
@@ -248,7 +260,12 @@ impl HistoryView {
             .border_t_1()
             .border_color(p.separator)
             .when(c.sync_error.is_some(), |d| d.child(icon("triangle-alert", 11., p.modified)))
-            .child(text(status, 11., p.secondary))
+            .child(
+                div()
+                    .id("inbox-status")
+                    .child(text(status, 11., p.secondary))
+                    .when_some(status_help, |d, h| d.tooltip(super::help::help(h, p.dark))),
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -353,7 +370,13 @@ impl HistoryView {
                                     .line_clamp(2)
                                     .child(item.title.clone()),
                             )
-                            .child(text(relative_date(item.date), 11., p.secondary).flex_none()),
+                            .child(
+                                div()
+                                    .id(("inbox-date", i))
+                                    .flex_none()
+                                    .child(text(relative_date(item.date), 11., p.secondary))
+                                    .tooltip(super::help::help(super::task_panel::full_date(item.date), p.dark)),
+                            ),
                     )
                     .when(!detail.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(p.secondary).line_clamp(2).child(detail))),
             )

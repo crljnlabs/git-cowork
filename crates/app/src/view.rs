@@ -1945,6 +1945,7 @@ impl HistoryView {
                         d.child(
                             div()
                                 .id("sidebar-filter-clear")
+                                .tooltip(help::help(tr("Clear filter"), p.dark))
                                 .cursor_pointer()
                                 .child(icon("circle-x", 13., p.secondary))
                                 .on_click(cx.listener(move |_, _, window, cx| {
@@ -3290,6 +3291,7 @@ impl HistoryView {
                 let url = l.commit_url(&c.id);
                 div()
                     .id("commit-open-web")
+                    .tooltip(help::help(url.clone(), p.dark))
                     .flex()
                     .items_center()
                     .gap(px(4.))

@@ -635,9 +635,23 @@ impl WelcomeView {
                 .rounded(px(5.))
                 .when(on, |d| d.bg(accent))
                 .cursor_pointer()
-                .child(div().w(px(16.)).flex().justify_center().child(icon(if repo.is_private { "lock" } else { "book" }, 13., sub)))
+                .child(
+                    div()
+                        .id(("clone-private", i))
+                        .w(px(16.))
+                        .flex()
+                        .justify_center()
+                        .child(icon(if repo.is_private { "lock" } else { "book" }, 13., sub))
+                        .tooltip(super::help::help_in_sheet(if repo.is_private { tr("Private") } else { tr("Public") }, p.dark)),
+                )
                 .child(text(repo.full_path.clone(), 13., fg).min_w_0().flex_1().truncate())
-                .children(date.map(|d| text(d, 11., sub).flex_none()))
+                .children(date.zip(repo.updated_at).map(|(d, t)| {
+                    div()
+                        .id(("clone-date", i))
+                        .flex_none()
+                        .child(text(d, 11., sub))
+                        .tooltip(super::help::help_in_sheet(super::task_panel::full_date_unix(t), p.dark))
+                }))
                 .tooltip(super::help::help_in_sheet(repo.clone_url.clone(), p.dark))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if this.clone.as_ref().is_some_and(|c| c.running) {
@@ -802,6 +816,7 @@ impl Render for WelcomeView {
             recent = recent.child(
                 div()
                     .id(("recent", i))
+                    .tooltip(super::help::help(path.display().to_string(), p.dark))
                     .flex()
                     .items_center()
                     .gap(px(8.))

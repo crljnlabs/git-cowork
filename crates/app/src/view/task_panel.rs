@@ -48,9 +48,14 @@ pub struct TaskEditor {
 /// in German (what Foundation's de medium style should print; not checked
 /// against a German Mac).
 pub fn full_date(d: Date) -> String {
+    full_date_unix(d.unix() as i64)
+}
+
+/// Formatters.full for seconds since 1970.
+pub fn full_date_unix(t: i64) -> String {
     use chrono::{Local, TimeZone};
     let format = if git_cowork_core::i18n::german() { "%d.%m.%Y, %H:%M" } else { "%-d. %b %Y at %H:%M" };
-    match Local.timestamp_opt(d.unix() as i64, 0).single() {
+    match Local.timestamp_opt(t, 0).single() {
         Some(t) => t.format(format).to_string(),
         None => String::new(),
     }
@@ -974,7 +979,13 @@ impl HistoryView {
                             .items_baseline()
                             .gap(px(4.))
                             .child(text(name, 13., p.text).font_weight(FontWeight::SEMIBOLD))
-                            .child(text(relative_date(c.created), 11., p.secondary)),
+                            // CommentThread: the full date on hover.
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("comment-date-{}", c.id)))
+                                    .child(text(relative_date(c.created), 11., p.secondary))
+                                    .tooltip(super::help::help(full_date(c.created), p.dark)),
+                            ),
                     )
                     .child(div().text_size(px(13.)).text_color(p.text).child(mention_text(&c.body, handles, p))),
             )

@@ -22,6 +22,21 @@ pub enum FileStatus {
 }
 
 impl FileStatus {
+    /// FileStatus.label (Theme.swift): the status icon's help text.
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            FileStatus::Added => "Added",
+            FileStatus::Copied => "Copied",
+            FileStatus::Modified => "Modified",
+            FileStatus::TypeChanged => "Type changed",
+            FileStatus::Deleted => "Deleted",
+            FileStatus::Renamed => "Renamed",
+            FileStatus::Conflicted => "Conflicted",
+            FileStatus::Untracked => "New file",
+            FileStatus::Unknown => "Changed",
+        })
+    }
+
     pub fn from_code(c: u8) -> Self {
         match c {
             b'M' => Self::Modified,

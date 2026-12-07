@@ -14,7 +14,7 @@ use super::changes::{DiffTarget, disabled_button, empty_state, neutral_button, p
 use super::cowork::{CoworkSelection, display_name};
 use super::cowork_parts::{avatar, chip, status_style, system_gray, verdict_style};
 use super::menu::{MenuItem, sections};
-use super::task_panel::{editor_box, relative_date};
+use super::task_panel::{editor_box, full_date, relative_date};
 use super::{CenterMode, HistoryView, icon, text};
 use crate::theme::{self, Palette, alpha, metrics as m};
 
@@ -210,9 +210,12 @@ impl HistoryView {
             .child(div().flex_1())
             .child(match branch {
                 Some(b) => primary_button("reviews-request", tr("Request Review"), Some("plus"), p.accent, p)
+                    .tooltip(super::help::help(trf("Ask teammates to review %@", &[&b]), p.dark))
                     .on_click(cx.listener(move |this, _, window, cx| this.request_review_sheet(b.clone(), window, cx)))
                     .into_any_element(),
-                None => disabled_button("reviews-request", tr("Request Review"), Some("plus"), p).into_any_element(),
+                None => disabled_button("reviews-request", tr("Request Review"), Some("plus"), p)
+                    .tooltip(super::help::help(tr("Check out a branch first"), p.dark))
+                    .into_any_element(),
             })
     }
 
@@ -227,7 +230,14 @@ impl HistoryView {
             people = people.child(icon("arrow-right", 9., p.tertiary));
             let mut avatars = div().flex().items_center().gap(px(3.));
             for (email, v) in &r.reviewers {
-                avatars = avatars.child(reviewer_avatar(self.cowork.person(Some(email)).as_ref(), *v, p));
+                let person = self.cowork.person(Some(email));
+                // ReviewRow: "<name>: <verdict>".
+                let help = format!("{}: {}", person.as_ref().map(display_name).unwrap_or_else(|| tr("Unknown").to_string()), verdict_style(*v, p).2);
+                avatars = avatars.child(
+                    reviewer_avatar(person.as_ref(), *v, p)
+                        .id(SharedString::from(format!("review-{}-{email}", r.id)))
+                        .tooltip(super::help::help(help, p.dark)),
+                );
             }
             people = people.child(avatars);
         }
@@ -511,8 +521,13 @@ impl HistoryView {
                     .gap(px(4.))
                     .child(avatar(requester.as_ref(), 14., p))
                     .child(
-                        text(trf("Requested by %@ · %@", &[&self.mention_name(Some(&review.requester)), &relative_date(review.created)]), 11., p.secondary)
-                            .whitespace_nowrap(),
+                        div()
+                            .id("review-requested")
+                            .child(
+                                text(trf("Requested by %@ · %@", &[&self.mention_name(Some(&review.requester)), &relative_date(review.created)]), 11., p.secondary)
+                                    .whitespace_nowrap(),
+                            )
+                            .tooltip(super::help::help(full_date(review.created), p.dark)),
                     ),
             );
 
@@ -708,6 +723,7 @@ impl HistoryView {
             let url = l.new_pull_request_url(&review.branch, Some(&review.base));
             links = links.child(
                 neutral_button("review-open-pr", trf("Open %@ on %@", &[&l.pull_request_term(), &l.host]), p)
+                    .tooltip(super::help::help(url.clone(), p.dark))
                     .on_click(move |_, _, _| {
                         let _ = crate::external::open(&url);
                     }),
