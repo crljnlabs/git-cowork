@@ -57,7 +57,7 @@ pub struct Sheet {
     pub kind: SheetKind,
     /// The text fields, in the order the sheet shows them.
     inputs: Vec<Entity<InputState>>,
-    /// "Check out after creating", "Open in a new window", "Draft".
+    /// "Check out after creating", "Open in a new tab", "Draft".
     check: bool,
     /// Create Release: "Pre-release".
     check2: bool,
@@ -1434,7 +1434,7 @@ impl HistoryView {
                     .child(segmented_wide(&[tr("New branch"), tr("Existing branch")], mode, p, cx))
                     .child(form)
                     .children(note.clone().map(error_text))
-                    .child(checkbox("sheet-check", tr("Open in a new window"), s.check, p, cx));
+                    .child(checkbox("sheet-check", tr("Open in a new tab"), s.check, p, cx));
                 (tr("Add Worktree").into(), tr("Create Worktree"))
             }
         };
