@@ -34,9 +34,9 @@ pub fn new_key_path(ssh_dir: &str, host: &str, exists: impl Fn(&str) -> bool) ->
 
 /// Arguments for `ssh-keygen`. The passphrase comes on stdin (see
 /// `passphrase_input`), never on the command line where `ps` shows it.
-/// Except on Windows: its OpenSSH (9.5, tested) reads a passphrase only
-/// from the console, which the app hasn't got, and waits for ever. There
-/// it is `-N`; only this user and administrators can read another
+/// Except on Windows: there OpenSSH 9.5, started without a console (as the
+/// app starts it), ignored the passphrase on stdin and waited for ever in
+/// a test. There it is `-N`; only this user and administrators can read another
 /// process's command line, and it is the app's own random passphrase.
 /// ssh-keygen asks before overwriting a file and reads the answer from stdin
 /// too, so an existing file is never replaced.
