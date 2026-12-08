@@ -1063,8 +1063,8 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row(tr("Version"), text(env!("CARGO_PKG_VERSION"), 13., p.secondary), &p));
 
-        // Where the desktop draws no title bar (GNOME): the window's own,
-        // with its title and buttons (frame.rs).
+        // Where the window draws its own frame (Linux, frame::decorations):
+        // its own title bar, with its title and buttons.
         let title_bar = super::frame::client(window).map(|_| {
             super::frame::title_bar(
                 div()
@@ -1159,6 +1159,7 @@ pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         // macOS keeps AppKit's title bar here, as the Mac's Settings window.
         titlebar: Some(TitlebarOptions { title: Some(tr("git-cowork Settings").into()), ..Default::default() }),
+        window_decorations: super::frame::decorations(),
         app_id: Some("git-cowork".into()),
         ..Default::default()
     };

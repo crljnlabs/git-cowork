@@ -1,11 +1,12 @@
 //! The window's frame and title bar. The Mac app has its repo tabs in the
 //! title row (RepoTabBar.swift, WindowChrome.swift), and so does this one:
 //!
-//! - Linux, on desktops that leave the frame to the application (GNOME and
-//!   other Wayland compositors without server-side decorations): a shadow,
-//!   rounded corners, edges to resize from, and the window buttons in the
-//!   tab strip, which also moves the window. Where the desktop draws the
-//!   frame (KDE, X11 window managers), nothing here changes the window.
+//! - Linux: windows ask to draw their own frame ([`decorations`]), which
+//!   GNOME always and KDE and X11 window managers with a compositor allow:
+//!   a shadow, rounded corners, edges to resize from, and the window buttons
+//!   in the tab strip, which also moves the window. Where the desktop keeps
+//!   drawing it (X11 without a compositor), nothing here changes the window
+//!   and the tab strip sits under the desktop's title bar.
 //! - macOS: a tab window's title bar is drawn through ([`titlebar`]); the
 //!   traffic lights sit where macOS 27 puts them, over the tab strip, which
 //!   leaves room for them and moves the window.
@@ -47,6 +48,14 @@ thread_local! {
     /// The window whose title bar was pressed and not yet moved: kept apart
     /// from the elements, which are built anew between press and move.
     static PRESSED: std::cell::Cell<Option<WindowId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The frame every window asks for: its own on Linux, so the tab strip is
+/// the title bar there too. GPUI falls back to the desktop's where that
+/// can't be (X11 without a compositor); [`client`] tells which it got.
+/// Elsewhere the platform's own.
+pub fn decorations() -> Option<WindowDecorations> {
+    cfg!(any(target_os = "linux", target_os = "freebsd")).then_some(WindowDecorations::Client)
 }
 
 /// A tab window's title bar: on macOS drawn through, so the tab strip lies

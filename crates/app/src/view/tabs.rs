@@ -1170,6 +1170,7 @@ pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<b
     let options = WindowOptions {
         window_bounds: Some(initial_bounds(window_size, cx)),
         titlebar: Some(super::frame::titlebar(title)),
+        window_decorations: super::frame::decorations(),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
         ..Default::default()
@@ -1184,6 +1185,7 @@ pub fn open_session_window(session: git_cowork_core::session::Session, force_dar
     let options = WindowOptions {
         window_bounds: Some(initial_bounds(window_size, cx)),
         titlebar: Some(super::frame::titlebar("git-cowork")),
+        window_decorations: super::frame::decorations(),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
         ..Default::default()
@@ -1198,6 +1200,7 @@ pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx
     let options = WindowOptions {
         window_bounds: Some(initial_bounds(window_size, cx)),
         titlebar: Some(super::frame::titlebar("git-cowork")),
+        window_decorations: super::frame::decorations(),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
         ..Default::default()
