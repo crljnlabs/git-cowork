@@ -16,6 +16,7 @@ data in `refs/cowork/main`.
 | `scripts/demo-repo.sh DIR` | Builds the demo repository of the Mac screenshots (`docs/images/history.webp`). |
 | `scripts/snapshot.sh OUT.png [--scale 2] [--size WxH] -- ARGS` | Screenshot of the app in a hidden KWin. Opens nothing on the desktop. |
 | `scripts/build-mac-app.sh` | macOS only: `dist/git-cowork-linux.app`, to try the port on a Mac. |
+| `scripts/package.sh` / `package-mac.sh` / `package-windows.ps1` | Installers: .deb/.rpm/AppImage; signed and notarized .dmg; Inno Setup .exe and .zip. CI: `.github/workflows/packages.yml` (Linux, Windows). |
 | `SYNC.md` | Which Mac commit was last compared, and what is ported. |
 
 ## Commands

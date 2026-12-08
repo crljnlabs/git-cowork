@@ -1,10 +1,14 @@
-# Builds .deb, .rpm and AppImage on Ubuntu 22.04, so the binaries need
-# glibc 2.35 at most (Debian 12, Ubuntu 22.04, Fedora 36+, RHEL/Alma 10 and
-# newer run them). A local build on a rolling distribution needs its newer
-# glibc and doesn't start elsewhere.
+# Builds the installers:
+#   Linux    .deb, .rpm and AppImage on Ubuntu 22.04, so the binaries need
+#            glibc 2.35 at most (Debian 12, Ubuntu 22.04, Fedora 36+,
+#            RHEL/Alma 10 and newer run them). A local build on a rolling
+#            distribution needs its newer glibc and doesn't start elsewhere.
+#   Windows  setup .exe (Inno Setup) and a portable .zip, not signed.
+#   macOS    not here: scripts/package-mac.sh signs and notarizes on a Mac
+#            with the Developer ID, then `gh release upload TAG dist/*.dmg*`.
 #
 # Runs when started by hand (Actions > Packages > Run workflow) and for a
-# tag v*, which also attaches the packages to a GitHub release.
+# tag v*, which also attaches the packages and SHA256SUMS to a GitHub release.
 name: Packages
 
 on:
@@ -16,7 +20,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  linux:
     # x86_64 only: GitHub's arm64 runners are only sure to exist for
     # public repositories.
     runs-on: ubuntu-22.04
@@ -87,13 +91,91 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: packages-x86_64
+          name: packages-linux-x86_64
           path: dist/*
 
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -n1)
+            echo "version=$v-dev.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Package
+        shell: pwsh
+        run: scripts/package-windows.ps1 -Version "${{ steps.version.outputs.version }}" -OutDir dist
+
+      - name: Check
+        shell: pwsh
+        run: |
+          # The C runtime is linked in (.cargo/config.toml): a fresh Windows
+          # has no VCRUNTIME140.dll.
+          foreach ($exe in "target\release\git-cowork.exe", "target\release\git-cowork-cli.exe") {
+            if (Select-String -Path $exe -Pattern "VCRUNTIME140.dll" -SimpleMatch -Quiet) { throw "$exe needs VCRUNTIME140.dll" }
+          }
+          $setup = Get-ChildItem dist -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "no installer was made" }
+          # Silent install for this user, then the files and PATH it should leave.
+          $dir = "$env:RUNNER_TEMP\git-cowork-install"
+          Start-Process $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/NORESTART", "/DIR=$dir" -Wait
+          foreach ($f in "bin\git-cowork.exe", "lib\git-cowork\git-cowork.exe", "unins000.exe") {
+            if (-not (Test-Path "$dir\$f")) { throw "installer left no $f" }
+          }
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if (-not ($path -split ";" -contains "$dir\bin")) { throw "installer didn't add $dir\bin to PATH" }
+          & "$dir\bin\git-cowork.exe" --help | Select-Object -First 3
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          Start-Sleep -Seconds 2
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($path -split ";" -contains "$dir\bin") { throw "uninstaller left $dir\bin on PATH" }
+          if (Test-Path "$dir\lib\git-cowork\git-cowork.exe") { throw "uninstaller left the app" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-windows-x86_64
+          path: dist/*
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+
       - name: Release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --prerelease

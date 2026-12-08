@@ -20,7 +20,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/git-cowork"
 
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)"
+# VERSION from the caller (scripts/package-mac.sh), else Cargo.toml. The
+# bundle version takes digits and dots only: 0.2.0-beta.1 shows as 0.2.0.
+VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)}"
+VERSION="${VERSION#v}"
+VERSION="${VERSION%%-*}"
 BUILD="$(git describe --always --dirty --abbrev=7 --exclude '*' 2>/dev/null || echo unknown)"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
