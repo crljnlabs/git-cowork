@@ -262,33 +262,69 @@ impl Repo {
         let top = git(path, &["rev-parse", "--show-toplevel"]);
         let path = if top.trim().is_empty() { path.to_path_buf() } else { PathBuf::from(top.trim()) };
         let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let head_branch = git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).trim().to_string();
-        let head_id = git(&path, &["rev-parse", "HEAD"]).trim().to_string();
-        let remote_names: Vec<String> = git(&path, &["remote"]).lines().map(str::to_string).collect();
-        let remote_urls: Vec<(String, String)> = git(&path, &["remote", "-v"])
+        let limit_arg = format!("--max-count={limit}");
+
+        // Every read below is independent of the others, so they run at once,
+        // as RepoModel.refreshOnce does with async let. Each git call is a
+        // process: a few ms on Linux, ~60 ms on Windows, where one after the
+        // other made a reload take a second for a tiny repository.
+        let (p, la) = (path.as_path(), limit_arg.as_str());
+        let (head_branch, head_id, remote_out, remote_v, status, log, on_head_out, locals_out, remotes_out, tags_out, stashes, branches, worktree_out) =
+            std::thread::scope(|s| {
+                let head_branch = s.spawn(|| git(p, &["rev-parse", "--abbrev-ref", "HEAD"]));
+                let head_id = s.spawn(|| git(p, &["rev-parse", "HEAD"]));
+                let remote_out = s.spawn(|| git(p, &["remote"]));
+                let remote_v = s.spawn(|| git(p, &["remote", "-v"]));
+                // Upstream and ahead/behind come from git status, like the
+                // Mac's status bar ("No upstream" when there is none).
+                let status = s.spawn(|| WorkingStatus::load(p));
+                let log = s.spawn(|| {
+                    git(
+                        p,
+                        &[
+                            "log",
+                            "--date-order",
+                            "--branches",
+                            "--remotes",
+                            "--tags",
+                            "HEAD",
+                            la,
+                            "--date=format-local:%d.%m.%Y, %H:%M|%e %b %y",
+                            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%D%x1f%b%x1e",
+                        ],
+                    )
+                });
+                let on_head = s.spawn(|| git(p, &["rev-list", la, "HEAD"]));
+                let locals = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]));
+                let remotes = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/remotes"]));
+                let tags = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/tags"]));
+                let stashes = s.spawn(|| crate::stash::load(p));
+                let branches = s.spawn(|| crate::branch::local_branches(p));
+                let worktrees = s.spawn(|| git(p, &["worktree", "list", "--porcelain"]));
+                let j = |h: std::thread::ScopedJoinHandle<'_, String>| h.join().expect("git reader");
+                (
+                    j(head_branch),
+                    j(head_id),
+                    j(remote_out),
+                    j(remote_v),
+                    status.join().expect("status reader"),
+                    j(log),
+                    j(on_head),
+                    j(locals),
+                    j(remotes),
+                    j(tags),
+                    stashes.join().expect("stash reader"),
+                    branches.join().expect("branch reader"),
+                    j(worktrees),
+                )
+            });
+        let head_branch = head_branch.trim().to_string();
+        let head_id = head_id.trim().to_string();
+        let remote_names: Vec<String> = remote_out.lines().map(str::to_string).collect();
+        let remote_urls: Vec<(String, String)> = remote_v
             .lines()
             .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t').map(|(n, u)| (n.to_string(), u.to_string())))
             .collect();
-
-        // Upstream and ahead/behind come from git status, like the Mac's
-        // status bar ("No upstream" when there is none).
-        let status = WorkingStatus::load(&path);
-
-        let limit_arg = format!("--max-count={limit}");
-        let log = git(
-            &path,
-            &[
-                "log",
-                "--date-order",
-                "--branches",
-                "--remotes",
-                "--tags",
-                "HEAD",
-                &limit_arg,
-                "--date=format-local:%d.%m.%Y, %H:%M|%e %b %y",
-                "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%D%x1f%b%x1e",
-            ],
-        );
         let mut commits: Vec<Commit> = Vec::new();
         for rec in log.split('\x1e') {
             let rec = rec.trim_start_matches('\n');
@@ -318,23 +354,18 @@ impl Repo {
         }
         let graph = graph::layout(&commits);
 
-        let on_head: HashSet<String> =
-            git(&path, &["rev-list", &limit_arg, "HEAD"]).lines().map(str::to_string).collect();
+        let on_head: HashSet<String> = on_head_out.lines().map(str::to_string).collect();
 
-        let locals: Vec<String> =
-            git(&path, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).lines().map(str::to_string).collect();
-        let remotes: Vec<String> = git(&path, &["for-each-ref", "--format=%(refname:short)", "refs/remotes"])
+        let locals: Vec<String> = locals_out.lines().map(str::to_string).collect();
+        let remotes: Vec<String> = remotes_out
             .lines()
             .filter(|r| !r.ends_with("/HEAD") && r.contains('/'))
             .map(str::to_string)
             .collect();
-        let mut tags: Vec<String> =
-            git(&path, &["for-each-ref", "--format=%(refname:short)", "refs/tags"]).lines().map(str::to_string).collect();
+        let mut tags: Vec<String> = tags_out.lines().map(str::to_string).collect();
         tags.sort_by(|a, b| natural_cmp(b, a));
-        let stashes = crate::stash::load(&path);
-        let branches = crate::branch::local_branches(&path);
 
-        let mut worktrees = parse_worktrees(&git(&path, &["worktree", "list", "--porcelain"]));
+        let mut worktrees = parse_worktrees(&worktree_out);
         // RepoModel.name: the main checkout's folder, in a linked worktree too.
         let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
         // RepoModel.refreshWorktreeInfo: the other worktrees' changes, ahead
