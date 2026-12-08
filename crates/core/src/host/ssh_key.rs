@@ -34,6 +34,10 @@ pub fn new_key_path(ssh_dir: &str, host: &str, exists: impl Fn(&str) -> bool) ->
 
 /// Arguments for `ssh-keygen`. The passphrase comes on stdin (see
 /// `passphrase_input`), never on the command line where `ps` shows it.
+/// Except on Windows: its OpenSSH (9.5, tested) reads a passphrase only
+/// from the console, which the app hasn't got, and waits for ever. There
+/// it is `-N`; only this user and administrators can read another
+/// process's command line, and it is the app's own random passphrase.
 /// ssh-keygen asks before overwriting a file and reads the answer from stdin
 /// too, so an existing file is never replaced.
 ///
@@ -41,8 +45,12 @@ pub fn new_key_path(ssh_dir: &str, host: &str, exists: impl Fn(&str) -> bool) ->
 /// `DISPLAY` set, ssh-keygen (OpenSSH 10.6, tested) asks an askpass program
 /// instead of reading stdin, and one that answers nothing gives a key
 /// without a passphrase. Check the result with `-y -P ""` too.
-pub fn keygen_args(path: &str, comment: &str) -> Vec<String> {
-    ["-q", "-t", "ed25519", "-C", comment, "-f", path].map(str::to_string).to_vec()
+pub fn keygen_args(path: &str, comment: &str, passphrase: &str) -> Vec<String> {
+    let mut args = ["-q", "-t", "ed25519", "-C", comment, "-f", path].map(str::to_string).to_vec();
+    if cfg!(windows) {
+        args.extend(["-N".to_string(), passphrase.to_string()]);
+    }
+    args
 }
 
 /// stdin for ssh-keygen (asks twice) or ssh-add (asks once).
@@ -185,13 +193,13 @@ mod tests {
         };
         let strs = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-        let args = keygen_args(&path, "test");
+        let args = keygen_args(&path, "test", pass);
         assert!(run(&args, &passphrase_input(pass, 2)));
         assert!(run(&strs(&["-y", "-P", pass, "-f", &path]), b""));
         assert!(!run(&strs(&["-y", "-P", "", "-f", &path]), b""));
 
         let before = std::fs::read(&path).unwrap();
-        assert!(!run(&args, &passphrase_input("other", 2)));
+        assert!(!run(&keygen_args(&path, "test", "other"), &passphrase_input("other", 2)));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

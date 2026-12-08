@@ -128,7 +128,7 @@ pub fn create(account: &HostAccount) -> Result<String, KeyError> {
     // 1. Make the key. ssh-keygen won't replace a file that appeared meanwhile.
     let passphrase = new_passphrase()?;
     let comment = format!("{}@{} git-cowork", account.username, ssh_key::ssh_host(&account.host));
-    let args = ssh_key::keygen_args(&path, &comment);
+    let args = ssh_key::keygen_args(&path, &comment, &passphrase);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (ok, err) = run("ssh-keygen", &args, &ssh_key::passphrase_input(&passphrase, 2));
     let public_key = std::fs::read_to_string(format!("{path}.pub"));
