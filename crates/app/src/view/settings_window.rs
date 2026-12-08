@@ -1063,9 +1063,37 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row(tr("Version"), text(env!("CARGO_PKG_VERSION"), 13., p.secondary), &p));
 
-        div()
+        // Where the desktop draws no title bar (GNOME): the window's own,
+        // with its title and buttons (frame.rs).
+        let title_bar = super::frame::client(window).map(|_| {
+            super::frame::title_bar(
+                div()
+                    .id("settings-title")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(38.))
+                    .bg(f.window)
+                    .border_b_1()
+                    .border_color(p.separator)
+                    .children(super::frame::window_buttons(true, &p, window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_center()
+                            .child(text(tr("git-cowork Settings"), 13., p.text).font_weight(FontWeight::SEMIBOLD).truncate()),
+                    )
+                    .children(super::frame::window_buttons(false, &p, window, cx)),
+                window,
+            )
+        });
+        let root = div()
             .size_full()
             .relative()
+            .flex()
+            .flex_col()
             .font_family(theme::FONT)
             .key_context("SettingsWindow")
             .track_focus(&self.focus)
@@ -1075,11 +1103,14 @@ impl Render for SettingsView {
                     cx.notify();
                 }
             }))
+            .children(title_bar)
             .child(
         div()
             .id("settings")
             .key_context("Settings")
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .bg(f.window)
             .overflow_y_scroll()
             .child(
@@ -1099,7 +1130,8 @@ impl Render for SettingsView {
                     .child(section(tr("Updates"), updates, &p)),
             ),
             )
-            .children(sheet)
+            .children(sheet);
+        super::frame::frame(root.into_any_element(), &p, window)
     }
 }
 
