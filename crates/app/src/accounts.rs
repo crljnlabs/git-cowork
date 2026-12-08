@@ -570,6 +570,26 @@ mod keyring {
         }
     }
 
+    /// Writes a test item to the real Credential Manager and removes it.
+    /// cargo test --release -- --ignored credential_manager
+    #[cfg(all(test, windows))]
+    mod tests {
+        #[test]
+        #[ignore]
+        fn credential_manager_roundtrip() {
+            let key = format!("C:/test/{}/id_ed25519", std::process::id());
+            assert_eq!(super::lookup_ssh(&key), Ok(None));
+            super::store_ssh(&key, "pässphrase 1").unwrap();
+            assert_eq!(super::lookup_ssh(&key), Ok(Some("pässphrase 1".to_string())));
+            super::store_ssh(&key, "second").unwrap();
+            assert_eq!(super::lookup_ssh(&key), Ok(Some("second".to_string())));
+            super::clear_ssh(&key).unwrap();
+            assert_eq!(super::lookup_ssh(&key), Ok(None));
+            // Clearing what isn't there is fine.
+            super::clear_ssh(&key).unwrap();
+        }
+    }
+
     use backend::problem;
 
     pub fn store(account: &HostAccount, secret: &str) -> Result<(), String> {
