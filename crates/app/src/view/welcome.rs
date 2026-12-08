@@ -695,7 +695,7 @@ impl WelcomeView {
         div().flex().flex_col().gap(px(8.)).child(header).child(filter).child(list).into_any_element()
     }
 
-    fn tile(&self, id: &'static str, title: &'static str, subtitle: &'static str, ic: &'static str, shortcut: &'static str, p: &Palette) -> Stateful<Div> {
+    fn tile(&self, id: &'static str, title: &'static str, subtitle: &'static str, ic: &'static str, shortcut: String, p: &Palette) -> Stateful<Div> {
         div()
             .id(id)
             .flex_1()
@@ -889,7 +889,7 @@ impl Render for WelcomeView {
         // ("Strg+Umschalt+O"): each tile gets that much more, so the title
         // column keeps the Mac's width instead of breaking words.
         let longest = ["Ctrl+O", "Ctrl+Shift+O", "Ctrl+Alt+O"]
-            .map(|k| super::text_width(tr(k), 11., FontWeight::NORMAL, window))
+            .map(|k| super::text_width(&git_cowork_core::shortcuts::labels(tr(k)), 11., FontWeight::NORMAL, window))
             .into_iter()
             .fold(0., f32::max);
         let content = div()
@@ -910,13 +910,13 @@ impl Render for WelcomeView {
                     .flex()
                     // HStack(spacing: Theme.Space.l)
                     .gap(px(12.))
-                    .child(self.tile("welcome-open", tr("Open Repository…"), tr("A repository or worktree folder"), "folder", tr("Ctrl+O"), &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
+                    .child(self.tile("welcome-open", tr("Open Repository…"), tr("A repository or worktree folder"), "folder", git_cowork_core::shortcuts::labels(tr("Ctrl+O")), &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
                     .child(
-                        self.tile("welcome-clone", tr("Clone Repository…"), tr("From a URL into a new folder"), "circle-arrow-down", tr("Ctrl+Shift+O"), &p)
+                        self.tile("welcome-clone", tr("Clone Repository…"), tr("From a URL into a new folder"), "circle-arrow-down", git_cowork_core::shortcuts::labels(tr("Ctrl+Shift+O")), &p)
                             .on_click(cx.listener(|this, _, window, cx| this.show_clone(window, cx))),
                     )
                     .child(
-                        self.tile("welcome-scan", tr("Scan Folder…"), tr("Keeps its repositories as a workspace"), "layers", tr("Ctrl+Alt+O"), &p)
+                        self.tile("welcome-scan", tr("Scan Folder…"), tr("Keeps its repositories as a workspace"), "layers", git_cowork_core::shortcuts::labels(tr("Ctrl+Alt+O")), &p)
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
                     ),
             )
@@ -972,10 +972,10 @@ actions!(welcome, [WelcomeOpen, WelcomeClone, WelcomeCancel, WelcomeSettings]);
 
 pub fn bind_welcome_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-o", WelcomeOpen, Some("Welcome")),
-        KeyBinding::new("ctrl-shift-o", WelcomeClone, Some("Welcome")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-o"), WelcomeOpen, Some("Welcome")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-o"), WelcomeClone, Some("Welcome")),
         KeyBinding::new("escape", WelcomeCancel, Some("Welcome")),
-        KeyBinding::new("ctrl-,", WelcomeSettings, Some("Welcome")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-,"), WelcomeSettings, Some("Welcome")),
     ]);
 }
 

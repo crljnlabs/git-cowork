@@ -54,7 +54,7 @@ impl Search {
                 cx.notify();
             }
         });
-        let sidebar_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter (Ctrl+Alt+F)")));
+        let sidebar_input = cx.new(|cx| InputState::new(window, cx).placeholder(git_cowork_core::shortcuts::labels(tr("Filter (Ctrl+Alt+F)"))));
         let sidebar_sub = cx.subscribe_in(&sidebar_input, window, |_, _, e: &InputEvent, _, cx| {
             if let InputEvent::Change = e {
                 cx.notify();

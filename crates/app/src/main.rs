@@ -115,7 +115,7 @@ fn main() {
         cx.on_app_quit(|_| async { credentials::stop() }).detach();
         // Quit (Cmd+Q on the Mac): every window at once, tabs stay saved.
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
+        cx.bind_keys([KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-q"), Quit, None)]);
         cx.text_system()
             .add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice()),
