@@ -39,20 +39,23 @@ pub fn local_branches(root: &Path) -> HashMap<String, LocalBranch> {
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\u{1f}').collect();
-            (f.len() == 4).then(|| {
-                (
-                    f[0].to_string(),
-                    LocalBranch {
-                        target: f[1].to_string(),
-                        upstream: (!f[2].is_empty()).then(|| f[2].to_string()),
-                        upstream_gone: f[3].contains("gone"),
-                        ahead: track_counts(f[3]).0,
-                        behind: track_counts(f[3]).1,
-                    },
-                )
-            })
+            (f.len() == 4).then(|| local_branch(&f))
         })
         .collect()
+}
+
+/// One branch from short name, target, upstream and its track.
+pub fn local_branch(f: &[&str]) -> (String, LocalBranch) {
+    (
+        f[0].to_string(),
+        LocalBranch {
+            target: f[1].to_string(),
+            upstream: (!f[2].is_empty()).then(|| f[2].to_string()),
+            upstream_gone: f[3].contains("gone"),
+            ahead: track_counts(f[3]).0,
+            behind: track_counts(f[3]).1,
+        },
+    )
 }
 
 fn perform(root: &Path, args: &[&str]) -> Result<(), GitError> {

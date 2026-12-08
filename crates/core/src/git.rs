@@ -270,15 +270,13 @@ impl Repo {
         let limit_arg = format!("--max-count={limit}");
 
         // Every read below is independent of the others, so they run at once,
-        // as RepoModel.refreshOnce does with async let. Each git call is a
-        // process: a few ms on Linux, ~60 ms on Windows, where one after the
-        // other made a reload take a second for a tiny repository.
+        // as RepoModel.refreshOnce does with async let, and as few as the Mac
+        // makes: one for-each-ref for all refs, `remote -v` for the remotes,
+        // HEAD from git status. Each git call is a process: a few ms on
+        // Linux, ~50 ms on Windows.
         let (p, la) = (path.as_path(), limit_arg.as_str());
-        let (head_branch, head_id, remote_out, remote_v, status, log, on_head_out, locals_out, remotes_out, tags_out, stashes, branches, worktree_out) =
+        let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out) =
             std::thread::scope(|s| {
-                let head_branch = s.spawn(|| git(p, &["rev-parse", "--abbrev-ref", "HEAD"]));
-                let head_id = s.spawn(|| git(p, &["rev-parse", "HEAD"]));
-                let remote_out = s.spawn(|| git(p, &["remote"]));
                 let remote_v = s.spawn(|| git(p, &["remote", "-v"]));
                 // Upstream and ahead/behind come from git status, like the
                 // Mac's status bar ("No upstream" when there is none).
@@ -300,36 +298,67 @@ impl Repo {
                     )
                 });
                 let on_head = s.spawn(|| git(p, &["rev-list", la, "HEAD"]));
-                let locals = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]));
-                let remotes = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/remotes"]));
-                let tags = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/tags"]));
+                let refs = s.spawn(|| {
+                    git(
+                        p,
+                        &[
+                            "for-each-ref",
+                            "--format=%(refname)%1f%(refname:short)%1f%(objectname)%1f%(upstream:short)%1f%(upstream:track)",
+                            "refs/heads",
+                            "refs/remotes",
+                            "refs/tags",
+                        ],
+                    )
+                });
                 let stashes = s.spawn(|| crate::stash::load(p));
-                let branches = s.spawn(|| crate::branch::local_branches(p));
                 let worktrees = s.spawn(|| git(p, &["worktree", "list", "--porcelain"]));
                 let j = |h: std::thread::ScopedJoinHandle<'_, String>| h.join().expect("git reader");
                 (
-                    j(head_branch),
-                    j(head_id),
-                    j(remote_out),
                     j(remote_v),
                     status.join().expect("status reader"),
                     j(log),
                     j(on_head),
-                    j(locals),
-                    j(remotes),
-                    j(tags),
+                    j(refs),
                     stashes.join().expect("stash reader"),
-                    branches.join().expect("branch reader"),
                     j(worktrees),
                 )
             });
-        let head_branch = head_branch.trim().to_string();
-        let head_id = head_id.trim().to_string();
-        let remote_names: Vec<String> = remote_out.lines().map(str::to_string).collect();
+        // What `rev-parse --abbrev-ref HEAD` and `rev-parse HEAD` said: the
+        // branch, or "HEAD" when detached; both empty before the first
+        // commit (they fail then).
+        let (head_branch, head_id) = match &status.head_oid {
+            Some(oid) => (status.branch.clone().unwrap_or_else(|| "HEAD".to_string()), oid.clone()),
+            None => (String::new(), String::new()),
+        };
+        let mut remote_names: Vec<String> = Vec::new();
+        for name in remote_v.lines().filter_map(|l| l.split_once('\t').map(|(n, _)| n)) {
+            if !remote_names.iter().any(|n| n == name) {
+                remote_names.push(name.to_string());
+            }
+        }
         let remote_urls: Vec<(String, String)> = remote_v
             .lines()
             .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t').map(|(n, u)| (n.to_string(), u.to_string())))
             .collect();
+        // refs/heads, refs/remotes, refs/tags: sorted by refname, so each
+        // group in the order its own for-each-ref had.
+        let (mut locals_short, mut remotes_short, mut tags_short) = (Vec::new(), Vec::new(), Vec::new());
+        let mut branches = HashMap::new();
+        for line in refs_out.lines() {
+            let f: Vec<&str> = line.split('\u{1f}').collect();
+            if f.len() != 5 {
+                continue;
+            }
+            if f[0].starts_with("refs/heads/") {
+                locals_short.push(f[1].to_string());
+                let (name, b) = crate::branch::local_branch(&f[1..]);
+                branches.insert(name, b);
+            } else if f[0].starts_with("refs/remotes/") {
+                remotes_short.push(f[1].to_string());
+            } else if f[0].starts_with("refs/tags/") {
+                tags_short.push(f[1].to_string());
+            }
+        }
         let mut commits: Vec<Commit> = Vec::new();
         for rec in log.split('\x1e') {
             let rec = rec.trim_start_matches('\n');
@@ -361,13 +390,13 @@ impl Repo {
 
         let on_head: HashSet<String> = on_head_out.lines().map(str::to_string).collect();
 
-        let locals: Vec<String> = locals_out.lines().map(str::to_string).collect();
-        let remotes: Vec<String> = remotes_out
-            .lines()
+        let locals: Vec<String> = locals_short;
+        let remotes: Vec<String> = remotes_short
+            .iter()
             .filter(|r| !r.ends_with("/HEAD") && r.contains('/'))
-            .map(str::to_string)
+            .cloned()
             .collect();
-        let mut tags: Vec<String> = tags_out.lines().map(str::to_string).collect();
+        let mut tags: Vec<String> = tags_short;
         tags.sort_by(|a, b| natural_cmp(b, a));
 
         let mut worktrees = parse_worktrees(&worktree_out);
@@ -950,5 +979,85 @@ mod sidebar_tree_tests {
     fn a_collapsed_folder_hides_its_rows() {
         assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature"]), ["folder:local/feature (closed)", "top"]);
         assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature/a"]), ["folder:local/feature", "folder:local/feature/a (closed)", "nested", "top"]);
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+    use crate::run;
+
+    /// What Repo::load read with one git call per value before it asked
+    /// for all refs at once and took HEAD from git status.
+    fn old_reads(p: &Path) -> (String, String, Vec<String>, Vec<String>, Vec<String>, Vec<String>, HashMap<String, crate::branch::LocalBranch>) {
+        let t = |args: &[&str]| run::text(p, args);
+        let names = |r: &str| t(&["for-each-ref", "--format=%(refname:short)", r]).lines().map(str::to_string).collect::<Vec<_>>();
+        let remotes = names("refs/remotes").into_iter().filter(|r| !r.ends_with("/HEAD") && r.contains('/')).collect();
+        let mut tags = names("refs/tags");
+        tags.sort_by(|a, b| natural_cmp(b, a));
+        (
+            t(&["rev-parse", "--abbrev-ref", "HEAD"]).trim().to_string(),
+            t(&["rev-parse", "HEAD"]).trim().to_string(),
+            t(&["remote"]).lines().map(str::to_string).collect(),
+            names("refs/heads"),
+            remotes,
+            tags,
+            crate::branch::local_branches(p),
+        )
+    }
+
+    fn check(p: &Path, what: &str) {
+        let r = Repo::load(p, FIRST_COMMITS);
+        let (head_branch, head_id, remote_names, locals, remotes, tags, branches) = old_reads(p);
+        assert_eq!(r.head_branch, head_branch, "{what}: head_branch");
+        assert_eq!(r.head_id, head_id, "{what}: head_id");
+        assert_eq!(r.remote_names, remote_names, "{what}: remote_names");
+        assert_eq!(r.locals, locals, "{what}: locals");
+        assert_eq!(r.remotes, remotes, "{what}: remotes");
+        assert_eq!(r.tags, tags, "{what}: tags");
+        assert_eq!(r.branches, branches, "{what}: branches");
+    }
+
+    /// Same answers as the separate reads: an unborn branch, upstreams
+    /// ahead and gone, a tag named like a branch (short name "heads/v1"),
+    /// remote HEAD, two remotes, a detached HEAD.
+    #[test]
+    fn one_ref_read_gives_what_separate_reads_gave() {
+        let base = std::env::temp_dir().join(format!("gc-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let g = |dir: &Path, args: &[&str]| run::run(dir, args, None).unwrap();
+        let (bare, a) = (base.join("bare.git"), base.join("a"));
+        g(&base, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        g(&base, &["init", "-q", "-b", "main", a.to_str().unwrap()]);
+        for (k, v) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false")] {
+            g(&a, &["config", k, v]);
+        }
+        check(&a, "unborn");
+        std::fs::write(a.join("x.txt"), "1\n").unwrap();
+        g(&a, &["add", "."]);
+        g(&a, &["commit", "-qm", "one"]);
+        g(&a, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        g(&a, &["remote", "add", "zz", bare.to_str().unwrap()]);
+        g(&a, &["push", "-q", "-u", "origin", "main"]);
+        g(&a, &["remote", "set-head", "origin", "main"]);
+        g(&a, &["fetch", "-q", "zz"]);
+        g(&a, &["branch", "v1"]);
+        g(&a, &["tag", "v1"]);
+        g(&a, &["tag", "v0.10.0"]);
+        g(&a, &["tag", "v0.9.0"]);
+        g(&a, &["branch", "gone", "--track", "origin/main"]);
+        std::fs::write(a.join("x.txt"), "2\n").unwrap();
+        g(&a, &["commit", "-qam", "two"]);
+        check(&a, "ahead");
+        g(&a, &["push", "-q", "origin", "main:tmp"]);
+        g(&a, &["fetch", "-q", "origin"]);
+        g(&a, &["branch", "-q", "--set-upstream-to", "origin/tmp", "gone"]);
+        g(&a, &["push", "-q", "origin", "--delete", "tmp"]);
+        g(&a, &["fetch", "-q", "--prune", "origin"]);
+        check(&a, "upstream gone");
+        g(&a, &["checkout", "-q", "--detach"]);
+        check(&a, "detached");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
