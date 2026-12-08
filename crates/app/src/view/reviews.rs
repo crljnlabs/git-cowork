@@ -218,16 +218,23 @@ impl HistoryView {
             .bg(p.content)
             .border_b_1()
             .border_color(p.separator)
-            .child(text(tr("Reviews"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            // Like the Mac's HStack when it runs out of room: the picker keeps
+            // its size (.fixedSize()), the title and the button's label end in
+            // "…" instead of the button running past the edge (German).
+            .child(text(tr("Reviews"), 13., p.text).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().flex_shrink(1.).min_w_0().text_ellipsis())
             .child(div().flex_1())
             .child(seg)
             .child(div().flex_1())
             .child(match branch {
                 Some(b) => primary_button("reviews-request", tr("Request Review"), Some("plus"), p.accent, p)
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .tooltip(super::help::help(trf("Ask teammates to review %@", &[&b]), p.dark))
                     .on_click(cx.listener(move |this, _, window, cx| this.request_review_sheet(b.clone(), window, cx)))
                     .into_any_element(),
                 None => disabled_button("reviews-request", tr("Request Review"), Some("plus"), p)
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .tooltip(super::help::help(tr("Check out a branch first"), p.dark))
                     .into_any_element(),
             })
