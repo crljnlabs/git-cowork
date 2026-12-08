@@ -29,7 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>git-cowork-linux</string>
   <key>CFBundleDisplayName</key><string>git-cowork-linux</string>
-  <key>CFBundleIdentifier</key><string>labs.crljn.git-cowork-linux</string>
+  <key>CFBundleIdentifier</key><string>com.crljnlabs.git-cowork-linux</string>
   <key>CFBundleExecutable</key><string>git-cowork</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
