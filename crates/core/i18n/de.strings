@@ -149,3 +149,7 @@
 "Unknown" = "Unbekannt";
 "The Windows Credential Manager answered with error %@." = "Die Windows-Anmeldeinformationsverwaltung meldet Fehler %@.";
 "Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager." = "Wird für HTTPS-Remotes auf diesen Servern verwendet, und für SSH-Remotes, sobald du einen SSH-Schlüssel erstellst, nur von git-cowork. Git im Terminal und andere Server behalten deine eigene Einrichtung. Tokens und Schlüssel-Passphrasen liegen in der Windows-Anmeldeinformationsverwaltung.";
+
+/* macOS: the keychain (/usr/bin/security) instead of the Secret Service. */
+"Couldn't start security: %@" = "security konnte nicht gestartet werden: %@";
+"The keychain didn't answer. Is the login keychain unlocked?%@" = "Der Schlüsselbund hat nicht geantwortet. Ist der Anmeldeschlüsselbund entsperrt?%@";

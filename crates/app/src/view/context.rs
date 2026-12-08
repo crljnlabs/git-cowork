@@ -351,7 +351,7 @@ impl HistoryView {
             message = format!("{detached} {message}");
         }
         message.push(' ');
-        message.push_str(tr("Undo (Ctrl+Z) brings the branch back until you run another git command."));
+        message.push_str(&git_cowork_core::shortcuts::labels(tr("Undo (Ctrl+Z) brings the branch back until you run another git command.")));
         let remote = info.upstream.clone().filter(|u| !info.upstream_gone && self.repo.remotes.contains(u));
         let delete = {
             let (name, info, detach) = (name.clone(), info.clone(), detach.clone());
@@ -461,7 +461,7 @@ impl HistoryView {
         let short = sha[..7.min(sha.len())].to_string();
         self.ask(
             trf("Hard reset %@ to %@?", &[&self.current(), &short]),
-            trf("All uncommitted changes are lost, and commits after %@ leave the branch. Undo (Ctrl+Z) can move the branch back, but not restore uncommitted changes.", &[&short]),
+            git_cowork_core::shortcuts::labels(&trf("All uncommitted changes are lost, and commits after %@ leave the branch. Undo (Ctrl+Z) can move the branch back, but not restore uncommitted changes.", &[&short])),
             tr("Reset"),
             move |this, window, cx| this.undoable(tr("Reset"), move |root| branch::reset(root, &sha, ResetMode::Hard), window, cx),
             cx,
@@ -580,7 +580,7 @@ impl HistoryView {
         message.push(' ');
         message.push_str(&branch::only_on_branch_message(&self.repo.path, &name));
         message.push(' ');
-        message.push_str(tr("Undo (Ctrl+Z) brings the branch back, but not the worktree's folder."));
+        message.push_str(&git_cowork_core::shortcuts::labels(tr("Undo (Ctrl+Z) brings the branch back, but not the worktree's folder.")));
         let main = self.main_worktree();
         let folder = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.ask(

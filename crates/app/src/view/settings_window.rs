@@ -141,7 +141,7 @@ impl SettingsView {
     fn new(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = settings::current();
         let auto = |name: Option<String>| name.map(|n| trf("Automatic: %@", &[&n])).unwrap_or_else(|| tr("Automatic").into());
-        let editor = cx.new(|cx| InputState::new(window, cx).placeholder(auto(first_installed(crate::external::EDITORS))).default_value(s.editor.clone()));
+        let editor = cx.new(|cx| InputState::new(window, cx).placeholder(auto(crate::external::installed_editor())).default_value(s.editor.clone()));
         let terminal = cx.new(|cx| InputState::new(window, cx).placeholder(auto(crate::external::installed_terminal())).default_value(s.terminal.clone()));
         let hosts = cx.new(|cx| TextareaState::new(window, cx).placeholder("git.example.com = gitlab").rows(4).default_value(s.host_overrides.clone()));
         // The fields hold what is typed; every change is saved as it comes.
@@ -897,10 +897,6 @@ fn which(name: &str) -> Option<String> {
     std::env::var_os("PATH")
         .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file()))
         .map(|p| p.to_string_lossy().into_owned())
-}
-
-fn first_installed(names: &[&str]) -> Option<String> {
-    names.iter().find(|n| which(n).is_some()).map(|n| n.to_string())
 }
 
 fn card(f: &Form) -> Div {

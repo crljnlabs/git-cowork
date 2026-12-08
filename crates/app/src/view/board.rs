@@ -731,7 +731,7 @@ impl HistoryView {
                     .bg(p.card_fill)
                     .border_1()
                     .border_color(p.card_border)
-                    .child(text(tr("Ctrl+Shift+T"), 11., p.secondary).font_family(theme::MONO)),
+                    .child(text(git_cowork_core::shortcuts::labels(tr("Ctrl+Shift+T")), 11., p.secondary).font_family(theme::MONO)),
             );
         div()
             .size_full()

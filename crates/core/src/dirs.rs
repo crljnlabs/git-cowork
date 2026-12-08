@@ -2,7 +2,10 @@
 //! (`$XDG_CONFIG_HOME`, else `~/.config`; `$XDG_STATE_HOME`, else
 //! `~/.local/state`). On Windows the usual AppData folders: settings and
 //! workspaces roam (`%APPDATA%`), the session and the inbox stay on this
-//! machine (`%LOCALAPPDATA%`). The Mac keeps both in UserDefaults.
+//! machine (`%LOCALAPPDATA%`). On macOS both in
+//! `~/Library/Application Support/git-cowork` (the Mac app keeps them in
+//! UserDefaults); `$XDG_CONFIG_HOME` / `$XDG_STATE_HOME` still win there, so
+//! scripts and tests can point them elsewhere.
 
 use std::path::PathBuf;
 
@@ -17,14 +20,31 @@ pub fn home() -> Option<PathBuf> {
 
 /// The folder for settings, workspaces and recent repositories.
 pub fn config() -> Option<PathBuf> {
-    let base = if cfg!(windows) { var("APPDATA") } else { var("XDG_CONFIG_HOME").or_else(|| home().map(|h| h.join(".config"))) };
+    let base = if cfg!(windows) {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("XDG_CONFIG_HOME").or_else(application_support)
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| home().map(|h| h.join(".config")))
+    };
     base.map(|b| b.join("git-cowork"))
 }
 
 /// The folder for what this machine remembers: the open tabs, the inbox.
 pub fn state() -> Option<PathBuf> {
-    let base = if cfg!(windows) { var("LOCALAPPDATA") } else { var("XDG_STATE_HOME").or_else(|| home().map(|h| h.join(".local").join("state"))) };
+    let base = if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("XDG_STATE_HOME").or_else(application_support)
+    } else {
+        var("XDG_STATE_HOME").or_else(|| home().map(|h| h.join(".local").join("state")))
+    };
     base.map(|b| b.join("git-cowork"))
+}
+
+/// macOS: `~/Library/Application Support`.
+fn application_support() -> Option<PathBuf> {
+    home().map(|h| h.join("Library").join("Application Support"))
 }
 
 /// `path` with the home folder shown as `~`.

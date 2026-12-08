@@ -9,10 +9,11 @@
 # changes) and DIR/origin.git (a local bare remote). Dates are relative to
 # now, so the history reads "1h ago", "5h ago" like in the screenshot.
 # Runs only inside DIR; refuses to touch an existing DIR/demo.
+# Plain bash 3.2 and BSD tools too, so it runs on macOS as well.
 set -euo pipefail
-dir="$(realpath -m "${1:?usage: demo-repo.sh DIR}")"
+mkdir -p "${1:?usage: demo-repo.sh DIR}"
+dir="$(cd "$1" && pwd -P)"
 [ -e "$dir/demo" ] && { echo "$dir/demo exists" >&2; exit 1; }
-mkdir -p "$dir"
 now=$(date +%s)
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
@@ -25,14 +26,19 @@ git init -q -b main "$repo"
 git -C "$repo" config commit.gpgsign false
 git -C "$repo" config tag.gpgsign false
 
-# commit WHO_ARRAY MINUTES_AGO MESSAGE FILE CONTENT
+# commit WHO MINUTES_AGO MESSAGE FILE CONTENT (WHO: anna, claude or ben)
 commit() {
-  local -n who=$1
+  local name email
+  case $1 in
+    anna) name="${anna[0]}" email="${anna[1]}" ;;
+    claude) name="${claude[0]}" email="${claude[1]}" ;;
+    ben) name="${ben[0]}" email="${ben[1]}" ;;
+  esac
   local when=$((now - $2 * 60))
   printf '%s\n' "$5" >> "$repo/$4"
   git -C "$repo" add "$4"
-  GIT_AUTHOR_NAME="${who[0]}" GIT_AUTHOR_EMAIL="${who[1]}" GIT_AUTHOR_DATE="@$when" \
-  GIT_COMMITTER_NAME="${who[0]}" GIT_COMMITTER_EMAIL="${who[1]}" GIT_COMMITTER_DATE="@$when" \
+  GIT_AUTHOR_NAME="$name" GIT_AUTHOR_EMAIL="$email" GIT_AUTHOR_DATE="@$when" \
+  GIT_COMMITTER_NAME="$name" GIT_COMMITTER_EMAIL="$email" GIT_COMMITTER_DATE="@$when" \
     git -C "$repo" commit -q -m "$3"
 }
 
