@@ -141,3 +141,4 @@
 "Undo (Ctrl+Z) brings the branch back, but not the worktree's folder." = "Rückgängig (Strg+Z) holt den Branch zurück, aber nicht den Ordner des Worktrees.";
 "Unknown" = "Unbekannt";
 "The Windows Credential Manager answered with error %@." = "Die Windows-Anmeldeinformationsverwaltung meldet Fehler %@.";
+"Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager." = "Wird für HTTPS-Remotes auf diesen Servern verwendet, und für SSH-Remotes, sobald du einen SSH-Schlüssel erstellst, nur von git-cowork. Git im Terminal und andere Server behalten deine eigene Einrichtung. Tokens und Schlüssel-Passphrasen liegen in der Windows-Anmeldeinformationsverwaltung.";

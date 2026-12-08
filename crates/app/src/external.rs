@@ -150,6 +150,15 @@ pub fn open_editor(dir: &Path, path: &Path) -> Result<(), String> {
 /// xdg-open, on Windows the shell's own handler.
 pub fn open(target: &str) -> Result<(), String> {
     if cfg!(windows) {
+        // git gives Windows paths with "/" (C:/Users/…); Explorer only takes
+        // "\" and opens its home folder otherwise.
+        let local;
+        let target = if target.contains("://") || target.starts_with("mailto:") {
+            target
+        } else {
+            local = target.replace('/', "\\");
+            local.as_str()
+        };
         let mut c = if Path::new(target).is_dir() {
             let mut c = git_cowork_core::run::program("explorer");
             c.arg(target);

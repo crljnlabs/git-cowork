@@ -1147,12 +1147,27 @@ impl Render for TabsView {
     }
 }
 
+/// The new window's place: centered, at most the screen's size. On
+/// Windows the size is the content's and the title bar comes on top, so a
+/// window that wouldn't fit with it starts maximized (GNOME does that on
+/// its own).
+fn initial_bounds(window_size: (f32, f32), cx: &App) -> WindowBounds {
+    let wanted = size(px(window_size.0), px(window_size.1));
+    let bounds = Bounds::centered(None, wanted, cx);
+    if cfg!(windows)
+        && let Some(screen) = cx.primary_display().map(|d| d.visible_bounds())
+        && (wanted.width > screen.size.width || wanted.height + px(40.) > screen.size.height)
+    {
+        return WindowBounds::Maximized(bounds);
+    }
+    WindowBounds::Windowed(bounds)
+}
+
 /// A window with one tab showing `repo`.
 pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
     let title = format!("{} — git-cowork", repo.name);
-    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(initial_bounds(window_size, cx)),
         titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
@@ -1165,9 +1180,8 @@ pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<b
 
 /// A window with the last session's tabs (Settings › Reopen repositories at launch).
 pub fn open_session_window(session: git_cowork_core::session::Session, force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(initial_bounds(window_size, cx)),
         titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
@@ -1180,9 +1194,8 @@ pub fn open_session_window(session: git_cowork_core::session::Session, force_dar
 
 /// A window with one welcome tab.
 pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(window_size.0), px(window_size.1)), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(initial_bounds(window_size, cx)),
         titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),

@@ -174,7 +174,7 @@ fn grips(w: f32, h: f32, e: &Edges<f32>) -> Vec<AnyElement> {
 /// The window buttons the desktop asks for on one side (GNOME's
 /// button-layout setting) and the window manager supports.
 fn buttons(left: bool, window: &Window, cx: &App) -> Vec<WindowButton> {
-    let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+    let layout = cx.button_layout().unwrap_or_else(default_layout);
     let can = window.window_controls();
     let side = if left { layout.left } else { layout.right };
     side.into_iter()
@@ -185,6 +185,14 @@ fn buttons(left: bool, window: &Window, cx: &App) -> Vec<WindowButton> {
             WindowButton::Close => true,
         })
         .collect()
+}
+
+/// Minimize, maximize and close on the right, when the desktop names no
+/// layout (GPUI's `linux_default`, which only exists on Linux).
+fn default_layout() -> WindowButtonLayout {
+    let mut right = [None; gpui_kit::MAX_BUTTONS_PER_SIDE];
+    right[..3].copy_from_slice(&[Some(WindowButton::Minimize), Some(WindowButton::Maximize), Some(WindowButton::Close)]);
+    WindowButtonLayout { left: [None; gpui_kit::MAX_BUTTONS_PER_SIDE], right }
 }
 
 /// The width the window buttons take on both sides of the tab strip.

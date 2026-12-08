@@ -9,7 +9,7 @@
 //! current one on every use.
 
 use git_cowork_core::i18n::{tr, trf};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::collections::HashMap;
@@ -396,6 +396,7 @@ mod keyring {
     #[cfg(not(windows))]
     mod backend {
         use super::*;
+        use std::io::Write;
 
         const APP: &str = "git-cowork";
 

@@ -112,6 +112,7 @@ pub fn create(account: &HostAccount) -> Result<String, KeyError> {
     }
     let dir = ssh_dir().ok_or_else(|| KeyError::new(tr("No home folder (HOME isn't set).")))?;
     if !dir.exists() {
+        #[allow(unused_mut)]
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);

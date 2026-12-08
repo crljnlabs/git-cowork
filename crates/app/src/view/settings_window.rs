@@ -547,7 +547,11 @@ impl SettingsView {
         .children(self.account_error.clone().map(|e| div().px(px(10.)).pb(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
         .child(separator(f))
         .child(note(
-            tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service)."),
+            if cfg!(windows) {
+                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager.")
+            } else {
+                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service).")
+            },
             p,
         ))
         .child(separator(f))
@@ -1152,7 +1156,9 @@ pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
     {
         return;
     }
-    let bounds = Bounds::centered(None, size(px(520.), px(720.)), cx);
+    // On Windows the title bar comes on top of this height: leave room for it.
+    let room = cx.primary_display().map(|d| d.visible_bounds().size.height - px(48.)).filter(|_| cfg!(windows)).unwrap_or(px(720.));
+    let bounds = Bounds::centered(None, size(px(520.), px(720.).min(room)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(tr("git-cowork Settings").into()), ..Default::default() }),

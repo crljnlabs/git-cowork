@@ -247,7 +247,9 @@ mod tests {
         assert_eq!(timeout(&["switch", "push"]), None);
     }
 
+    /// Needs sh, which Windows doesn't have on PATH.
     #[test]
+    #[cfg(unix)]
     fn a_hanging_process_is_stopped() {
         let child = Command::new("sh").args(["-c", "echo started; echo oops >&2; exec sleep 30"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let t = Instant::now();
