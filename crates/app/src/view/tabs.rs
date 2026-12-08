@@ -1,0 +1,1207 @@
+//! Repo tabs (RepoTabBar.swift, RepoWindow.swift): every window holds tabs,
+//! each showing a repository or the welcome screen. The strip sits on top,
+//! above the toolbar, like the Mac's title row: one tab per repository, ×
+//! on the selected or hovered tab, middle-click closes, "+" opens a new tab,
+//! drag a tab onto another to move it there.
+
+use git_cowork_core::i18n::tr;
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::git::Repo;
+use git_cowork_core::session::TabTarget;
+
+use super::welcome::WelcomeView;
+use super::{HistoryView, Start, icon, text};
+use crate::theme::{self, Palette, alpha};
+
+/// What a tab asks of its window.
+pub enum TabEvent {
+    /// Open this folder in a tab (the one showing it comes to the front).
+    OpenInTab(PathBuf),
+    /// A welcome tab loaded a repository: show it here (a clone sheet: in a new tab).
+    Loaded(RefCell<Option<Repo>>),
+    /// The clone sheet over a repository was cancelled.
+    Dismiss,
+    /// "Clone Repository…" from a repository's menu: the sheet over this tab.
+    ShowClone,
+    /// Picked in a workspace tab's tree: show it in this tab.
+    ShowInWorkspace(PathBuf),
+    /// Open the workspace (its tab comes to the front, or a new one).
+    OpenWorkspace(String),
+    /// A workspace was made, renamed or deleted: labels and lists change.
+    WorkspacesChanged,
+    /// This tab's worktree was removed elsewhere: show this main worktree
+    /// (RepoWindow.openHere for a gone folder, git-cowork PR #55).
+    LeaveVanished(PathBuf),
+    /// A notification of this tab was clicked: this tab and its window to
+    /// the front.
+    Reveal,
+}
+
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository]);
+
+pub fn bind_tab_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-t"), NewTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-w"), CloseTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-tab"), NextTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-pagedown"), NextTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-tab"), PreviousTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-pageup"), PreviousTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-o"), ScanFolder, Some("Tabs")),
+        // Clone Repository… (⇧⌘O) from any tab; the welcome screen has its own.
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-o"), CloneRepository, Some("Tabs")),
+    ]);
+}
+
+/// The strip's height and a tab's (RepoTabStrip.height / tabHeight), measured on 01.
+pub const STRIP: f32 = 28.;
+/// Padding before the first tab.
+const ROW_INSET: f32 = 8.;
+const TAB_HEIGHT: f32 = 24.;
+const TAB_MIN: f32 = 72.;
+const TAB_MAX: f32 = 220.;
+const SPACING: f32 = 2.;
+
+enum Content {
+    Welcome(Entity<WelcomeView>),
+    Repo(Entity<HistoryView>),
+    /// A tab from the last session, loaded once it is selected (UnloadedTab).
+    Unloaded(PathBuf),
+}
+
+struct Tab {
+    /// Which tab this is: a plain and a workspace tab may show the same folder.
+    id: u64,
+    content: Content,
+    /// A workspace tab: its tree, kept while the repository beside it changes.
+    workspace: Option<Entity<super::workspace::WorkspaceState>>,
+    _subs: Vec<Subscription>,
+}
+
+static NEXT_TAB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl Tab {
+    fn new(content: Content, workspace: Option<Entity<super::workspace::WorkspaceState>>, subs: Vec<Subscription>) -> Self {
+        Tab { id: NEXT_TAB.fetch_add(1, std::sync::atomic::Ordering::Relaxed), content, workspace, _subs: subs }
+    }
+
+    /// What the session keeps of this tab; None for a welcome tab.
+    fn target(&self, cx: &App) -> Option<TabTarget> {
+        let workspace = self.workspace.as_ref().map(|w| w.read(cx)).filter(|w| w.workspace.is_some()).map(|w| w.id.clone());
+        let t = TabTarget { path: self.path(cx), workspace };
+        (!t.is_empty()).then_some(t)
+    }
+
+    /// The folder a repository tab shows; None for a welcome tab.
+    fn path(&self, cx: &App) -> Option<PathBuf> {
+        match &self.content {
+            Content::Repo(v) => Some(v.read(cx)).filter(|v| !v.choosing()).map(|v| v.repo_path()),
+            // A workspace tab waiting to show only its tree has no folder.
+            Content::Unloaded(p) => Some(p.clone()).filter(|p| !p.as_os_str().is_empty()),
+            Content::Welcome(_) => None,
+        }
+    }
+}
+
+/// Every window's tabs, for saving the session.
+struct OpenWindows(Vec<WeakEntity<TabsView>>);
+impl Global for OpenWindows {}
+
+fn all_tabs(cx: &App) -> Vec<Entity<TabsView>> {
+    cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default()
+}
+
+/// Every repository tab that has loaded, in every window (LiveRepos.models).
+pub(super) fn open_history_views(cx: &App) -> Vec<Entity<HistoryView>> {
+    all_tabs(cx)
+        .iter()
+        .flat_map(|t| t.read(cx).tabs.iter().filter_map(|tab| if let Content::Repo(v) = &tab.content { Some(v.clone()) } else { None }).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The folders of all tabs, loaded or not (OpenSession.openTargets).
+pub(super) fn open_tab_paths(cx: &App) -> Vec<PathBuf> {
+    all_tabs(cx).iter().flat_map(|t| t.read(cx).tabs.iter().filter_map(|tab| tab.path(cx)).collect::<Vec<_>>()).collect()
+}
+
+/// A tab being dragged (its index), with what the pointer shows.
+#[derive(Clone)]
+struct DraggedTab {
+    from: usize,
+    label: SharedString,
+}
+
+impl Render for DraggedTab {
+    /// Nothing: the strip draws the dragged tab itself, in the row.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// RepoTabBar.Drag: a tab being dragged follows the pointer and the others
+/// step aside (TabReorder), easing over 0.2 s like the Mac's .snappy.
+#[derive(Clone, Copy)]
+struct TabDrag {
+    from: usize,
+    /// Pointer x minus the tab's leading edge when the drag started.
+    grab: f32,
+    /// Pointer x in the row.
+    x: f32,
+    to: usize,
+    /// The slot before `to`, and when `to` changed: the others ease between them.
+    prev_to: usize,
+    changed: std::time::Instant,
+}
+
+const STEP_ASIDE: f32 = 0.2;
+
+pub struct TabsView {
+    tabs: Vec<Tab>,
+    active: usize,
+    force_dark: Option<bool>,
+    hovered: Option<usize>,
+    /// "Clone Repository…" from a repository tab: the sheet over the window.
+    clone: Option<(Entity<WelcomeView>, Subscription)>,
+    /// Close Tab / Close Other Tabs, for the tab at this index.
+    menu: Option<(usize, Point<Pixels>)>,
+    /// Scan Folder…: the sheet over the window.
+    scan: Option<(Entity<super::scan::ScanSheet>, Subscription)>,
+    title: String,
+    /// Left button went down on this tab at this x: where a drag starts.
+    press: Option<(usize, f32)>,
+    drag: Option<TabDrag>,
+    /// Tab width plus spacing, as last laid out.
+    stride: f32,
+}
+
+impl TabsView {
+    /// The repository from the command line, among `others` (the saved tabs
+    /// to reopen, in order; the repository's own folder among them is its place).
+    pub fn with_repo(repo: Repo, others: Vec<TabTarget>, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(force_dark);
+        Self::register(cx);
+        let here = TabTarget::path(git_cowork_core::session::real(&repo.path));
+        let tab = v.repo_tab(repo, start, None, window, cx);
+        let mut tab = Some(tab);
+        for t in others {
+            if t == here {
+                if let Some(t) = tab.take() {
+                    v.active = v.tabs.len();
+                    v.tabs.push(t);
+                }
+            } else if let Some(t) = v.unloaded_tab(t, cx) {
+                v.tabs.push(t);
+            }
+        }
+        if let Some(t) = tab {
+            v.active = v.tabs.len();
+            v.tabs.push(t);
+        }
+        v.save_session(cx);
+        v
+    }
+
+    pub fn with_welcome(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(force_dark);
+        Self::register(cx);
+        let tab = v.welcome_tab(window, cx);
+        v.tabs.push(tab);
+        v
+    }
+
+    /// The last session's tabs; the selected one loads now, the others when picked.
+    pub fn restore(session: git_cowork_core::session::Session, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(force_dark);
+        Self::register(cx);
+        let mut active = 0;
+        for t in session.tabs {
+            if session.selected.as_ref() == Some(&t) {
+                active = v.tabs.len();
+            }
+            if let Some(tab) = v.unloaded_tab(t, cx) {
+                v.tabs.push(tab);
+            }
+        }
+        if v.tabs.is_empty() {
+            let tab = v.welcome_tab(window, cx);
+            v.tabs.push(tab);
+        }
+        v.select(active.min(v.tabs.len() - 1), window, cx);
+        v
+    }
+
+    /// A tab from the session that loads once selected (UnloadedTab). A
+    /// workspace tab without a folder starts at the workspace's start
+    /// repository; None when there is nothing left to show.
+    fn unloaded_tab(&mut self, t: TabTarget, cx: &mut Context<Self>) -> Option<Tab> {
+        let Some(id) = t.workspace else { return t.path.map(|p| Tab::new(Content::Unloaded(p), None, vec![])) };
+        let saved = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id);
+        let path = match (t.path, &saved) {
+            (Some(p), _) => p,
+            // Nothing to show beside the tree: it loads as the chooser.
+            (None, Some(w)) => w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).map(PathBuf::from).unwrap_or_default(),
+            (None, None) => return None,
+        };
+        // A deleted workspace: the repository alone.
+        if saved.is_none() {
+            return Some(Tab::new(Content::Unloaded(path), None, vec![]));
+        }
+        let current = (!path.as_os_str().is_empty()).then(|| git_cowork_core::workspace::real(&path.to_string_lossy()));
+        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, current, cx));
+        Some(Tab::new(Content::Unloaded(path), Some(state), vec![]))
+    }
+
+    fn empty(force_dark: Option<bool>) -> Self {
+        Self { tabs: vec![], active: 0, force_dark, hovered: None, clone: None, menu: None, scan: None, title: String::new(), press: None, drag: None, stride: 0. }
+    }
+
+    /// Saves every window's repository tabs, this window's first (OpenSession.save).
+    fn save_session(&self, cx: &mut Context<Self>) {
+        // Saved whatever the setting says (OpenSession.save); only reopening asks it.
+        let me = cx.entity_id();
+        let mut session = git_cowork_core::session::Session::default();
+        let mut add = |tabs: &TabsView, cx: &App, front: bool| {
+            for (ix, t) in tabs.tabs.iter().enumerate() {
+                let Some(target) = t.target(cx) else { continue };
+                if session.tabs.contains(&target) {
+                    continue;
+                }
+                if front && ix == tabs.active {
+                    session.selected = Some(target.clone());
+                }
+                session.tabs.push(target);
+            }
+        };
+        add(self, cx, true);
+        let others: Vec<Entity<TabsView>> = cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).filter(|e| e.entity_id() != me).collect()).unwrap_or_default();
+        for other in others {
+            add(other.read(cx), cx, false);
+        }
+        if let Err(e) = git_cowork_core::session::save(&session) {
+            eprintln!("could not save the open tabs: {e}");
+        }
+    }
+
+    fn register(cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        if !cx.has_global::<OpenWindows>() {
+            cx.set_global(OpenWindows(vec![]));
+        }
+        let list = &mut cx.global_mut::<OpenWindows>().0;
+        list.retain(|w| w.upgrade().is_some());
+        list.push(me);
+    }
+
+    fn repo_tab(&mut self, repo: Repo, start: Start, workspace: Option<Entity<super::workspace::WorkspaceState>>, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        super::remember(&repo);
+        let force_dark = self.force_dark;
+        let ws = workspace.clone();
+        let view = cx.new(|cx| {
+            let mut v = HistoryView::new(repo, force_dark, start, window, cx);
+            v.set_workspace(ws, cx);
+            v
+        });
+        let mut subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event), cx.observe(&view, |_, _, cx| cx.notify())];
+        if let Some(w) = &workspace {
+            subs.push(cx.observe(w, |_, _, cx| cx.notify()));
+        }
+        Tab::new(Content::Repo(view), workspace, subs)
+    }
+
+    fn welcome_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let force_dark = self.force_dark;
+        let view = cx.new(|cx| WelcomeView::new(force_dark, window, cx));
+        let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event)];
+        Tab::new(Content::Welcome(view), None, subs)
+    }
+
+    /// RepoWindow.body: a tab with neither a workspace (deleted, here or in
+    /// another window) nor a repository is the welcome screen.
+    fn retire_gone_choosers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone: Vec<usize> = (0..self.tabs.len())
+            .filter(|&ix| {
+                let t = &self.tabs[ix];
+                let choosing = match &t.content {
+                    Content::Repo(v) => v.read(cx).choosing(),
+                    Content::Unloaded(p) => p.as_os_str().is_empty(),
+                    Content::Welcome(_) => false,
+                };
+                choosing && t.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_none())
+            })
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        for ix in gone {
+            let tab = self.welcome_tab(window, cx);
+            self.replace_tab(ix, tab);
+            if ix == self.active {
+                self.focus_active(window, cx);
+            }
+        }
+        self.save_session(cx);
+    }
+
+    /// A workspace tab with only its tree ("Choose a repository").
+    fn chooser_tab(&mut self, ws: Entity<super::workspace::WorkspaceState>, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let force_dark = self.force_dark;
+        let w = ws.clone();
+        let view = cx.new(|cx| HistoryView::chooser(w, force_dark, window, cx));
+        let subs = vec![cx.subscribe_in(&view, window, Self::on_tab_event), cx.observe(&view, |_, _, cx| cx.notify()), cx.observe(&ws, |_, _, cx| cx.notify())];
+        Tab::new(Content::Repo(view), Some(ws), subs)
+    }
+
+    fn index_of(&self, id: EntityId) -> Option<usize> {
+        self.tabs.iter().position(|t| match &t.content {
+            Content::Welcome(v) => v.entity_id() == id,
+            Content::Repo(v) => v.entity_id() == id,
+            Content::Unloaded(_) => false,
+        })
+    }
+
+    fn on_tab_event<V: 'static>(&mut self, source: &Entity<V>, e: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.index_of(source.entity_id());
+        match e {
+            TabEvent::OpenInTab(path) => {
+                let except = from.map(|ix| self.tabs[ix].id);
+                self.open_in_tab(path.clone(), except, window, cx)
+            }
+            TabEvent::Reveal => {
+                if let Some(ix) = from {
+                    self.select(ix, window, cx);
+                }
+                window.activate_window();
+            }
+            TabEvent::Loaded(repo) => {
+                let Some(repo) = repo.borrow_mut().take() else { return };
+                let from_clone = self.clone.as_ref().is_some_and(|(c, _)| c.entity_id() == source.entity_id());
+                if from_clone {
+                    self.clone = None;
+                }
+                match from {
+                    // A welcome tab becomes the repository.
+                    Some(ix) if !from_clone => {
+                        let tab = self.repo_tab(repo, Start::default(), None, window, cx);
+                        self.replace_tab(ix, tab);
+                        self.select(ix, window, cx);
+                    }
+                    _ => self.add_repo_tab(repo, None, window, cx),
+                }
+            }
+            TabEvent::Dismiss => {
+                self.clone = None;
+                self.focus_active(window, cx);
+                cx.notify();
+            }
+            TabEvent::ShowClone => self.show_clone(window, cx),
+            TabEvent::ShowInWorkspace(path) => {
+                if let Some(ix) = from {
+                    self.show_in_workspace(ix, path.clone(), window, cx);
+                }
+            }
+            TabEvent::OpenWorkspace(id) => self.open_workspace(id.clone(), from, window, cx),
+            TabEvent::WorkspacesChanged => self.workspaces_changed(cx),
+            TabEvent::LeaveVanished(main) => {
+                let Some(ix) = from else { return };
+                // A workspace tab switches itself, like a click in its tree.
+                if self.tabs[ix].workspace.is_some() {
+                    self.show_in_workspace(ix, main.clone(), window, cx);
+                    return;
+                }
+                let except = Some(self.tabs[ix].id);
+                match self.tab_showing(main, except, cx) {
+                    // Open elsewhere: that tab comes to the front unless this
+                    // one is in the background; this one closes either way.
+                    Some(other) => {
+                        if ix == self.active {
+                            self.select(other, window, cx);
+                        }
+                        self.close(ix, window, cx);
+                        self.save_session(cx);
+                    }
+                    None => {
+                        if let Content::Repo(v) = &self.tabs[ix].content {
+                            let main = main.clone();
+                            v.update(cx, |v, cx| v.open_worktree_here(main, cx));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// File › Scan Folder…: pick a folder, then the sheet (RepoWindow.chooseScanFolder).
+    fn choose_scan_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pick = super::scan::pick_folders(cx, tr("Scan"), false);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(paths) = pick.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| this.start_scan(folder, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// A folder that already has a workspace opens that one instead of making a second.
+    fn start_scan(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let root = git_cowork_core::workspace::real(&folder.to_string_lossy());
+        if let Some(w) = git_cowork_core::workspace::load().into_iter().find(|w| w.scan_root.as_deref() == Some(root.as_str())) {
+            let active = self.active;
+            self.open_workspace(w.id, Some(active), window, cx);
+            return;
+        }
+        let force_dark = self.force_dark;
+        let sheet = cx.new(|cx| super::scan::ScanSheet::new(folder.to_string_lossy().into_owned(), force_dark, window, cx));
+        let sub = cx.subscribe_in(&sheet, window, |this, _, e: &super::scan::ScanEvent, window, cx| {
+            this.scan = None;
+            match e {
+                super::scan::ScanEvent::Open(id) => {
+                    let active = this.active;
+                    this.open_workspace(id.clone(), Some(active), window, cx);
+                    this.workspaces_changed(cx);
+                }
+                super::scan::ScanEvent::Cancel => this.focus_active(window, cx),
+            }
+            cx.notify();
+        });
+        self.scan = Some((sheet, sub));
+        cx.notify();
+    }
+
+    /// Lists and trees show the workspaces as saved now, in every window.
+    fn workspaces_changed(&mut self, cx: &mut Context<Self>) {
+        let windows: Vec<Entity<TabsView>> = cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default();
+        for w in windows {
+            if w.entity_id() == cx.entity_id() {
+                self.reload_workspaces(cx);
+            } else {
+                w.update(cx, |w, cx| w.reload_workspaces(cx));
+            }
+        }
+    }
+
+    fn reload_workspaces(&mut self, cx: &mut Context<Self>) {
+        for t in &self.tabs {
+            if let Content::Welcome(v) = &t.content {
+                v.update(cx, |v, cx| v.reload_workspaces(cx));
+            }
+            if let Some(w) = &t.workspace {
+                w.update(cx, |w, cx| w.reload(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// RepoWindow.showInWorkspace: the tab's repository changes, the tree stays.
+    fn show_in_workspace(&mut self, ix: usize, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.tabs.get(ix).and_then(|t| t.workspace.clone()) else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let p = path.clone();
+            let repo = cx.background_executor().spawn(async move { Repo::load(&p, git_cowork_core::git::FIRST_COMMITS) }).await;
+            this.update_in(cx, |this, window, cx| {
+                // Still the same tab, and still wanting this folder.
+                let Some(ix) = this.tabs.iter().position(|t| t.workspace.as_ref().is_some_and(|w| w.entity_id() == ws.entity_id())) else { return };
+                if ws.read(cx).pending.as_deref() != Some(path.to_string_lossy().as_ref()) {
+                    return;
+                }
+                ws.update(cx, |w, cx| {
+                    w.current = w.pending.take();
+                    w.reload(cx);
+                });
+                let tab = this.repo_tab(repo, Start { select_wip: true, ..Default::default() }, Some(ws.clone()), window, cx);
+                this.replace_tab(ix, tab);
+                if ix == this.active {
+                    this.focus_active(window, cx);
+                }
+                this.save_session(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// RepoWindow.openWorkspace: a tab already showing it comes to the front;
+    /// otherwise it opens in `from` if that is an empty tab, else in a new tab.
+    pub fn open_workspace(&mut self, id: String, from: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.workspace.as_ref().is_some_and(|w| w.read(cx).id == id)) {
+            self.select(ix, window, cx);
+            return;
+        }
+        let Some(w) = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id) else { return };
+        // Its start repository if that is still there; otherwise only the tree
+        // ("Choose a repository"), from which another one or a new one is picked.
+        let start = w.start_repo().filter(|r| git_cowork_core::workspace::exists(r)).map(|s| s.to_string());
+        let state = cx.new(|cx| super::workspace::WorkspaceState::new(id, start.clone(), cx));
+        let tab = match start {
+            Some(start) => Tab::new(Content::Unloaded(PathBuf::from(&start)), Some(state), vec![]),
+            None => self.chooser_tab(state, window, cx),
+        };
+        let at = match from {
+            Some(ix) if matches!(self.tabs.get(ix).map(|t| &t.content), Some(Content::Welcome(_))) => {
+                self.replace_tab(ix, tab);
+                ix
+            }
+            _ => {
+                let at = (self.active + 1).min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.select(at, window, cx);
+    }
+
+    /// Puts `tab` in the place of the tab at `ix`, which it continues.
+    fn replace_tab(&mut self, ix: usize, mut tab: Tab) {
+        tab.id = self.tabs[ix].id;
+        self.tabs[ix] = tab;
+    }
+
+    /// RepoWindow.openTab: another tab already showing `path` (of either
+    /// kind) comes to the front, otherwise a new one next to this opens it.
+    /// `except` is the asking tab, which never counts.
+    fn open_in_tab(&mut self, path: PathBuf, except: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tab_showing(&path, except, cx) {
+            self.select(ix, window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let repo = cx.background_executor().spawn(async move { Repo::load(&path, git_cowork_core::git::FIRST_COMMITS) }).await;
+            this.update_in(cx, |this, window, cx| this.add_repo_tab(repo, except, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// RepoWindow.dropDestination → open: the first folder (or the first
+    /// item), resolved to its repository; "Not a git repository" otherwise.
+    fn drop_folder(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        // The clone sheet over the tab takes it itself.
+        if self.clone.is_some() {
+            return;
+        }
+        let Some(Content::Repo(view)) = self.tabs.get(self.active).map(|t| &t.content) else { return };
+        let view = view.clone();
+        let list = paths.paths();
+        let Some(chosen) = list.iter().find(|p| p.is_dir()).or(list.first()).cloned() else { return };
+        cx.spawn_in(window, async move |this, cx| {
+            let p = chosen.clone();
+            let top = cx.background_executor().spawn(async move { git_cowork_core::run::text(&p, &["rev-parse", "--show-toplevel"]).trim().to_string() }).await;
+            this.update_in(cx, |this, window, cx| {
+                if top.is_empty() {
+                    view.update(cx, |v, cx| v.inform(tr("Not a git repository").into(), chosen.display().to_string(), cx));
+                } else {
+                    this.open_in_tab(PathBuf::from(top), None, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// OpenSession.window(showing:except:).
+    fn tab_showing(&self, path: &std::path::Path, except: Option<u64>, cx: &App) -> Option<usize> {
+        let want = git_cowork_core::session::real(path);
+        self.tabs.iter().position(|t| Some(t.id) != except && t.path(cx).is_some_and(|p| git_cowork_core::session::real(&p) == want))
+    }
+
+    fn add_repo_tab(&mut self, repo: Repo, except: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tab_showing(&repo.path.clone(), except, cx) {
+            self.select(ix, window, cx);
+            return;
+        }
+        let tab = self.repo_tab(repo, Start { select_wip: true, ..Default::default() }, None, window, cx);
+        let at = (self.active + 1).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.select(at, window, cx);
+    }
+
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.welcome_tab(window, cx);
+        let at = (self.active + 1).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.select(at, window, cx);
+    }
+
+    fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let force_dark = self.force_dark;
+        let view = cx.new(|cx| {
+            let mut v = WelcomeView::new(force_dark, window, cx);
+            v.only_clone(window, cx);
+            v
+        });
+        let sub = cx.subscribe_in(&view, window, Self::on_tab_event);
+        self.clone = Some((view, sub));
+        cx.notify();
+    }
+
+    fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        self.active = ix;
+        self.menu = None;
+        if let Content::Unloaded(path) = &self.tabs[ix].content {
+            self.load(self.tabs[ix].id, path.clone(), window, cx);
+        }
+        // Worktrees and badges are read again when the tab comes to the front.
+        if let Some(w) = self.tabs[ix].workspace.clone() {
+            w.update(cx, |w, cx| w.reload(cx));
+        }
+        self.focus_active(window, cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Loads a tab from the last session in the background; a folder that
+    /// is no repository anymore turns into a welcome tab.
+    fn load(&mut self, id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if path.as_os_str().is_empty() {
+            let Some(ix) = self.tabs.iter().position(|t| t.id == id) else { return };
+            let tab = match self.tabs[ix].workspace.clone() {
+                Some(ws) => self.chooser_tab(ws, window, cx),
+                None => self.welcome_tab(window, cx),
+            };
+            self.replace_tab(ix, tab);
+            cx.notify();
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let p = path.clone();
+            let repo = cx
+                .background_executor()
+                .spawn(async move {
+                    let top = git_cowork_core::run::text(&p, &["rev-parse", "--show-toplevel"]);
+                    (!top.trim().is_empty()).then(|| Repo::load(&p, git_cowork_core::git::FIRST_COMMITS))
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                // Still that tab, and still waiting.
+                let Some(ix) = this.tabs.iter().position(|t| t.id == id && matches!(&t.content, Content::Unloaded(p) if *p == path)) else { return };
+                let ws = this.tabs[ix].workspace.clone();
+                let tab = match repo {
+                    Some(repo) => this.repo_tab(repo, Start::default(), ws, window, cx),
+                    None => this.welcome_tab(window, cx),
+                };
+                this.replace_tab(ix, tab);
+                if ix == this.active {
+                    this.focus_active(window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The selected tab takes the keyboard, so its shortcuts work at once.
+    fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Repo(v)) => {
+                let f = v.read(cx).focus_handle();
+                window.focus(&f, cx);
+            }
+            Some(Content::Welcome(v)) => {
+                let f = v.read(cx).focus_handle();
+                window.focus(&f, cx);
+            }
+            Some(Content::Unloaded(_)) | None => {}
+        }
+    }
+
+    fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        self.menu = None;
+        self.hovered = None;
+        // Dropping the view ends its watcher, timers and syncs.
+        self.tabs.remove(ix);
+        if self.tabs.is_empty() {
+            window.remove_window();
+            return;
+        }
+        if self.active > ix || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        let active = self.active;
+        self.select(active, window, cx);
+    }
+
+    /// macOS's Window › Move Tab to New Window (GPUI can't drag a tab out of
+    /// its window). The tab opens again there, so only what is saved comes
+    /// along: the folder and the workspace.
+    fn move_to_new_window(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() < 2 || ix >= self.tabs.len() {
+            return;
+        }
+        let bounds = window.bounds().size;
+        let size = (f32::from(bounds.width), f32::from(bounds.height));
+        let force_dark = self.force_dark;
+        match self.tabs[ix].target(cx) {
+            Some(t) => {
+                let session = git_cowork_core::session::Session { tabs: vec![t.clone()], selected: Some(t) };
+                cx.defer(move |cx| open_session_window(session, force_dark, size, cx));
+            }
+            None => cx.defer(move |cx| open_welcome_window(force_dark, size, cx)),
+        }
+        self.close(ix, window, cx);
+        self.save_session(cx);
+    }
+
+    fn close_others(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if keep >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(keep);
+        self.tabs = vec![tab];
+        self.select(0, window, cx);
+    }
+
+    /// TabReorder.moved: the tab at `from` now sits at `to`, still selected if it was.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let selected = self.active;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = git_cowork_core::tab_reorder::moved_index(selected, from, to);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// (name, detail, icon) like RepoTabLabel: the repository, then the linked worktree's folder.
+    fn label(&self, tab: &Tab, cx: &App) -> (String, Option<String>, &'static str) {
+        // In a workspace tab the workspace's name comes first: "Acme · api · fix-2".
+        if let Some(name) = tab.workspace.as_ref().and_then(|w| w.read(cx).name().map(|n| n.to_string())) {
+            let (repo, worktree, _) = match &tab.content {
+                Content::Repo(v) => {
+                    let (n, w) = v.read(cx).tab_label();
+                    (Some(n), w, "")
+                }
+                Content::Unloaded(p) => (p.file_name().map(|n| n.to_string_lossy().into_owned()), None, ""),
+                Content::Welcome(_) => (None, None, ""),
+            };
+            let detail: Vec<String> = [repo, worktree].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+            return (name, (!detail.is_empty()).then(|| detail.join(" · ")), "layers");
+        }
+        match &tab.content {
+            Content::Welcome(_) => (tr("New Tab").into(), None, "square-dashed"),
+            Content::Unloaded(p) => (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), None, "folder"),
+            Content::Repo(v) => {
+                let (name, worktree) = v.read(cx).tab_label();
+                let ic = if worktree.is_some() { "git-branch" } else { "folder" };
+                (name, worktree, ic)
+            }
+        }
+    }
+
+    fn palette(&self, window: &Window) -> Palette {
+        super::palette_for(self.force_dark, window)
+    }
+
+    /// Equal tab widths between 72 and 220, room kept for "+" and dragging (TabRowLayout).
+    fn tab_width(&self, width: f32) -> f32 {
+        let n = self.tabs.len().max(1) as f32;
+        let free = width - 16. - TAB_HEIGHT - 40. - SPACING * (n + 1.);
+        (free / n).clamp(TAB_MIN, TAB_MAX)
+    }
+
+    /// RepoTabBar.leadingEdge: the dragged tab's left edge, kept inside the row.
+    fn leading_edge(&self, d: &TabDrag) -> f32 {
+        (d.x - d.grab).clamp(0., self.tabs.len().saturating_sub(1) as f32 * self.stride)
+    }
+
+    /// RepoTabBar.dragChanged.
+    fn drag_moved(&mut self, from: usize, x: f32, cx: &mut Context<Self>) {
+        let x = x - ROW_INSET;
+        let d = match self.drag {
+            Some(d) if d.from == from => d,
+            _ => {
+                let Some((ix, x0)) = self.press.filter(|(ix, _)| *ix == from) else { return };
+                TabDrag { from, grab: x0 - ROW_INSET - ix as f32 * self.stride, x, to: from, prev_to: from, changed: std::time::Instant::now() }
+            }
+        };
+        let mut d = TabDrag { x, ..d };
+        let to = git_cowork_core::tab_reorder::target(from, self.leading_edge(&d) as f64, self.stride as f64, self.tabs.len());
+        if to != d.to {
+            d.prev_to = d.to;
+            d.to = to;
+            d.changed = std::time::Instant::now();
+        }
+        self.drag = Some(d);
+        cx.notify();
+    }
+
+    /// RepoTabBar.dragEnded: the tab lands where it hovers, wherever the pointer is let go.
+    fn drag_dropped(&mut self, cx: &mut Context<Self>) {
+        self.press = None;
+        if let Some(d) = self.drag.take() {
+            self.move_tab(d.from, d.to, cx);
+        }
+        cx.notify();
+    }
+
+    fn strip(&self, p: &Palette, width: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (fill, hover_fill, selected_fill, border) = if p.dark {
+            (theme::white(1., 0.04), theme::white(1., 0.07), theme::white(1., 0.10), theme::white(1., 0.16))
+        } else {
+            (theme::white(0., 0.04), theme::white(0., 0.07), theme::white(0., 0.10), theme::white(0., 0.155))
+        };
+        let tab_w = self.tab_width(width);
+        // How far the others have stepped aside: eased from the last slot to this one.
+        let eased = self.drag.map(|d| {
+            let t = (d.changed.elapsed().as_secs_f32() / STEP_ASIDE).min(1.);
+            if t < 1. {
+                window.request_animation_frame();
+            }
+            1. - (1. - t).powi(3)
+        });
+        let mut lifted = None;
+        let mut row = div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(SPACING))
+            .h_full()
+            .px(px(ROW_INSET))
+            .on_drag_move::<DraggedTab>(cx.listener(|this, e: &DragMoveEvent<DraggedTab>, _, cx| {
+                let from = e.drag(cx).from;
+                this.drag_moved(from, f32::from(e.event.position.x), cx)
+            }));
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let (name, detail, ic) = self.label(tab, cx);
+            let selected = ix == self.active;
+            let hovered = self.hovered == Some(ix);
+            let drag = DraggedTab { from: ix, label: name.clone().into() };
+            let title = match &detail {
+                Some(d) => format!("{name} · {d}"),
+                None => name.clone(),
+            };
+            let el = div()
+                    .id(("tab", ix))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .w(px(tab_w))
+                    .h(px(TAB_HEIGHT))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if selected { border } else { alpha(border, 0.) })
+                    .bg(if selected { selected_fill } else if hovered { hover_fill } else { fill })
+                    .cursor_pointer()
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        let next = if *h { Some(ix) } else if this.hovered == Some(ix) { None } else { this.hovered };
+                        if next != this.hovered {
+                            this.hovered = next;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        // A tab drag, not a window move (frame::title_bar).
+                        window.prevent_default();
+                        this.press = Some((ix, f32::from(ev.position.x)));
+                        this.select(ix, window, cx)
+                    }))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(ix, window, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            this.menu = Some((ix, ev.position));
+                            cx.notify();
+                        }),
+                    )
+                    .tooltip(super::help::help(title, p.dark))
+                    .on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| d.clone()))
+                    .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 12., if selected { p.accent } else { p.secondary })))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(4.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(
+                                text(name, 13., if selected { p.text } else { p.secondary })
+                                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .flex_shrink_0()
+                                    .max_w_full()
+                                    .truncate(),
+                            )
+                            .when_some(detail, |d, s| d.child(text(s, 11., p.tertiary).min_w_0().truncate())),
+                    )
+                    .child(
+                        div()
+                            .id(("tab-close", ix))
+                            .flex_none()
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .when(!(selected || hovered), |d| d.invisible())
+                            .hover(|s| s.bg(if p.dark { theme::white(1., 0.10) } else { theme::white(0., 0.10) }))
+                            .tooltip(super::help::help(tr("Close Tab"), p.dark))
+                            .child(icon("x", 11., p.text))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close(ix, window, cx);
+                            })),
+                    );
+            match (self.drag, eased) {
+                // Its slot stays empty; the tab itself is drawn last, above the others.
+                (Some(d), _) if d.from == ix => {
+                    row = row.child(div().flex_none().w(px(tab_w)).h(px(TAB_HEIGHT)));
+                    lifted = Some(el.absolute().top(px((STRIP - TAB_HEIGHT) / 2.)).left(px(ROW_INSET + self.leading_edge(&d))).shadow(vec![BoxShadow {
+                        color: hsla(0., 0., 0., 0.18),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(4.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }]));
+                }
+                (Some(d), Some(e)) => {
+                    use git_cowork_core::tab_reorder::shift;
+                    let (a, b) = (shift(ix, d.from, d.prev_to) as f32, shift(ix, d.from, d.to) as f32);
+                    row = row.child(el.relative().left(px((a + (b - a) * e) * self.stride)));
+                }
+                _ => row = row.child(el),
+            }
+        }
+        row.children(lifted).child(
+            div()
+                .id("new-tab")
+                .flex_none()
+                .size(px(TAB_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(hover_fill))
+                .tooltip(super::help::help(tr("New Tab"), p.dark))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .child(icon("plus", 14., p.text))
+                .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
+        )
+    }
+
+    fn tab_menu(&self, ix: usize, at: Point<Pixels>, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let accent = p.accent;
+        let item = |id: &'static str, title: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(px(5.))
+                .whitespace_nowrap()
+                .text_color(if enabled { p.text } else { p.tertiary })
+                .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(accent).text_color(theme::white(1., 1.))))
+                .child(div().text_size(px(13.)).child(title))
+        };
+        let others = self.tabs.len() > 1;
+        let card = div()
+            .flex()
+            .flex_col()
+            .min_w(px(160.))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(p.menu)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .font_family(theme::FONT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(item("tab-menu-close", tr("Close Tab"), true).on_click(cx.listener(move |this, _, window, cx| this.close(ix, window, cx))))
+            .child(item("tab-menu-others", tr("Close Other Tabs"), others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)))))
+            .child(div().h(px(1.)).my(px(5.)).mx(px(9.)).bg(p.separator))
+            .child(item("tab-menu-window", tr("Move Tab to New Window"), others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.move_to_new_window(ix, window, cx)))));
+        div()
+            .id("tab-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(deferred(anchored().position(at).child(card)))
+            .into_any_element()
+    }
+}
+
+impl EventEmitter<TabEvent> for HistoryView {}
+impl EventEmitter<TabEvent> for WelcomeView {}
+
+impl Render for TabsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.retire_gone_choosers(window, cx);
+        let p = self.palette(window);
+        super::help::menu_shown(window, cx.entity_id(), self.menu.is_some());
+        // Only the shown tab's menus and sheets hide help tags.
+        let shown = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Welcome(v)) => Some(v.entity_id()),
+            Some(Content::Repo(v)) => Some(v.entity_id()),
+            _ => None,
+        };
+        super::help::keep_only(window, &[Some(cx.entity_id()), shown].into_iter().flatten().collect::<Vec<_>>());
+        // Without the frame and the window buttons, where the desktop leaves them to us.
+        let width = f32::from(window.viewport_size().width) - super::frame::horizontal_inset(window) - super::frame::buttons_width(window, cx);
+        self.stride = self.tab_width(width) + SPACING;
+        // Let go where nothing takes the drop: GPUI ended the drag without telling.
+        if self.drag.is_some() && !cx.has_active_drag() {
+            self.drag = None;
+        }
+        // The window title follows the selected tab (RepoTabLabel.title).
+        if let Some(tab) = self.tabs.get(self.active) {
+            let (name, detail, _) = self.label(tab, cx);
+            let title = match detail {
+                Some(d) => format!("{name} · {d} — git-cowork"),
+                None if matches!(tab.content, Content::Welcome(_)) => "git-cowork".into(),
+                None => format!("{name} — git-cowork"),
+            };
+            if title != self.title {
+                window.set_window_title(&title);
+                self.title = title;
+            }
+        }
+        let active = window.is_window_active();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            if let Content::Repo(v) = &tab.content {
+                v.update(cx, |v, _| v.set_shown(ix == self.active, active));
+            }
+        }
+        let content: AnyElement = match self.tabs.get(self.active).map(|t| &t.content) {
+            Some(Content::Repo(v)) => v.clone().into_any_element(),
+            Some(Content::Welcome(v)) => v.clone().into_any_element(),
+            Some(Content::Unloaded(_)) | None => div().size_full().bg(p.content).into_any_element(),
+        };
+        let menu = self.menu.map(|(ix, at)| self.tab_menu(ix, at, &p, cx));
+        let clone = self.clone.as_ref().map(|(v, _)| v.clone());
+        let scan = self.scan.as_ref().map(|(v, _)| v.clone());
+        let strip = super::frame::title_bar(
+            div()
+                .id("tab-strip")
+                .flex_none()
+                .flex()
+                .h(px(STRIP))
+                .bg(p.toolbar)
+                .children(super::frame::window_buttons(true, &p, window, cx))
+                .child(div().flex_1().min_w_0().h_full().child(self.strip(&p, width, window, cx)))
+                .children(super::frame::window_buttons(false, &p, window, cx)),
+            window,
+        );
+        let root = div()
+            .id("tabs")
+            .key_context("Tabs")
+            .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| this.drag_dropped(cx)))
+            // RepoWindow: drop a folder anywhere; over a repository it opens
+            // in a new tab (a welcome tab opens it itself).
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_folder(paths, window, cx)))
+            .drag_over::<ExternalPaths>({
+                let accent = p.accent;
+                move |s, _, _, _| s.border_2().border_color(accent)
+            })
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &CloneRepository, window, cx| this.show_clone(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                let n = this.tabs.len();
+                this.select((this.active + 1) % n, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                let n = this.tabs.len();
+                this.select((this.active + n - 1) % n, window, cx)
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(theme::FONT)
+            .bg(p.toolbar)
+            .child(strip)
+            .child(div().flex_1().min_h_0().child(content))
+            .children(clone.map(|v| div().id("clone-sheet").occlude().absolute().top_0().left_0().size_full().bg(alpha(theme::rgb(0., 0., 0.), 0.15)).child(v)))
+            .children(scan)
+            .children(menu);
+        super::frame::frame(root.into_any_element(), &p, window)
+    }
+}
+
+/// The new window's place: centered, at most the screen's size. On
+/// Windows the size is the content's and the title bar comes on top, so a
+/// window that wouldn't fit with it starts maximized (GNOME does that on
+/// its own).
+fn initial_bounds(window_size: (f32, f32), cx: &App) -> WindowBounds {
+    let wanted = size(px(window_size.0), px(window_size.1));
+    let bounds = Bounds::centered(None, wanted, cx);
+    if cfg!(windows)
+        && let Some(screen) = cx.primary_display().map(|d| d.visible_bounds())
+        && (wanted.width > screen.size.width || wanted.height + px(40.) > screen.size.height)
+    {
+        return WindowBounds::Maximized(bounds);
+    }
+    WindowBounds::Windowed(bounds)
+}
+
+/// A window with one tab showing `repo`.
+pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    let title = format!("{} — git-cowork", repo.name);
+    let options = WindowOptions {
+        window_bounds: Some(initial_bounds(window_size, cx)),
+        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        window_min_size: Some(super::window_min_size()),
+        ..Default::default()
+    };
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, others, force_dark, start, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}
+
+/// A window with the last session's tabs (Settings › Reopen repositories at launch).
+pub fn open_session_window(session: git_cowork_core::session::Session, force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(initial_bounds(window_size, cx)),
+        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        window_min_size: Some(super::window_min_size()),
+        ..Default::default()
+    };
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::restore(session, force_dark, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}
+
+/// A window with one welcome tab.
+pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(initial_bounds(window_size, cx)),
+        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        window_min_size: Some(super::window_min_size()),
+        ..Default::default()
+    };
+    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_welcome(force_dark, window, cx))) {
+        eprintln!("could not open a window: {e}");
+    }
+}

@@ -1,0 +1,866 @@
+//! Reads what the history view needs from a repository with the `git` CLI.
+//! Prototype quality: synchronous, no error UI.
+
+use crate::i18n::{tr, trf};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::status::{Area, FileChange, FileStatus, WorkingStatus};
+use crate::graph::{self, Graph};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+#[derive(Clone, Debug)]
+pub struct RefLabel {
+    pub name: String,
+    pub kind: RefKind,
+}
+
+/// One badge in the branch column: a local branch and its remote twin on the
+/// same commit share a badge, like in the Mac app.
+#[derive(Clone, Debug)]
+pub struct Badge {
+    pub name: String,
+    pub local: bool,
+    pub remote: bool,
+    pub tag: bool,
+    pub head: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Commit {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub stamp: String,
+    pub short_date: String,
+    pub subject: String,
+    /// First line of the body (Commit.bodyPreview), may be empty.
+    pub body: String,
+    pub refs: Vec<RefLabel>,
+    pub badges: Vec<Badge>,
+}
+
+impl Commit {
+    pub fn short(&self) -> &str {
+        &self.id[..7.min(self.id.len())]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum SidebarRow {
+    /// `highlight`: the count is shown as an accent badge (reviews waiting for me).
+    Section { key: &'static str, title: &'static str, icon: &'static str, count: usize, collapsed: bool, highlight: bool },
+    /// A folder of branch names; `remote` is set on a remote's own row.
+    Folder { name: String, depth: usize, remote: Option<String> },
+    /// `full` is the ref's short name: "feature/x" or "origin/feature/x".
+    Branch { name: String, full: String, depth: usize, current: bool, remote: bool, ahead: usize },
+    Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize, path: PathBuf },
+    Stash { index: usize, label: String },
+    Tag { name: String },
+    Note(&'static str),
+    /// `key` says where it goes: "board", "reviews".
+    Link { title: &'static str, icon: &'static str, key: &'static str },
+    /// A team member; `me` marks my own row.
+    Person { member: crate::cowork::models::TeamMember, me: bool },
+    /// One of my open tasks.
+    Task(crate::cowork::models::CoworkTask),
+    /// `waiting`: I'm a reviewer and haven't answered yet.
+    Review { review: crate::cowork::models::ReviewRequest, waiting: bool },
+    /// An open pull request and the CI of its head (SidebarPullRow).
+    Pull { pull: crate::host::HostPull, ci: Option<crate::host::CIState> },
+    /// A note that isn't fixed text (the host's error, say).
+    Message(String),
+}
+
+/// What the sidebar shows of the remote's host (HostStatus for SidebarBuilder).
+#[derive(Clone, Debug)]
+pub struct SidebarHost {
+    pub state: SidebarHostState,
+    pub pulls: Vec<crate::host::HostPull>,
+    /// CI of each pull request's head commit.
+    pub ci: HashMap<String, crate::host::CIState>,
+    /// GitLab says "merge requests".
+    pub gitlab: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SidebarHostState {
+    Loading,
+    Ready,
+    SignedOut,
+    Failed(String),
+}
+
+impl SidebarHost {
+    fn row(&self, pull: &crate::host::HostPull) -> SidebarRow {
+        SidebarRow::Pull { pull: pull.clone(), ci: self.ci.get(&pull.head_sha).copied() }
+    }
+
+    /// SidebarBuilder.pullRows.
+    fn rows(&self) -> Vec<SidebarRow> {
+        match &self.state {
+            SidebarHostState::SignedOut => vec![SidebarRow::Link { title: tr("Sign In to See Them…"), icon: "circle-user", key: "signIn" }],
+            SidebarHostState::Loading => vec![SidebarRow::Note(tr("Loading…"))],
+            SidebarHostState::Failed(m) => vec![SidebarRow::Message(m.clone())],
+            SidebarHostState::Ready if self.pulls.is_empty() => {
+                vec![SidebarRow::Note(if self.gitlab { tr("No open merge requests") } else { tr("No open pull requests") })]
+            }
+            SidebarHostState::Ready => self.pulls.iter().map(|p| self.row(p)).collect(),
+        }
+    }
+}
+
+/// RepoModel.commitLimit: the history starts with this many commits…
+pub const FIRST_COMMITS: usize = 2000;
+/// …and loadMoreCommits adds this many when the table nears its end.
+pub const MORE_COMMITS: usize = 3000;
+
+/// Default: no repository, for a workspace tab that shows only its tree.
+#[derive(Default)]
+pub struct Repo {
+    pub name: String,
+    pub path: PathBuf,
+    pub head_branch: String,
+    pub head_id: String,
+    /// Working copy of this worktree: files, upstream, ahead/behind.
+    pub status: WorkingStatus,
+    pub commits: Vec<Commit>,
+    /// RepoModel.hasMoreCommits: the log stopped at the limit.
+    pub has_more: bool,
+    pub graph: Graph,
+    pub on_head: HashSet<String>,
+    pub locals: Vec<String>,
+    pub remotes: Vec<String>,
+    pub remote_names: Vec<String>,
+    /// Each remote's fetch URL, from `git remote -v`.
+    pub remote_urls: Vec<(String, String)>,
+    /// Tag names, newest version first (SidebarItems.sortedTags).
+    pub tags: Vec<String>,
+    pub stashes: Vec<crate::stash::Stash>,
+    pub worktrees: Vec<Worktree>,
+    /// Local branches with target and upstream.
+    pub branches: std::collections::HashMap<String, crate::branch::LocalBranch>,
+}
+
+/// One entry of `git worktree list --porcelain` (Parsers.parseWorktrees),
+/// plus its number of changed files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub is_bare: bool,
+    pub is_locked: bool,
+    pub is_prunable: bool,
+    /// The first entry.
+    pub is_main: bool,
+    pub changes: usize,
+    /// WorktreeInfo: commits to push and to pull on its branch.
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+impl Worktree {
+    /// sidebarFolderName: the folder to show next to the branch, shortened:
+    /// "repo-fix-login" → "fix-login", ".codex/worktrees/fix/repo" → "fix".
+    /// None for the main worktree (its name is the window's).
+    pub fn folder_name(&self, repo_name: &str) -> Option<String> {
+        if self.is_main {
+            return None;
+        }
+        let mut name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if repo_name.is_empty() {
+            return Some(name);
+        }
+        if name == repo_name {
+            if let Some(parent) = self.path.parent().and_then(|p| p.file_name()) {
+                name = parent.to_string_lossy().into_owned();
+            }
+        } else if let Some(rest) = name.strip_prefix(&format!("{repo_name}-")) {
+            name = rest.to_string();
+        }
+        Some(name)
+    }
+
+    /// sidebarFolderLabel: `folder_name`, but None when it only repeats the
+    /// branch name.
+    pub fn folder_label(&self, repo_name: &str) -> Option<String> {
+        let name = self.folder_name(repo_name)?;
+        let Some(branch) = &self.branch else { return Some(name) };
+        let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let a = letters(&name);
+        let b = letters(branch.rsplit('/').next().unwrap_or(branch));
+        if a.is_empty() || b.contains(&a) || a.contains(&b) { None } else { Some(name) }
+    }
+
+    /// SidebarWorktreeRow.branchLabel: the branch, or "detached abc1234".
+    pub fn branch_label(&self) -> String {
+        match (&self.branch, &self.head) {
+            (Some(b), _) => b.clone(),
+            (None, Some(h)) => format!("detached {}", &h[..h.len().min(7)]),
+            (None, None) => "detached".into(),
+        }
+    }
+}
+
+pub fn parse_worktrees(output: &str) -> Vec<Worktree> {
+    let mut out: Vec<Worktree> = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    let flush = |cur: &mut Option<Worktree>, out: &mut Vec<Worktree>| {
+        if let Some(mut w) = cur.take() {
+            w.is_main = out.is_empty();
+            out.push(w);
+        }
+    };
+    for line in output.split('\n') {
+        if line.is_empty() {
+            flush(&mut cur, &mut out);
+        } else if let Some(p) = line.strip_prefix("worktree ") {
+            flush(&mut cur, &mut out);
+            cur = Some(Worktree { path: PathBuf::from(p), ..Default::default() });
+        } else if let Some(w) = cur.as_mut() {
+            if let Some(h) = line.strip_prefix("HEAD ") {
+                w.head = Some(h.to_string());
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                w.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+            } else if line == "bare" {
+                w.is_bare = true;
+            } else if line.starts_with("locked") {
+                w.is_locked = true;
+            } else if line.starts_with("prunable") {
+                w.is_prunable = true;
+            }
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+#[derive(Clone, Debug)]
+pub struct Details {
+    pub body: String,
+    pub files: Vec<FileChange>,
+    /// AuthorBlock's "committed by %@, %@": name, email and stamp.
+    pub committer: Option<(String, String, String)>,
+}
+
+/// Every git call goes through run.rs (the Mac's -c overrides and environment).
+fn git(dir: &Path, args: &[&str]) -> String {
+    crate::run::text(dir, args)
+}
+
+impl Repo {
+    pub fn load(path: &Path, limit: usize) -> Repo {
+        let top = git(path, &["rev-parse", "--show-toplevel"]);
+        let path = if top.trim().is_empty() { path.to_path_buf() } else { PathBuf::from(top.trim()) };
+        let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let limit_arg = format!("--max-count={limit}");
+
+        // Every read below is independent of the others, so they run at once,
+        // as RepoModel.refreshOnce does with async let. Each git call is a
+        // process: a few ms on Linux, ~60 ms on Windows, where one after the
+        // other made a reload take a second for a tiny repository.
+        let (p, la) = (path.as_path(), limit_arg.as_str());
+        let (head_branch, head_id, remote_out, remote_v, status, log, on_head_out, locals_out, remotes_out, tags_out, stashes, branches, worktree_out) =
+            std::thread::scope(|s| {
+                let head_branch = s.spawn(|| git(p, &["rev-parse", "--abbrev-ref", "HEAD"]));
+                let head_id = s.spawn(|| git(p, &["rev-parse", "HEAD"]));
+                let remote_out = s.spawn(|| git(p, &["remote"]));
+                let remote_v = s.spawn(|| git(p, &["remote", "-v"]));
+                // Upstream and ahead/behind come from git status, like the
+                // Mac's status bar ("No upstream" when there is none).
+                let status = s.spawn(|| WorkingStatus::load(p));
+                let log = s.spawn(|| {
+                    git(
+                        p,
+                        &[
+                            "log",
+                            "--date-order",
+                            "--branches",
+                            "--remotes",
+                            "--tags",
+                            "HEAD",
+                            la,
+                            "--date=format-local:%d.%m.%Y, %H:%M|%e %b %y",
+                            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%D%x1f%b%x1e",
+                        ],
+                    )
+                });
+                let on_head = s.spawn(|| git(p, &["rev-list", la, "HEAD"]));
+                let locals = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]));
+                let remotes = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/remotes"]));
+                let tags = s.spawn(|| git(p, &["for-each-ref", "--format=%(refname:short)", "refs/tags"]));
+                let stashes = s.spawn(|| crate::stash::load(p));
+                let branches = s.spawn(|| crate::branch::local_branches(p));
+                let worktrees = s.spawn(|| git(p, &["worktree", "list", "--porcelain"]));
+                let j = |h: std::thread::ScopedJoinHandle<'_, String>| h.join().expect("git reader");
+                (
+                    j(head_branch),
+                    j(head_id),
+                    j(remote_out),
+                    j(remote_v),
+                    status.join().expect("status reader"),
+                    j(log),
+                    j(on_head),
+                    j(locals),
+                    j(remotes),
+                    j(tags),
+                    stashes.join().expect("stash reader"),
+                    branches.join().expect("branch reader"),
+                    j(worktrees),
+                )
+            });
+        let head_branch = head_branch.trim().to_string();
+        let head_id = head_id.trim().to_string();
+        let remote_names: Vec<String> = remote_out.lines().map(str::to_string).collect();
+        let remote_urls: Vec<(String, String)> = remote_v
+            .lines()
+            .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t').map(|(n, u)| (n.to_string(), u.to_string())))
+            .collect();
+        let mut commits: Vec<Commit> = Vec::new();
+        for rec in log.split('\x1e') {
+            let rec = rec.trim_start_matches('\n');
+            if rec.is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = rec.split('\x1f').collect();
+            if f.len() < 8 {
+                continue;
+            }
+            let (stamp, short_date) = f[5].split_once('|').unwrap_or((f[5], f[5]));
+            let refs = parse_refs(f[7], &remote_names);
+            let badges = badges(&refs, &head_branch, &remote_names);
+            commits.push(Commit {
+                id: f[0].to_string(),
+                parents: f[1].split_whitespace().map(str::to_string).collect(),
+                author: f[2].to_string(),
+                email: f[3].to_string(),
+                time: f[4].parse().unwrap_or(0),
+                stamp: stamp.trim().to_string(),
+                short_date: short_date.trim().to_string(),
+                subject: f[6].to_string(),
+                body: f.get(8).and_then(|b| b.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or("").to_string(),
+                refs,
+                badges,
+            });
+        }
+        let graph = graph::layout(&commits);
+
+        let on_head: HashSet<String> = on_head_out.lines().map(str::to_string).collect();
+
+        let locals: Vec<String> = locals_out.lines().map(str::to_string).collect();
+        let remotes: Vec<String> = remotes_out
+            .lines()
+            .filter(|r| !r.ends_with("/HEAD") && r.contains('/'))
+            .map(str::to_string)
+            .collect();
+        let mut tags: Vec<String> = tags_out.lines().map(str::to_string).collect();
+        tags.sort_by(|a, b| natural_cmp(b, a));
+
+        let mut worktrees = parse_worktrees(&worktree_out);
+        // RepoModel.name: the main checkout's folder, in a linked worktree too.
+        let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+        // RepoModel.refreshWorktreeInfo: the other worktrees' changes, ahead
+        // and behind, several at once and without -uall (an untracked folder
+        // counts once, as on the Mac; only this worktree lists every file).
+        let others: Vec<String> = worktrees
+            .iter()
+            .filter(|w| w.path != path && !w.is_bare && !w.is_prunable)
+            .map(|w| w.path.to_string_lossy().into_owned())
+            .collect();
+        let infos = crate::workspace::each(&others, crate::workspace::status_of);
+        for wt in &mut worktrees {
+            (wt.changes, wt.ahead, wt.behind) = if wt.path == path {
+                (status.change_count(), status.ahead, status.behind)
+            } else {
+                infos.get(wt.path.to_string_lossy().as_ref()).map(|i| (i.changes, i.ahead, i.behind)).unwrap_or((0, 0, 0))
+            };
+        }
+
+        let has_more = commits.len() >= limit;
+        Repo {
+            has_more,
+            name,
+            path,
+            head_branch,
+            head_id,
+            status,
+            commits,
+            graph,
+            on_head,
+            locals,
+            remotes,
+            remote_names,
+            remote_urls,
+            tags,
+            stashes,
+            worktrees,
+            branches,
+        }
+    }
+
+    /// A fresh working-copy status of this worktree (after stage, unstage).
+    pub fn set_status(&mut self, status: WorkingStatus) {
+        let n = status.change_count();
+        if let Some(wt) = self.worktrees.iter_mut().find(|w| w.path == self.path) {
+            (wt.changes, wt.ahead, wt.behind) = (n, status.ahead, status.behind);
+        }
+        self.status = status;
+    }
+
+    pub fn details(&self, id: &str, parent: Option<&str>) -> Details {
+        details(&self.path, id, parent)
+    }
+
+    /// The sidebar as flat rows. `collapsed` holds section keys.
+    pub fn sidebar(&self, collapsed: &HashSet<&'static str>, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> Vec<SidebarRow> {
+        let mut out = Vec::new();
+
+        let section = |out: &mut Vec<SidebarRow>, key, title, icon, count: usize| {
+            let c = collapsed.contains(key);
+            out.push(SidebarRow::Section { key, title, icon, count, collapsed: c, highlight: key == "reviews" && count > 0 });
+            !c
+        };
+
+        if section(&mut out, "local", tr("Local"), "laptop", self.locals.len()) {
+            tree(&mut out, &self.locals, 0, |name| SidebarRow::Branch {
+                name: name.leaf.clone(),
+                full: name.full.clone(),
+                depth: name.depth,
+                current: name.full == self.head_branch,
+                remote: false,
+                ahead: if name.full == self.head_branch { self.status.ahead } else { 0 },
+            });
+        }
+        if section(&mut out, "remote", tr("Remote"), "cloud", self.remotes.len()) {
+            for remote in &self.remote_names {
+                out.push(SidebarRow::Folder { name: remote.clone(), depth: 0, remote: Some(remote.clone()) });
+                let prefix = format!("{remote}/");
+                let names: Vec<String> =
+                    self.remotes.iter().filter_map(|r| r.strip_prefix(&prefix).map(str::to_string)).collect();
+                tree(&mut out, &names, 1, |name| SidebarRow::Branch {
+                    name: name.leaf.clone(),
+                    full: format!("{prefix}{}", name.full),
+                    depth: name.depth,
+                    current: false,
+                    remote: true,
+                    ahead: 0,
+                });
+            }
+        }
+        if section(&mut out, "worktrees", tr("Worktrees"), "layers", self.worktrees.iter().filter(|w| !w.is_bare).count()) {
+            for wt in self.worktrees.iter().filter(|w| !w.is_bare) {
+                let current = wt.path == self.path;
+                out.push(SidebarRow::Worktree {
+                    branch: wt.branch_label(),
+                    folder: wt.folder_label(&self.name),
+                    current,
+                    dirty: wt.changes,
+                    ahead: if current { self.status.ahead } else { 0 },
+                    path: wt.path.clone(),
+                });
+            }
+        }
+        // Only for a remote on a host of known kind.
+        if let Some(h) = host {
+            // SidebarView: "Merge Requests" on GitLab.
+            if section(&mut out, "pulls", if h.gitlab { tr("Merge Requests") } else { tr("Pull Requests") }, "git-pull-request", h.pulls.len()) {
+                out.extend(h.rows());
+            }
+        }
+        if section(&mut out, "tasks", tr("Tasks"), "list-todo", cowork.tasks.len()) {
+            out.extend(cowork.tasks.iter().cloned().map(SidebarRow::Task));
+            if cowork.tasks.is_empty() {
+                out.push(SidebarRow::Note(tr("Nothing assigned to you")));
+            }
+            out.push(SidebarRow::Link { title: tr("All Tasks…"), icon: "kanban", key: "board" });
+        }
+        if section(&mut out, "reviews", tr("Reviews"), "message-square-text", cowork.waiting.len()) {
+            out.extend(cowork.waiting.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: true }));
+            out.extend(cowork.requested.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: false }));
+            if cowork.waiting.is_empty() && cowork.requested.is_empty() {
+                out.push(SidebarRow::Note(tr("No open reviews")));
+            }
+            out.push(SidebarRow::Link { title: tr("All Reviews…"), icon: "list", key: "reviews" });
+        }
+        if section(&mut out, "stashes", tr("Stashes"), "archive", self.stashes.len()) {
+            for (index, s) in self.stashes.iter().enumerate() {
+                out.push(SidebarRow::Stash { index, label: s.message.clone() });
+            }
+        }
+        if section(&mut out, "tags", tr("Tags"), "tag", self.tags.len()) {
+            for t in &self.tags {
+                out.push(SidebarRow::Tag { name: t.clone() });
+            }
+        }
+        if section(&mut out, "team", tr("Team"), "users", cowork.people.len()) {
+            out.extend(cowork.people.iter().map(|m| SidebarRow::Person { member: m.clone(), me: m.id() == cowork.me }));
+            out.push(SidebarRow::Link { title: tr("Edit Team…"), icon: "pencil", key: "team" });
+        }
+        out
+    }
+
+    /// SidebarBuilder.totalCount: what "Viewing N" counts.
+    pub fn sidebar_total(&self) -> usize {
+        self.locals.len() + self.remotes.len() + self.tags.len() + self.worktrees.len()
+    }
+
+    /// SidebarBuilder.filtered: flat matches grouped by section, full names,
+    /// no folders; headers can't collapse. Returns the rows and the number
+    /// of matches (headers and notes don't count).
+    pub fn sidebar_filtered(&self, query: &str, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> (Vec<SidebarRow>, usize) {
+        let q = query.to_lowercase();
+        let m = |s: &str| s.to_lowercase().contains(&q);
+        let by_name = |v: &[String]| {
+            let mut v: Vec<String> = v.iter().filter(|n| m(n)).cloned().collect();
+            v.sort_by_key(|n| n.to_lowercase());
+            v
+        };
+        let branch = |name: &String, remote: bool| SidebarRow::Branch {
+            name: name.clone(),
+            full: name.clone(),
+            depth: 0,
+            current: !remote && *name == self.head_branch,
+            remote,
+            ahead: if !remote && *name == self.head_branch { self.status.ahead } else { 0 },
+        };
+        let repo_name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut groups: Vec<(&'static str, &'static str, &'static str, Vec<SidebarRow>)> = Vec::new();
+        groups.push(("local", tr("Local"), "laptop", by_name(&self.locals).iter().map(|n| branch(n, false)).collect()));
+        groups.push(("remote", tr("Remote"), "cloud", by_name(&self.remotes).iter().map(|n| branch(n, true)).collect()));
+        groups.push((
+            "worktrees",
+            tr("Worktrees"),
+            "layers",
+            self.worktrees
+                .iter()
+                .filter(|w| !w.is_bare)
+                .filter(|w| {
+                    // Only what the row shows: every path shares words like the repo name.
+                    let folder = (!w.is_main).then(|| w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    let short = folder.map(|f| f.strip_prefix(&format!("{repo_name}-")).map(str::to_string).unwrap_or(f));
+                    m(w.branch.as_deref().unwrap_or("")) || short.is_some_and(|f| m(&f))
+                })
+                .map(|wt| {
+                    let current = wt.path == self.path;
+                    SidebarRow::Worktree {
+                        branch: wt.branch_label(),
+                        folder: wt.folder_label(&self.name),
+                        current,
+                        dirty: wt.changes,
+                        ahead: if current { self.status.ahead } else { 0 },
+                        path: wt.path.clone(),
+                    }
+                })
+                .collect(),
+        ));
+        if let Some(h) = host {
+            let rows = h.pulls.iter().filter(|p| m(&p.title) || m(&p.branch) || m(&format!("#{}", p.number))).map(|p| h.row(p)).collect();
+            groups.push(("pulls", if h.gitlab { tr("Merge Requests") } else { tr("Pull Requests") }, "git-pull-request", rows));
+        }
+        groups.push((
+            "tasks",
+            tr("Tasks"),
+            "list-todo",
+            cowork.tasks.iter().filter(|t| m(&t.title) || m(&t.id) || m(t.branch.as_deref().unwrap_or(""))).cloned().map(SidebarRow::Task).collect(),
+        ));
+        let review_rows = cowork
+            .waiting
+            .iter()
+            .map(|r| (r, true))
+            .chain(cowork.requested.iter().map(|r| (r, false)))
+            .filter(|(r, _)| m(&r.branch) || m(&r.title))
+            .map(|(r, waiting)| SidebarRow::Review { review: r.clone(), waiting })
+            .collect();
+        groups.push(("reviews", tr("Reviews"), "message-square-text", review_rows));
+        groups.push((
+            "stashes",
+            tr("Stashes"),
+            "archive",
+            self.stashes.iter().enumerate().filter(|(_, s)| m(&s.message)).map(|(index, s)| SidebarRow::Stash { index, label: s.message.clone() }).collect(),
+        ));
+        groups.push(("tags", tr("Tags"), "tag", self.tags.iter().filter(|t| m(t)).map(|t| SidebarRow::Tag { name: t.clone() }).collect()));
+        groups.push((
+            "team",
+            tr("Team"),
+            "users",
+            cowork
+                .people
+                .iter()
+                .filter(|p| m(&p.name) || m(&p.handle) || m(&p.email))
+                .map(|p| SidebarRow::Person { member: p.clone(), me: p.id() == cowork.me })
+                .collect(),
+        ));
+        let mut out = Vec::new();
+        let mut count = 0;
+        for (key, title, icon, rows) in groups {
+            if rows.is_empty() {
+                continue;
+            }
+            count += rows.len();
+            out.push(SidebarRow::Section { key, title, icon, count: rows.len(), collapsed: false, highlight: false });
+            out.extend(rows);
+        }
+        if out.is_empty() {
+            out.push(SidebarRow::Note(tr("No matches")));
+        }
+        (out, count)
+    }
+}
+
+pub struct TreeName {
+    pub full: String,
+    pub leaf: String,
+    pub depth: usize,
+}
+
+/// Groups `a/b/c` names into folders, one level per path segment.
+fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, leaf: impl Fn(&TreeName) -> SidebarRow) {
+    // Folders first (sorted), then plain names, like the Mac sidebar.
+    let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut plain: Vec<String> = Vec::new();
+    for n in names {
+        match n.split_once('/') {
+            Some((dir, rest)) => folders.entry(dir.to_string()).or_default().push(rest.to_string()),
+            None => plain.push(n.clone()),
+        }
+    }
+    fn walk(
+        out: &mut Vec<SidebarRow>,
+        folders: BTreeMap<String, Vec<String>>,
+        plain: Vec<String>,
+        prefix: &str,
+        depth: usize,
+        leaf: &dyn Fn(&TreeName) -> SidebarRow,
+    ) {
+        for (dir, rest) in folders {
+            out.push(SidebarRow::Folder { name: dir.clone(), depth, remote: None });
+            let mut sub_f: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut sub_p = Vec::new();
+            for r in rest {
+                match r.split_once('/') {
+                    Some((d, x)) => sub_f.entry(d.to_string()).or_default().push(x.to_string()),
+                    None => sub_p.push(r),
+                }
+            }
+            walk(out, sub_f, sub_p, &format!("{prefix}{dir}/"), depth + 1, leaf);
+        }
+        let mut plain = plain;
+        plain.sort();
+        for p in plain {
+            out.push(leaf(&TreeName { full: format!("{prefix}{p}"), leaf: p, depth }));
+        }
+    }
+    walk(out, folders, plain, "", base, &leaf);
+}
+
+fn parse_refs(decor: &str, remotes: &[String]) -> Vec<RefLabel> {
+    let mut out = Vec::new();
+    for part in decor.split(", ").map(str::trim).filter(|s| !s.is_empty()) {
+        if part == "HEAD" || part.ends_with("/HEAD") {
+            continue;
+        }
+        if let Some(b) = part.strip_prefix("HEAD -> ") {
+            out.push(RefLabel { name: b.to_string(), kind: RefKind::Local });
+        } else if let Some(t) = part.strip_prefix("tag: ") {
+            out.push(RefLabel { name: t.to_string(), kind: RefKind::Tag });
+        } else if remotes.iter().any(|r| part.starts_with(&format!("{r}/"))) {
+            out.push(RefLabel { name: part.to_string(), kind: RefKind::Remote });
+        } else {
+            out.push(RefLabel { name: part.to_string(), kind: RefKind::Local });
+        }
+    }
+    out
+}
+
+fn badges(refs: &[RefLabel], head: &str, remotes: &[String]) -> Vec<Badge> {
+    let mut out: Vec<Badge> = Vec::new();
+    for r in refs.iter().filter(|r| r.kind == RefKind::Local) {
+        out.push(Badge { name: r.name.clone(), local: true, remote: false, tag: false, head: r.name == head });
+    }
+    for r in refs.iter().filter(|r| r.kind == RefKind::Remote) {
+        let short = remotes
+            .iter()
+            .find_map(|rm| r.name.strip_prefix(&format!("{rm}/")))
+            .unwrap_or(&r.name)
+            .to_string();
+        if let Some(b) = out.iter_mut().find(|b| b.local && b.name == short) {
+            b.remote = true;
+        } else {
+            out.push(Badge { name: r.name.clone(), local: false, remote: true, tag: false, head: false });
+        }
+    }
+    for r in refs.iter().filter(|r| r.kind == RefKind::Tag) {
+        out.push(Badge { name: r.name.clone(), local: false, remote: false, tag: true, head: false });
+    }
+    // The checked-out branch first.
+    out.sort_by_key(|b| !b.head);
+    out
+}
+
+/// Message body and changed files of one commit (against its first
+/// parent, like RepoModel.changedFiles). Runs git; call it off the UI thread.
+pub fn details(path: &Path, id: &str, parent: Option<&str>) -> Details {
+    let head = git(path, &["show", "-s", "--date=format-local:%d.%m.%Y, %H:%M", "--format=%cn%x1f%ce%x1f%cd%x1f%b", id]);
+    let mut f = head.splitn(4, '\x1f');
+    let (name, email, stamp) = (f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string());
+    let body = f.next().unwrap_or("").trim().to_string();
+    let committer = (!name.is_empty() || !email.is_empty()).then_some((name, email, stamp));
+    let mut args = vec!["diff-tree", "-r", "-z", "-M", "--name-status", "--no-commit-id"];
+    match parent {
+        Some(p) => args.extend([p, id]),
+        None => args.extend(["--root", id]),
+    }
+    Details { body, files: parse_name_status(&git(path, &args)), committer }
+}
+
+/// `--name-status -z` output (Parsers.parseNameStatus).
+pub fn parse_name_status(output: &str) -> Vec<FileChange> {
+    let tokens: Vec<&str> = output.split('\0').filter(|t| !t.is_empty()).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let Some(c) = tokens[i].bytes().next() else { break };
+        i += 1;
+        if c == b'R' || c == b'C' {
+            if i + 1 >= tokens.len() {
+                break;
+            }
+            out.push(FileChange {
+                path: tokens[i + 1].to_string(),
+                old_path: Some(tokens[i].to_string()),
+                status: FileStatus::from_code(c),
+                area: Area::Staged,
+            });
+            i += 2;
+        } else {
+            if i >= tokens.len() {
+                break;
+            }
+            out.push(FileChange { path: tokens[i].to_string(), old_path: None, status: FileStatus::from_code(c), area: Area::Staged });
+            i += 1;
+        }
+    }
+    out
+}
+
+/// "now", "5m ago", "3h ago", "2d ago", then a short date.
+pub fn relative(time: i64, short_date: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let s = now - time;
+    if s < 60 {
+        tr("now").into()
+    } else if s < 3600 {
+        trf("%lldm ago", &[&(s / 60)])
+    } else if s < 86_400 {
+        trf("%lldh ago", &[&(s / 3600)])
+    } else if s < 7 * 86_400 {
+        trf("%lldd ago", &[&(s / 86_400)])
+    } else {
+        crate::i18n::short_date(short_date.trim())
+    }
+}
+
+/// Same as `String.initials` in GitCoworkCore/Names.swift.
+pub fn initials(name: &str) -> String {
+    let letters: String = name
+        .split(|c| c == ' ' || c == '.' || c == '-' || c == '_')
+        .filter(|p| !p.is_empty())
+        .take(2)
+        .filter_map(|p| p.chars().next())
+        .flat_map(|c| c.to_uppercase())
+        .collect();
+    if letters.is_empty() { "?".into() } else { letters }
+}
+
+/// Same as `String.stableHash` in GitCoworkCore/Names.swift (FNV-1a), so a
+/// person gets the same color as in the Mac app.
+pub fn stable_hash(s: &str) -> usize {
+    let mut h: u32 = 2_166_136_261;
+    for b in s.bytes() {
+        h = (h ^ b as u32).wrapping_mul(16_777_619);
+    }
+    (h % 10_000) as usize
+}
+
+/// Finder-like order (localizedStandardCompare): digit runs compare as
+/// numbers, letters without case, so v0.10.0 sorts after v0.9.0.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let mut n = String::new();
+                while let Some(c) = x.peek().copied().filter(char::is_ascii_digit) {
+                    n.push(c);
+                    x.next();
+                }
+                let mut m = String::new();
+                while let Some(d) = y.peek().copied().filter(char::is_ascii_digit) {
+                    m.push(d);
+                    y.next();
+                }
+                let (n, m) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
+                let o = n.len().cmp(&m.len()).then_with(|| n.cmp(m));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod natural_tests {
+    #[test]
+    fn versions_sort_by_number() {
+        let mut v = vec!["v0.9.0", "v0.10.1-beta", "v0.10.0", "v0.8.0"];
+        v.sort_by(|a, b| super::natural_cmp(b, a));
+        assert_eq!(v, ["v0.10.1-beta", "v0.10.0", "v0.9.0", "v0.8.0"]);
+    }
+}
+
+#[cfg(test)]
+mod worktree_label_tests {
+    use super::Worktree;
+
+    fn wt(path: &str, branch: Option<&str>, main: bool) -> Worktree {
+        Worktree { path: path.into(), branch: branch.map(str::to_string), head: Some("abcdef1234".into()), is_main: main, ..Default::default() }
+    }
+
+    #[test]
+    fn folder_names_and_labels() {
+        assert_eq!(wt("/w/app", Some("main"), true).folder_name("app"), None);
+        assert_eq!(wt("/w/app-fix-login", Some("claude/fix-login"), false).folder_name("app").as_deref(), Some("fix-login"));
+        assert_eq!(wt("/h/.codex/worktrees/fix/app", Some("x"), false).folder_name("app").as_deref(), Some("fix"));
+        // Only repeats the branch: no label.
+        assert_eq!(wt("/w/app-fix-login", Some("claude/fix-login"), false).folder_label("app"), None);
+        assert_eq!(wt("/w/app-CW-cd34-only", Some("CW-cd34-only-in-a"), false).folder_label("app"), None);
+        assert_eq!(wt("/w/scratch", Some("feature/cache"), false).folder_label("app").as_deref(), Some("scratch"));
+        assert_eq!(wt("/w/scratch", None, false).folder_label("app").as_deref(), Some("scratch"));
+        assert_eq!(wt("/w/scratch", None, false).branch_label(), "detached abcdef1");
+    }
+}

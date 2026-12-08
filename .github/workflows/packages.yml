@@ -1,0 +1,100 @@
+# Builds .deb, .rpm and AppImage on Ubuntu 22.04, so the binaries need
+# glibc 2.35 at most (Debian 12, Ubuntu 22.04, Fedora 36+, RHEL/Alma 10 and
+# newer run them). A local build on a rolling distribution needs its newer
+# glibc and doesn't start elsewhere.
+#
+# Runs when started by hand (Actions > Packages > Run workflow) and for a
+# tag v*, which also attaches the packages to a GitHub release.
+name: Packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # x86_64 only: GitHub's arm64 runners are only sure to exist for
+    # public repositories.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The Mac app: its German strings are built in (core::i18n), and the
+          # graph tests read its history.
+          submodules: true
+          fetch-depth: 0
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libfontconfig-dev libfreetype-dev \
+            rpm file desktop-file-utils openssh-client
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: |
+          # The runner's git, not Ubuntu 22.04's 2.34: that one can't push
+          # to an empty SHA-256 repository, which one test needs.
+          git --version
+          # Tests commit in throwaway repositories.
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked -p git-cowork -p git-cowork-cli
+
+      - name: Version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -n1)
+            echo "version=$v-dev.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: appimagetool
+        run: |
+          arch=$(uname -m)
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
+          chmod +x appimagetool
+          # No FUSE on the runner: run it unpacked.
+          ./appimagetool --appimage-extract >/dev/null
+          echo "APPIMAGETOOL=$PWD/squashfs-root/AppRun" >> "$GITHUB_ENV"
+
+      - name: Package
+        run: scripts/package.sh "${{ steps.version.outputs.version }}" dist deb rpm appimage
+
+      - name: Check
+        run: |
+          desktop-file-validate packaging/git-cowork.desktop
+          dpkg-deb -I dist/*.deb
+          rpm -qip dist/*.rpm
+          file dist/*.AppImage
+          # The highest glibc symbol version the app needs.
+          objdump -T target/release/git-cowork | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-x86_64
+          path: dist/*
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --prerelease
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

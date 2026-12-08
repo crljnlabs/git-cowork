@@ -1,0 +1,154 @@
+//! git-cowork for Linux — history view prototype.
+//!
+//!   cargo run -- [path-to-repo] [--dark|--light]
+//!
+//! Ctrl+Shift+D switches between light and dark.
+
+// On Windows a GUI program: no console window opens with it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod external;
+mod net;
+mod accounts;
+mod credentials;
+mod ssh_keys;
+mod theme;
+mod view;
+
+use std::borrow::Cow;
+use std::path::PathBuf;
+
+use git_cowork_core::git;
+use gpui_kit::*;
+
+actions!(git_cowork, [Quit]);
+
+fn rss_anon_mb() -> usize {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("RssAnon")).map(|l| l.split_whitespace().nth(1).unwrap_or("0").parse().unwrap_or(0)))
+        .unwrap_or(0)
+        / 1024
+}
+
+fn main() {
+    // Started by ssh as git-cowork's askpass: answer and end, nothing else.
+    if ssh_keys::is_askpass() {
+        std::process::exit(ssh_keys::askpass_main());
+    }
+    git_cowork_core::i18n::init(git_cowork_core::settings::current().language);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let force_dark = if args.iter().any(|a| a == "--dark") {
+        Some(true)
+    } else if args.iter().any(|a| a == "--light") {
+        Some(false)
+    } else {
+        None
+    };
+    // --select N|wip: select the Nth commit or the working copy at start;
+    // --diff PATH[:staged]: open that file's working-copy diff (snapshots).
+    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let select = arg("--select");
+    let start = view::Start {
+        select_commit: select.as_deref().and_then(|n| n.parse().ok()),
+        select_wip: select.as_deref() == Some("wip"),
+        select_worktree: select.as_deref() == Some("worktree"),
+        select_stash: select.as_deref() == Some("stash"),
+        ask_discard: args.iter().any(|a| a == "--ask-discard"),
+        demo: arg("--demo"),
+        split: args.iter().any(|a| a == "--split"),
+        diff: arg("--diff").map(|d| match d.strip_suffix(":staged") {
+            Some(p) => (p.to_string(), true),
+            None => (d, false),
+        }),
+    };
+    // --window WxH: window size in logical pixels (default 1360x820).
+    let window_size: (f32, f32) = args
+        .iter()
+        .position(|a| a == "--window")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.split_once('x'))
+        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        .unwrap_or((1360., 820.));
+    let path = args
+        .iter()
+        .enumerate()
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window" | "--diff" | "--demo")))
+        .map(|(_, a)| PathBuf::from(a));
+
+    // No folder given, or one that isn't a repository: the welcome screen
+    // (the Mac opens an empty tab with WelcomeView).
+    let in_repo = |p: &std::path::Path| p.is_dir() && !git_cowork_core::run::text(p, &["rev-parse", "--show-toplevel"]).trim().is_empty();
+    let repo = match &path {
+        Some(p) if in_repo(p) => {
+            let started = std::time::Instant::now();
+            let repo = git::Repo::load(p, git::FIRST_COMMITS);
+            eprintln!("loaded {} commits in {:?}", repo.commits.len(), started.elapsed());
+            Some(repo)
+        }
+        Some(p) => {
+            eprintln!("{} isn't a git repository; showing the welcome screen", p.display());
+            None
+        }
+        None => None,
+    };
+    if args.iter().any(|a| a == "--measure") {
+        let Some(repo) = &repo else { return };
+        let g = &repo.graph;
+        let lines: usize = (0..g.len()).map(|i| g.lines(i).len()).sum();
+        eprintln!(
+            "rows {} | graph lines {} + spans {} | max lanes {} | private memory {} MB",
+            g.len(),
+            lines,
+            g.spans_in(0..g.len()).len(),
+            g.max_lanes,
+            rss_anon_mb()
+        );
+        return;
+    }
+
+    let mut repo = repo;
+    credentials::install();
+    application().with_assets(assets::AllAssets).run(move |cx| {
+        init(cx);
+        // Credentials.stop: the cache daemons end with the app.
+        cx.on_app_quit(|_| async { credentials::stop() }).detach();
+        // Quit (Cmd+Q on the Mac): every window at once, tabs stay saved.
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-q"), Quit, None)]);
+        cx.text_system()
+            .add_fonts(vec![
+                Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Italic.ttf").as_slice()),
+            ])
+            .expect("fonts");
+        view::bind_keys(cx);
+        view::welcome::bind_welcome_keys(cx);
+        view::settings_window::bind_settings_keys(cx);
+        view::tabs::bind_tab_keys(cx);
+
+        // GitCoworkApp.openFromCommandLine: the tabs open at the last quit
+        // (Settings › Reopen repositories), then the folder from the command
+        // line, which comes to the front.
+        use git_cowork_core::session::{self, TabTarget};
+        let saved = if git_cowork_core::settings::current().reopen_repos { session::load() } else { Default::default() };
+        let real = |t: &TabTarget| TabTarget { path: t.path.as_deref().map(session::real), workspace: t.workspace.clone() };
+        let saved_tabs: Vec<TabTarget> = saved.tabs.iter().map(real).collect();
+        let selected = saved.selected.as_ref().map(real);
+        let command_line: Vec<TabTarget> = repo.as_ref().map(|r| vec![TabTarget::path(session::real(&r.path))]).unwrap_or_default();
+        let workspaces = git_cowork_core::workspace::load();
+        let exists = |t: &TabTarget| match &t.path {
+            Some(p) => p.is_dir(),
+            None => t.workspace.as_ref().is_some_and(|id| workspaces.iter().any(|w| w.id == *id)),
+        };
+        let (open, front) = session::plan(&saved_tabs, selected.as_ref(), &command_line, &[], exists);
+        match repo.take() {
+            Some(repo) => view::open_repo_window(repo, open, force_dark, start.clone(), window_size, cx),
+            None if !open.is_empty() => view::tabs::open_session_window(session::Session { tabs: open, selected: front }, force_dark, window_size, cx),
+            None => view::tabs::open_welcome_window(force_dark, window_size, cx),
+        }
+    });
+}

@@ -1,0 +1,1168 @@
+//! SettingsView.swift: one window (Ctrl+,), changes apply at once and are
+//! saved in core::settings. Shown are the settings that do something here:
+//! Language and the update check aren't ported (updates come
+//! with the package manager). Accounts (AccountsSettings.swift) has browser
+//! sign-in, Add Token and Create SSH Key; no SSH Host Entry (see ssh_keys).
+
+use git_cowork_core::i18n::{tr, trf};
+use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::base::input::{Textarea, TextareaState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::host::{self, HostAccount};
+use git_cowork_core::remote_links::HostKind;
+use git_cowork_core::settings::{self, Appearance, Language, Settings};
+
+use crate::accounts;
+
+use super::text;
+use crate::theme::{self, Palette, white};
+
+/// Grouped-form colors, sampled from the Mac's Settings (09-settings-*).
+struct Form {
+    window: Rgba,
+    card: Rgba,
+    border: Rgba,
+    separator: Rgba,
+    segment: Rgba,
+    segment_on: Rgba,
+    segment_divider: Rgba,
+    switch_off: Rgba,
+}
+
+impl Form {
+    fn new(p: &Palette) -> Self {
+        if p.dark {
+            Form {
+                window: white(0.157, 1.),
+                card: white(0.169, 1.),
+                border: white(0.271, 1.),
+                separator: white(0.208, 1.),
+                segment: white(0.212, 1.),
+                segment_on: white(0.408, 1.),
+                segment_divider: white(0.176, 1.),
+                switch_off: white(1., 0.16),
+            }
+        } else {
+            Form {
+                window: white(0.965, 1.),
+                card: white(0.949, 1.),
+                border: white(0.894, 1.),
+                separator: white(0.906, 1.),
+                segment: white(0.902, 1.),
+                segment_on: white(1., 1.),
+                segment_divider: white(0.808, 1.),
+                switch_off: white(0.847, 1.),
+            }
+        }
+    }
+}
+
+pub struct SettingsView {
+    force_dark: Option<bool>,
+    editor: Entity<InputState>,
+    terminal: Entity<InputState>,
+    hosts: Entity<TextareaState>,
+    git_path: String,
+    /// Add Access Token, while open.
+    token_sheet: Option<TokenSheet>,
+    /// Sign In to GitHub/GitLab, while open.
+    browser_sheet: Option<BrowserSheet>,
+    /// Use gh Login, while open.
+    gh_sheet: Option<GhSheet>,
+    /// Whether `gh` is on PATH (looked up when the window opens).
+    gh_installed: bool,
+    /// Create SSH Key, while open.
+    key_sheet: Option<KeySheet>,
+    /// A key being made, by account id. Kept here, not in the sheet, so
+    /// closing the sheet doesn't cancel it: once the host has the key the
+    /// account must record it, and the row must stop offering another.
+    key_creating: Option<(String, Task<()>)>,
+    /// Signing out failed (the keyring kept the token).
+    account_error: Option<String>,
+    /// Holds the keyboard when no field does (the sign-in code view), so Esc works.
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+/// TokenSheet: a personal access token, checked with the host before it is kept.
+struct TokenSheet {
+    kind: HostKind,
+    host: Entity<InputState>,
+    token: Entity<InputState>,
+    working: bool,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+/// BrowserSignInSheet: device flow. A code shows, the user approves it in
+/// the browser, the sheet polls until a token comes.
+struct BrowserSheet {
+    kind: HostKind,
+    host: Entity<InputState>,
+    client: Entity<InputState>,
+    code: Option<host::DeviceCode>,
+    working: bool,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+/// CreateSSHKeySheet: makes a key for one account and adds it on the host.
+struct KeySheet {
+    account: HostAccount,
+    /// Where the key will go, as shown (~ for the home folder).
+    shown_path: String,
+    error: Option<crate::ssh_keys::KeyError>,
+}
+
+/// Use gh Login (Linux addition): the GitHub CLI's accounts, to add.
+struct GhSheet {
+    logins: Option<Vec<host::gh_cli::GhLogin>>,
+    /// The login being added (host, login).
+    adding: Option<(String, String)>,
+    error: Option<String>,
+    _task: Option<Task<()>>,
+}
+
+const KINDS: [HostKind; 3] = [HostKind::Github, HostKind::Gitlab, HostKind::Gitea];
+
+/// Saves a change and redraws every window (appearance, link labels).
+fn change(f: impl FnOnce(&mut Settings), cx: &mut App) {
+    if let Err(e) = settings::update(f) {
+        eprintln!("could not save settings: {e}");
+    }
+    cx.refresh_windows();
+}
+
+impl SettingsView {
+    fn new(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let s = settings::current();
+        let auto = |name: Option<String>| name.map(|n| trf("Automatic: %@", &[&n])).unwrap_or_else(|| tr("Automatic").into());
+        let editor = cx.new(|cx| InputState::new(window, cx).placeholder(auto(crate::external::installed_editor())).default_value(s.editor.clone()));
+        let terminal = cx.new(|cx| InputState::new(window, cx).placeholder(auto(crate::external::installed_terminal())).default_value(s.terminal.clone()));
+        let hosts = cx.new(|cx| TextareaState::new(window, cx).placeholder("git.example.com = gitlab").rows(4).default_value(s.host_overrides.clone()));
+        // The fields hold what is typed; every change is saved as it comes.
+        let subs = vec![
+            cx.subscribe_in(&editor, window, |_, st, e: &InputEvent, _, cx| {
+                if let InputEvent::Change = e {
+                    let v = st.read(cx).value().to_string();
+                    change(|s| s.editor = v, cx);
+                }
+            }),
+            cx.subscribe_in(&terminal, window, |_, st, e: &InputEvent, _, cx| {
+                if let InputEvent::Change = e {
+                    let v = st.read(cx).value().to_string();
+                    change(|s| s.terminal = v, cx);
+                }
+            }),
+            cx.subscribe_in(&hosts, window, |_, st, e: &InputEvent, _, cx| {
+                if let InputEvent::Change = e {
+                    let v = st.read(cx).value().to_string();
+                    change(|s| s.host_overrides = v, cx);
+                }
+            }),
+        ];
+        let git_path = which("git").unwrap_or_else(|| "git".into());
+        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), _subs: subs }
+    }
+
+    fn open_browser_sheet(&mut self, kind: HostKind, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let start = host.unwrap_or_else(|| kind.default_host().to_string());
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Server")).default_value(start));
+        let client = cx.new(|cx| InputState::new(window, cx).placeholder(tr("OAuth client ID")));
+        let subs = [&host, &client]
+            .into_iter()
+            .map(|st| {
+                cx.subscribe_in(st, window, |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.start_sign_in(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        host.update(cx, |s, cx| s.focus(window, cx));
+        self.browser_sheet = Some(BrowserSheet { kind, host, client, code: None, working: false, error: None, _task: None, _subs: subs });
+        cx.notify();
+    }
+
+    /// The server and the client ID to use (saved or typed), and whether it
+    /// was typed; None while Continue can't go.
+    fn browser_input(&self, cx: &App) -> Option<(HostKind, String, String, bool)> {
+        let b = self.browser_sheet.as_ref()?;
+        if b.working || b.code.is_some() {
+            return None;
+        }
+        let host = HostAccount::normalize_host(&b.host.read(cx).value())?;
+        match accounts::client_id(&host) {
+            Some(id) => Some((b.kind, host, id, false)),
+            None => {
+                let typed = b.client.read(cx).value().trim().to_string();
+                (!typed.is_empty()).then_some((b.kind, host, typed, true))
+            }
+        }
+    }
+
+    /// BrowserSignInSheet.start. Every step checks the sheet is still open
+    /// (Cancel drops the task, which ends the polling); nothing is stored
+    /// before the token and the user name are both there.
+    fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, host_name, client, entered)) = self.browser_input(cx) else { return };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let open = |this: &WeakEntity<Self>, cx: &mut AsyncWindowContext| this.update(cx, |t, _| t.browser_sheet.is_some()).unwrap_or(false);
+            let fail = |this: &WeakEntity<Self>, cx: &mut AsyncWindowContext, e: String| {
+                this.update(cx, |t, cx| {
+                    if let Some(b) = t.browser_sheet.as_mut() {
+                        b.code = None;
+                        b.working = false;
+                        b.error = Some(e);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            };
+            let (h, c) = (host_name.clone(), client.clone());
+            let code = cx.background_executor().spawn(async move { accounts::request_code(kind, &h, &c) }).await;
+            if !open(&this, cx) {
+                return;
+            }
+            let code = match code {
+                Ok(code) => code,
+                Err(e) => return fail(&this, cx, e),
+            };
+            this.update_in(cx, |t, window, cx| {
+                if let Some(b) = t.browser_sheet.as_mut() {
+                    b.code = Some(code.clone());
+                }
+                // The fields go away: keep the keyboard here for Esc.
+                window.focus(&t.focus, cx);
+                open_verification(&code, cx);
+                cx.notify();
+            })
+            .ok();
+            let mut interval = code.interval;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(code.expires_in.max(1.));
+            let tokens = loop {
+                if std::time::Instant::now() >= deadline {
+                    return fail(&this, cx, tr("The code expired. Start again.").into());
+                }
+                cx.background_executor().timer(std::time::Duration::from_secs_f64(interval)).await;
+                if !open(&this, cx) {
+                    return;
+                }
+                let (h, c, d) = (host_name.clone(), client.clone(), code.device_code.clone());
+                let poll = cx.background_executor().spawn(async move { accounts::poll_token(kind, &h, &c, &d) }).await;
+                if !open(&this, cx) {
+                    return;
+                }
+                match poll {
+                    Err(e) => return fail(&this, cx, e),
+                    Ok(host::Poll::Token(t)) => break t,
+                    Ok(host::Poll::Pending) => {}
+                    Ok(host::Poll::SlowDown) => interval += 5.,
+                    Ok(host::Poll::Denied) => return fail(&this, cx, tr("Sign-in was declined in the browser.").into()),
+                    Ok(host::Poll::Expired) => return fail(&this, cx, tr("The code expired. Start again.").into()),
+                    Ok(host::Poll::Failed(reason)) => return fail(&this, cx, trf("Sign-in failed: %@", &[&reason])),
+                }
+            };
+            let (h, access) = (host_name.clone(), tokens.access.clone());
+            let name = cx.background_executor().spawn(async move { accounts::username(kind, &h, &access) }).await;
+            if !open(&this, cx) {
+                return;
+            }
+            let name = match name {
+                Ok(n) => n,
+                Err(e) => return fail(&this, cx, e),
+            };
+            let saved = cx
+                .background_executor()
+                .spawn(async move {
+                    if entered {
+                        accounts::save_client_id(&host_name, &client).map_err(|e| trf("Couldn't save the client ID. %@", &[&e]))?;
+                    }
+                    accounts::add(HostAccount::new(&host_name, kind, &name, host::AuthMethod::Oauth, None), &tokens)
+                })
+                .await;
+            match saved {
+                Ok(()) => {
+                    this.update(cx, |t, cx| {
+                        t.browser_sheet = None;
+                        cx.refresh_windows();
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(e) => fail(&this, cx, e),
+            }
+        });
+        if let Some(b) = self.browser_sheet.as_mut() {
+            b.working = true;
+            b.error = None;
+            b._task = Some(task);
+        }
+        cx.notify();
+    }
+
+    fn open_token_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = HostKind::Github;
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Server")).default_value(kind.default_host()));
+        let token = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Token")).masked(true));
+        let subs = [&host, &token]
+            .into_iter()
+            .map(|st| {
+                cx.subscribe_in(st, window, |this, _, e: &InputEvent, window, cx| match e {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.add_token(window, cx),
+                    _ => {}
+                })
+            })
+            .collect();
+        token.update(cx, |s, cx| s.focus(window, cx));
+        self.token_sheet = Some(TokenSheet { kind, host, token, working: false, error: None, _task: None, _subs: subs });
+        cx.notify();
+    }
+
+    /// The typed server and token, when Add can go.
+    fn token_input(&self, cx: &App) -> Option<(HostKind, String, String)> {
+        let t = self.token_sheet.as_ref()?;
+        let host = HostAccount::normalize_host(&t.host.read(cx).value())?;
+        let token = t.token.read(cx).value().trim().to_string();
+        (!t.working && !token.is_empty()).then_some((t.kind, host, token))
+    }
+
+    /// TokenSheet.add: asks the host whose token it is, then keeps it, but
+    /// only if the sheet is still open: Cancel drops the task, and nothing
+    /// is stored before the answer comes back here.
+    fn add_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, host_name, token)) = self.token_input(cx) else { return };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let (h, t) = (host_name.clone(), token.clone());
+            let name = cx.background_executor().spawn(async move { accounts::username(kind, &h, &t) }).await;
+            let still_open = this.update(cx, |this, _| this.token_sheet.is_some()).unwrap_or(false);
+            if !still_open {
+                return;
+            }
+            let r = match name {
+                Ok(name) => {
+                    let (account, tokens) = accounts::new_token(&host_name, kind, &name, &token);
+                    cx.background_executor().spawn(async move { accounts::add(account, &tokens) }).await
+                }
+                Err(e) => Err(e),
+            };
+            this.update(cx, |this, cx| {
+                match r {
+                    Ok(()) => this.token_sheet = None,
+                    Err(e) => {
+                        if let Some(t) = this.token_sheet.as_mut() {
+                            t.working = false;
+                            t.error = Some(e);
+                        }
+                    }
+                }
+                cx.refresh_windows();
+                cx.notify();
+            })
+            .ok();
+        });
+        if let Some(t) = self.token_sheet.as_mut() {
+            t.working = true;
+            t.error = None;
+            t._task = Some(task);
+        }
+        cx.notify();
+    }
+
+    fn open_key_sheet(&mut self, account: HostAccount, window: &mut Window, cx: &mut Context<Self>) {
+        let home = git_cowork_core::dirs::home().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = crate::ssh_keys::planned_path(&account)
+            .unwrap_or_else(|| format!("{}/.ssh/git-cowork_{}", home, git_cowork_core::host::ssh_key::ssh_host(&account.host)));
+        let shown_path = match path.strip_prefix(&home) {
+            Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
+            _ => path,
+        };
+        self.key_sheet = Some(KeySheet { account, shown_path, error: None });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn creating_key(&self, account: &HostAccount) -> bool {
+        self.key_creating.as_ref().is_some_and(|(id, _)| *id == account.id())
+    }
+
+    /// CreateSSHKeySheet.create. The key is made and uploaded in the
+    /// background; once the host has it, the account keeps it even if the
+    /// sheet was closed meanwhile (the host can't be asked to forget it).
+    fn create_key(&mut self, cx: &mut Context<Self>) {
+        if self.key_creating.is_some() {
+            return;
+        }
+        let Some(k) = self.key_sheet.as_mut() else { return };
+        let account = k.account.clone();
+        let id = account.id();
+        k.error = None;
+        let task = cx.spawn(async move |this, cx| {
+            let a = account.clone();
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = crate::ssh_keys::create(&a)?;
+                    accounts::set_ssh_key(&a, &path).map_err(|e| crate::ssh_keys::KeyError { message: e, needs_sign_in: false })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.key_creating = None;
+                let same = this.key_sheet.as_ref().is_some_and(|k| k.account.id() == account.id());
+                match r {
+                    Ok(()) if same => this.key_sheet = None,
+                    Ok(()) => {}
+                    Err(e) if same => {
+                        if let Some(k) = this.key_sheet.as_mut() {
+                            k.error = Some(e);
+                        }
+                    }
+                    // Closed meanwhile: the error goes under the accounts.
+                    Err(e) => this.account_error = Some(e.message),
+                }
+                cx.refresh_windows();
+                cx.notify();
+            })
+            .ok();
+        });
+        self.key_creating = Some((id, task));
+        cx.notify();
+    }
+
+    fn open_gh_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { accounts::gh::logins() }).await;
+            this.update(cx, |this, cx| {
+                if let Some(g) = this.gh_sheet.as_mut() {
+                    match r {
+                        Ok(l) => g.logins = Some(l),
+                        Err(e) => {
+                            g.logins = Some(Vec::new());
+                            g.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.gh_sheet = Some(GhSheet { logins: None, adding: None, error: None, _task: Some(task) });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Adds one of gh's accounts once the host confirms its token; kept only
+    /// if the sheet is still open (Cancel drops the task).
+    fn add_gh(&mut self, login: host::gh_cli::GhLogin, cx: &mut Context<Self>) {
+        let Some(g) = self.gh_sheet.as_mut() else { return };
+        if g.adding.is_some() {
+            return;
+        }
+        g.adding = Some((login.host.clone(), login.login.clone()));
+        g.error = None;
+        g._task = Some(cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { accounts::gh::add(&login) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(g) = this.gh_sheet.as_mut() {
+                    g.adding = None;
+                    g.error = r.err();
+                }
+                cx.refresh_windows();
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn sign_out(&mut self, account: HostAccount, cx: &mut Context<Self>) {
+        self.account_error = accounts::sign_out(&account).err();
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    /// Settings › Accounts: the signed-in accounts and Add Token.
+    fn accounts_card(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let mut c = card(f);
+        for (i, a) in accounts::all().into_iter().enumerate() {
+            let label = div()
+                .flex()
+                .flex_col()
+                .child(text(a.username.clone(), 13., p.text))
+                .child(text(
+                    format!("{} · {}{}{}", accounts::kind_title(a.kind), a.host, if a.method == host::AuthMethod::GhCli { tr(" · from gh") } else { "" }, if a.ssh_key.is_some() { tr(" · SSH key") } else { "" }),
+                    11.,
+                    p.secondary,
+                ));
+            c = c
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .min_h(px(44.))
+                        .px(px(10.))
+                        .child(label)
+                        .child(div().flex_1())
+                        .when(a.ssh_key.is_none() && a.can_add_ssh_key(), |d| {
+                            let busy = self.creating_key(&a);
+                            let a = a.clone();
+                            d.when(busy, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Creating key…"), 11., p.secondary)))
+                                .child(super::sheets::push_button("create-key", tr("Create SSH Key…"), false, !busy, p).id(("create-key", i)).when(!busy, |b| b.on_click(cx.listener(move |this, _, window, cx| this.open_key_sheet(a.clone(), window, cx)))))
+                        })
+                        .child(super::sheets::push_button("sign-out", tr("Sign Out"), false, true, p).id(("sign-out", i)).on_click(cx.listener(move |this, _, _, cx| this.sign_out(a.clone(), cx)))),
+                )
+                .child(separator(f));
+        }
+        c.child(
+            div()
+                .flex()
+                .items_center()
+                .min_h(px(40.))
+                .px(px(10.))
+                .gap(px(8.))
+                .child(super::sheets::push_button("sign-in-github", tr("Sign In to GitHub…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, None, window, cx))))
+                .child(super::sheets::push_button("sign-in-gitlab", tr("Sign In to GitLab…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, None, window, cx))))
+                .child(div().flex_1())
+                .child(super::sheets::push_button("add-token", tr("Add Token…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(window, cx)))),
+        )
+        .when(self.gh_installed, |c| {
+            c.child(separator(f)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_h(px(40.))
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .child(text(tr("The GitHub CLI (gh) is installed."), 13., p.text))
+                    .child(div().flex_1())
+                    .child(super::sheets::push_button("use-gh", tr("Use gh Login…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_gh_sheet(window, cx)))),
+            )
+        })
+        .children(self.account_error.clone().map(|e| div().px(px(10.)).pb(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
+        .child(separator(f))
+        .child(note(
+            if cfg!(windows) {
+                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager.")
+            } else {
+                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service).")
+            },
+            p,
+        ))
+        .child(separator(f))
+        .child(note(
+            tr("With several accounts on one server, a repository uses the account you pick in its status bar, else the one named in its URL, else the one added first."),
+            p,
+        ))
+    }
+
+    /// Use gh Login over the Settings window.
+    fn gh_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let g = self.gh_sheet.as_ref()?;
+        let small = |t: String, c| text(t, 11., c).line_height(px(14.));
+        let mut list = div().flex().flex_col().gap(px(2.));
+        match &g.logins {
+            None => list = list.child(div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small("Asking gh for its sign-ins…".into(), p.secondary))),
+            Some(l) if l.is_empty() && g.error.is_none() => list = list.child(small(tr("gh isn't signed in anywhere. Run gh auth login in a terminal first.").into(), p.secondary)),
+            Some(l) => {
+                let have = accounts::all();
+                for (i, login) in l.iter().enumerate() {
+                    let id = HostAccount::new(&login.host, HostKind::Github, &login.login, host::AuthMethod::GhCli, None).id();
+                    let added = have.iter().any(|a| a.id().eq_ignore_ascii_case(&id) && a.method == host::AuthMethod::GhCli);
+                    let busy = g.adding.as_ref().is_some_and(|(h, n)| *h == login.host && *n == login.login);
+                    let ok = login.problem.is_none() && !added && g.adding.is_none();
+                    let label = if added { tr("Added") } else if busy { tr("Adding…") } else { tr("Add") };
+                    let l2 = login.clone();
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .min_h(px(38.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(text(login.login.clone(), 13., p.text))
+                                    .child(match &login.problem {
+                                        Some(e) => small(e.clone(), p.deleted),
+                                        None => small(format!("GitHub · {}{}", login.host, if login.active { tr(" · active in gh") } else { "" }), p.secondary),
+                                    }),
+                            )
+                            .child(div().flex_1())
+                            .child(super::sheets::push_button("gh-add", label, false, ok, p).id(("gh-add", i)).when(ok, |b| b.on_click(cx.listener(move |this, _, _, cx| this.add_gh(l2.clone(), cx))))),
+                    );
+                }
+            }
+        }
+        let card = div()
+            .id("gh-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text(tr("Use gh Login"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(list)
+            .child(small(tr("git-cowork keeps no copy of the token: it asks gh for the current one each time. If you sign out of gh, sign out here too.").into(), p.secondary))
+            .children(g.error.clone().map(|e| small(e, p.deleted)))
+            .child(
+                div().flex().child(div().flex_1()).child(super::sheets::push_button("gh-done", tr("Done"), true, true, p).on_click(cx.listener(|this, _, _, cx| {
+                    this.gh_sheet = None;
+                    cx.notify();
+                }))),
+            );
+        Some(
+            div()
+                .id("gh-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// CreateSSHKeySheet over the Settings window.
+    fn key_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let k = self.key_sheet.as_ref()?;
+        let a = &k.account;
+        let working = self.creating_key(a);
+        let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
+        let ssh_host = git_cowork_core::host::ssh_key::ssh_host(&a.host).to_string();
+        let needs = k.error.as_ref().is_some_and(|e| e.needs_sign_in);
+        let page = (needs && a.method == git_cowork_core::host::AuthMethod::Token).then(|| host::new_token_page(a.kind, &a.host)).flatten();
+        let (kind, h) = (a.kind, a.host.clone());
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(working, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Creating key…"), 11., p.secondary)))
+            .when(needs && a.method == git_cowork_core::host::AuthMethod::Oauth, |d| {
+                d.child(super::sheets::push_button("key-sign-in", tr("Sign In Again…"), false, true, p).on_click(cx.listener(move |this, _, window, cx| {
+                    this.key_sheet = None;
+                    this.open_browser_sheet(kind, Some(h.clone()), window, cx);
+                })))
+            })
+            .when_some(page, |d, url| {
+                d.child(super::sheets::push_button("key-token-page", tr("Create a Token…"), false, true, p).on_click(move |_, _, _| {
+                    let _ = crate::external::open(&url);
+                }))
+            })
+            .child(div().flex_1())
+            .child(super::sheets::push_button("key-cancel", tr("Cancel"), false, true, p).on_click(cx.listener(|this, _, _, cx| {
+                this.key_sheet = None;
+                cx.notify();
+            })))
+            .child(super::sheets::push_button("key-create", tr("Create Key"), true, !working, p).when(!working, |d| d.on_click(cx.listener(|this, _, _, cx| this.create_key(cx)))));
+        let card = div()
+            .id("key-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text(tr("Create SSH Key"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(trf("git-cowork makes a new key, adds it to %@ on %@, and uses it for SSH remotes on %@.", &[&a.username, &a.host, &ssh_host]), 13., p.text).line_height(px(17.)))
+            .child(small(trf("Saved as %@, with its passphrase in your desktop keyring. Your ~/.ssh/config isn't changed.", &[&k.shown_path])))
+            .children(k.error.as_ref().map(|e| text(e.message.clone(), 11., p.deleted).line_height(px(14.))))
+            .child(buttons);
+        Some(
+            div()
+                .id("key-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// BrowserSignInSheet over the Settings window.
+    fn browser_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.browser_sheet.as_ref()?;
+        let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
+        let mut body = div().flex().flex_col().gap(px(10.));
+        if let Some(code) = &b.code {
+            let shown_host = code.verification_url.trim_start_matches("https://").split(['/', ':', '?']).next().unwrap_or("").to_string();
+            let c2 = code.clone();
+            body = body
+                .child(text(trf("Enter this code on %@ and approve git-cowork:", &[&shown_host]), 13., p.text))
+                .child(text(code.user_code.clone(), 26., p.text).font_family(theme::MONO).font_weight(FontWeight::SEMIBOLD))
+                .child(div().flex().child(super::sheets::push_button("open-browser", tr("Copy Code and Open Browser"), false, true, p).on_click(cx.listener(move |_, _, _, cx| open_verification(&c2, cx)))))
+                .child(div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small(tr("Waiting for approval…").into())));
+        } else {
+            let host_name = HostAccount::normalize_host(&b.host.read(cx).value());
+            let known = host_name.as_deref().and_then(accounts::client_id).is_some();
+            let help = match b.kind {
+                HostKind::Github => tr("Register an OAuth app under Settings > Developer settings > OAuth Apps on that server, tick \"Enable Device Flow\", and paste its client ID. Or use Add Token instead."),
+                _ => tr("Add an application under User settings > Applications on that server (GitLab 17.3 or later): untick \"Confidential\", allow the device code grant, scopes read_user, api and write_repository. Paste its application ID. Or use Add Token instead."),
+            };
+            let other = host_name.as_ref().is_some_and(|h| accounts::all().iter().any(|a| a.host == *h));
+            body = body
+                .child(super::sheets::field(&b.host, p))
+                .when(!known, |d| d.child(super::sheets::field(&b.client, p)).child(small(help.into())))
+                .child(small(tr("You approve git-cowork in your browser. No password is typed here.").into()))
+                .when(other, |d| d.child(small(tr("To add another account on this server, switch to it in your browser first.").into())));
+        }
+        let ok = self.browser_input(cx).is_some();
+        let waiting = b.working && b.code.is_none();
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(waiting, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Asking the server…", 11., p.secondary)))
+            .child(div().flex_1())
+            .child(super::sheets::push_button("browser-cancel", tr("Cancel"), false, true, p).on_click(cx.listener(|this, _, _, cx| {
+                this.browser_sheet = None;
+                cx.notify();
+            })))
+            .when(b.code.is_none(), |d| d.child(super::sheets::push_button("browser-continue", tr("Continue"), true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_sign_in(window, cx))))));
+        let card = div()
+            .id("browser-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text(trf("Sign In to %@", &[&accounts::kind_title(b.kind)]), 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(body)
+            .children(b.error.clone().map(|e| text(e, 11., p.deleted).line_height(px(14.))))
+            .child(buttons);
+        Some(
+            div()
+                .id("browser-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// TokenSheet over the Settings window.
+    fn token_sheet_view(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.token_sheet.as_ref()?;
+        let mut seg = div().flex().items_center().p(px(2.)).rounded(px(6.)).bg(f.segment);
+        for (i, kind) in KINDS.into_iter().enumerate() {
+            let on = t.kind == kind;
+            if i > 0 && !on && KINDS[i - 1] != t.kind {
+                seg = seg.child(div().w(px(1.)).h(px(12.)).bg(f.segment_divider));
+            }
+            seg = seg.child(
+                div()
+                    .id(("token-kind", i))
+                    .flex_1()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(f.segment_on).shadow_sm())
+                    .child(text(accounts::kind_title(kind), 13., p.text))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let Some(t) = this.token_sheet.as_mut() else { return };
+                        // A server still at the old kind's default follows the kind.
+                        let old = t.kind.default_host();
+                        t.kind = kind;
+                        if t.host.read(cx).value() == old {
+                            t.host.update(cx, |s, cx| s.set_value(kind.default_host(), window, cx));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let host_name = HostAccount::normalize_host(&t.host.read(cx).value());
+        let page = host_name.as_deref().and_then(|h| host::new_token_page(t.kind, h));
+        let hint = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .child(text(trf("Needs the scopes %@.", &[&accounts::scopes_hint(t.kind)]), 11., p.secondary))
+            .when_some(page, |d, url| {
+                d.child(
+                    div()
+                        .id("token-page")
+                        .cursor_pointer()
+                        .child(text(tr("Create one…"), 11., p.accent))
+                        .on_click(move |_, _, _| {
+                            let _ = crate::external::open(&url);
+                        }),
+                )
+            });
+        let ok = self.token_input(cx).is_some();
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(t.working, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Checking the token…", 11., p.secondary)))
+            .child(div().flex_1())
+            .child(super::sheets::push_button("token-cancel", tr("Cancel"), false, true, p).on_click(cx.listener(|this, _, _, cx| {
+                this.token_sheet = None;
+                cx.notify();
+            })))
+            .child(super::sheets::push_button("token-add", tr("Add"), true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.add_token(window, cx)))));
+        let card = div()
+            .id("token-card")
+            .w(px(420.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(p.content)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(text(tr("Add Access Token"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(seg)
+            .child(super::sheets::field(&t.host, p))
+            .child(super::sheets::field(&t.token, p))
+            .child(hint)
+            .children(t.error.clone().map(|e| text(e, 11., p.deleted).line_height(px(14.))))
+            .child(buttons);
+        Some(
+            div()
+                .id("token-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(60.))
+                .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                .child(card)
+                .into_any_element(),
+        )
+    }
+}
+
+/// BrowserSignInSheet.openBrowser: the code to the clipboard, the page in
+/// the browser (the core only lets https:// URLs through).
+fn open_verification(code: &host::DeviceCode, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(code.user_code.clone()));
+    let _ = crate::external::open(code.verification_url_complete.as_deref().unwrap_or(&code.verification_url));
+}
+
+fn which(name: &str) -> Option<String> {
+    std::env::var_os("PATH")
+        .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| p.is_file()))
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+fn card(f: &Form) -> Div {
+    div().flex().flex_col().rounded(px(6.)).bg(f.card).border_1().border_color(f.border)
+}
+
+/// A row of a card: label left, control right (Form's LabeledContent).
+fn row(label: &'static str, control: impl IntoElement, p: &Palette) -> Div {
+    div().flex().items_center().gap(px(12.)).min_h(px(40.)).px(px(10.)).child(text(label, 13., p.text).flex_none()).child(div().flex_1()).child(control)
+}
+
+/// Explanations under a setting, inside its card.
+fn note(s: &'static str, p: &Palette) -> Div {
+    div().px(px(10.)).py(px(8.)).child(text(s, 11., p.secondary).line_height(px(14.)))
+}
+
+fn separator(f: &Form) -> Div {
+    div().mx(px(10.)).h(px(1.)).bg(f.separator)
+}
+
+fn section(title: &'static str, body: Div, p: &Palette) -> Div {
+    // Measured on 09-settings: 34 pt from a card to the next title, 8 to its card.
+    div().flex().flex_col().gap(px(8.)).pt(px(30.)).child(div().px(px(10.)).child(text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD))).child(body)
+}
+
+/// Toggle(...).toggleStyle(.switch): 26 x 15, the knob right when on.
+/// A segmented picker of equal segments, the one picked raised.
+fn segmented<T: Copy + PartialEq + 'static>(id: &'static str, options: &[(&'static str, T)], current: T, f: &Form, p: &Palette, set: fn(&mut Settings, T)) -> Div {
+    let mut seg = div().flex().items_center().w(px(250.)).p(px(2.)).rounded(px(6.)).bg(f.segment);
+    for (i, (label, value)) in options.iter().copied().enumerate() {
+        let on = current == value;
+        // A hairline between two segments that aren't picked.
+        if i > 0 && !on && options[i - 1].1 != current {
+            seg = seg.child(div().w(px(1.)).h(px(12.)).bg(f.segment_divider));
+        }
+        seg = seg.child(
+            div()
+                .id((id, i))
+                .flex_1()
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(f.segment_on).shadow_sm())
+                .child(text(label, 13., p.text))
+                .on_click(move |_, _, cx| change(|s| set(s, value), cx)),
+        );
+    }
+    seg
+}
+
+fn switch(id: &'static str, on: bool, f: &Form, p: &Palette, toggle: impl Fn(&mut Settings, bool) + 'static) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(26.))
+        .h(px(15.))
+        .p(px(1.))
+        .rounded(px(8.))
+        .flex()
+        .when(on, |d| d.bg(p.accent).justify_end())
+        .when(!on, |d| d.bg(f.switch_off))
+        .cursor_pointer()
+        .child(div().size(px(13.)).rounded(px(7.)).bg(white(1., 1.)).shadow_sm())
+        .on_click(move |_, _, cx| change(|s| toggle(s, !on), cx))
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = super::palette_for(self.force_dark, window);
+        let f = Form::new(&p);
+        let s = settings::current();
+
+        // Appearance: System | Light | Dark, three equal segments.
+        let seg = segmented("appearance", &[(tr("System"), Appearance::System), (tr("Light"), Appearance::Light), (tr("Dark"), Appearance::Dark)], s.appearance, &f, &p, |s, v| s.appearance = v);
+        // Language: each language's name in that language (AppLanguage.title).
+        let lang = segmented("language", &[(tr("System"), Language::System), ("English", Language::En), ("Deutsch", Language::De)], s.language, &f, &p, |s, v| s.language = v);
+        let restart = s.language != git_cowork_core::i18n::at_launch();
+        let field = |st: &Entity<InputState>| div().w(px(260.)).child(super::sheets::field(st, &p));
+
+        let general = card(&f)
+            .child(row(tr("Appearance"), seg, &p))
+            .child(separator(&f))
+            .child(row(tr("Language"), lang, &p))
+            .when(restart, |d| d.child(note(tr("Restart git-cowork to use it."), &p)))
+            .child(separator(&f))
+            .child(row(tr("Reopen repositories at launch"), switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p));
+        let accounts_card = self.accounts_card(&f, &p, cx);
+        let sheet = self.token_sheet_view(&f, &p, cx).or_else(|| self.browser_sheet_view(&p, cx)).or_else(|| self.key_sheet_view(&p, cx)).or_else(|| self.gh_sheet_view(&p, cx));
+        let apps = card(&f)
+            .child(row(tr("Editor"), field(&self.editor), &p))
+            .child(separator(&f))
+            .child(row(tr("Terminal"), field(&self.terminal), &p))
+            .child(separator(&f))
+            .child(note(tr("Command names, as you would type them in a terminal. Empty: the first one installed."), &p));
+        let hosts_focused = self.hosts.focus_handle(cx).is_focused(window);
+        let servers = card(&f)
+            .child(
+                div().p(px(10.)).child(
+                    super::task_panel::editor_box(hosts_focused, &p).h(px(80.)).px(px(7.)).py(px(4.)).text_size(px(12.)).font_family(theme::MONO).child(Textarea::new(&self.hosts)),
+                ),
+            )
+            .child(separator(&f))
+            .child(note(
+                tr("One per line: host = github | gitlab | gitea | forgejo. Used for \"Open on…\" and \"Create Pull/Merge Request\" links. github.com, and hosts with gitlab, gitea or forgejo in their name, are detected automatically."),
+                &p,
+            ));
+        // Workspaces: Scan depth (a stepper, RepoScan.depthRange 1…5) and the tree's branch badge.
+        let depth = s.scan_depth;
+        let step = |id: &'static str, ic: &'static str, enabled: bool, to: usize| {
+            div()
+                .id(id)
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .bg(f.segment)
+                .when(enabled, |d| d.cursor_pointer().on_click(move |_, _, cx| change(|s| s.scan_depth = to, cx)))
+                .child(super::icon(ic, 11., if enabled { p.text } else { p.tertiary }))
+        };
+        let stepper = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(text(if depth == 1 { tr("1 folder level").to_string() } else { trf("%lld folder levels", &[&depth]) }, 13., p.secondary))
+            .child(step("depth-down", "minus", depth > 1, depth.saturating_sub(1).max(1)))
+            .child(step("depth-up", "plus", depth < 5, (depth + 1).min(5)));
+        let workspaces = card(&f)
+            .child(row(tr("Scan depth"), stepper, &p))
+            .child(separator(&f))
+            .child(note(
+                tr("How deep Scan Folder looks for repositories below the folder you pick. 1 finds the folder itself and its direct subfolders. Each scan can still choose its own depth."),
+                &p,
+            ))
+            .child(separator(&f))
+            .child(row(tr("Show the current branch"), switch("show-branch", s.workspace_show_branch, &f, &p, |s, v| s.workspace_show_branch = v), &p))
+            .child(separator(&f))
+            .child(note(tr("Each repository and worktree in the workspace tree shows the branch it has checked out as a badge."), &p));
+        let cowork = card(&f)
+            .child(row(tr("Sync tasks automatically"), switch("sync", s.cowork_auto_sync, &f, &p, |s, v| s.cowork_auto_sync = v), &p))
+            .child(separator(&f))
+            .child(note(
+                tr("Tasks, reviews and comments live on the hidden ref refs/cowork/main and are fetched and pushed with plain git, about once a minute while git-cowork is in front. Turn this off to sync only from the status bar."),
+                &p,
+            ))
+            .child(separator(&f))
+            .child(note(
+                tr("Each repository syncs with the remote in git config cowork.remote, the same one git cowork uses. Without it, git-cowork picks a remote that already has tasks, else origin, and saves the choice there. To change it: git config cowork.remote <name>"),
+                &p,
+            ));
+        let git = card(&f)
+            .child(row(tr("Fetch automatically"), switch("fetch", s.auto_fetch, &f, &p, |s, v| s.auto_fetch = v), &p))
+            .child(separator(&f))
+            .child(note(
+                tr("Runs git fetch --all --prune for each open repository every 5 minutes while git-cowork is in front, so remote branches and ahead/behind stay current. It never asks for a password: if signing in fails, it pauses until a fetch, pull or push of yours works."),
+                &p,
+            ))
+            .child(separator(&f))
+            .child(row(tr("Executable"), text(self.git_path.clone(), 13., p.secondary), &p));
+        let updates = card(&f)
+            .child(note(tr("git-cowork updates with your package manager, for example from the AUR."), &p))
+            .child(separator(&f))
+            .child(row(tr("Version"), text(env!("CARGO_PKG_VERSION"), 13., p.secondary), &p));
+
+        // Where the desktop draws no title bar (GNOME): the window's own,
+        // with its title and buttons (frame.rs).
+        let title_bar = super::frame::client(window).map(|_| {
+            super::frame::title_bar(
+                div()
+                    .id("settings-title")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(38.))
+                    .bg(f.window)
+                    .border_b_1()
+                    .border_color(p.separator)
+                    .children(super::frame::window_buttons(true, &p, window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_center()
+                            .child(text(tr("git-cowork Settings"), 13., p.text).font_weight(FontWeight::SEMIBOLD).truncate()),
+                    )
+                    .children(super::frame::window_buttons(false, &p, window, cx)),
+                window,
+            )
+        });
+        let root = div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .font_family(theme::FONT)
+            .key_context("SettingsWindow")
+            .track_focus(&self.focus)
+            // Esc closes an open sheet (SheetScaffold's Cancel).
+            .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
+                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || this.gh_sheet.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .children(title_bar)
+            .child(
+        div()
+            .id("settings")
+            .key_context("Settings")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .bg(f.window)
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(20.))
+                    .pt(px(20.))
+                    .pb(px(24.))
+                    .child(general)
+                    .child(section(tr("Accounts"), accounts_card, &p))
+                    .child(section(tr("Apps"), apps, &p))
+                    .child(section(tr("Self-hosted servers"), servers, &p))
+                    .child(section(tr("Workspaces"), workspaces, &p))
+                    .child(section("Cowork", cowork, &p))
+                    .child(section("Git", git, &p))
+                    .child(section(tr("Updates"), updates, &p)),
+            ),
+            )
+            .children(sheet);
+        super::frame::frame(root.into_any_element(), &p, window)
+    }
+}
+
+actions!(settings_window, [SettingsCancel]);
+
+pub fn bind_settings_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", SettingsCancel, Some("SettingsWindow"))]);
+}
+
+/// The open Settings window, if any.
+struct OpenSettings(Option<WindowHandle<SettingsView>>);
+impl Global for OpenSettings {}
+
+/// Opens Settings, or brings the open window to the front.
+pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
+    if let Some(h) = cx.try_global::<OpenSettings>().and_then(|o| o.0)
+        && h.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
+    // On Windows the title bar comes on top of this height: leave room for it.
+    let room = cx.primary_display().map(|d| d.visible_bounds().size.height - px(48.)).filter(|_| cfg!(windows)).unwrap_or(px(720.));
+    let bounds = Bounds::centered(None, size(px(520.), px(720.).min(room)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(tr("git-cowork Settings").into()), ..Default::default() }),
+        app_id: Some("git-cowork".into()),
+        ..Default::default()
+    };
+    match cx.open_window(options, move |window, cx| cx.new(|cx| SettingsView::new(force_dark, window, cx))) {
+        Ok(h) => cx.set_global(OpenSettings(Some(h))),
+        Err(e) => eprintln!("could not open a window: {e}"),
+    }
+}

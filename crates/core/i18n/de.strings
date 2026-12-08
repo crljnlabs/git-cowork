@@ -1,0 +1,155 @@
+/* German UI text that only the Linux app shows, or shows differently
+   (where the Mac says "Mac" or names macOS things). Wins over the Mac's
+   de.lproj/Localizable.strings. Keys are the English text from the code.
+   Placeholders (%@, %lld) must stay; reorder with %1$@, %2$@. */
+
+"on this computer" = "auf diesem Computer";
+"on this computer, branch only (no checkout)" = "auf diesem Computer, nur Branch (kein Checkout)";
+"not on this computer" = "nicht auf diesem Computer";
+"Restart git-cowork to use it." = "Starte git-cowork neu, um sie zu verwenden.";
+
+/* From git-cowork pull requests ported before they were merged (#45, #54, #55, #57). */
+"Show the current branch" = "Aktuellen Branch anzeigen";
+"Each repository and worktree in the workspace tree shows the branch it has checked out as a badge." = "Jedes Repository und jeder Worktree im Projektmappen-Baum zeigt den ausgecheckten Branch als Badge.";
+"On branch %@" = "Auf Branch %@";
+"Detached HEAD at %@" = "Detached HEAD bei %@";
+"%@ is checked out in the main worktree %@. It stays on the same commit there, without a branch (detached HEAD). Its files and uncommitted changes stay as they are." = "%1$@ ist im Haupt-Worktree %2$@ ausgecheckt. Dort bleibt derselbe Commit ausgecheckt, nur ohne Branch (detached HEAD). Dateien und nicht committete Änderungen bleiben, wie sie sind.";
+"The folder %@ no longer exists." = "Den Ordner %@ gibt es nicht mehr.";
+"%@ is checked out in the worktree %@" = "%1$@ ist im Worktree %2$@ ausgecheckt";
+"Check it out here, and the worktree %@ lets go of it: it stays on the same commit without a branch (detached HEAD), and its files and uncommitted changes stay as they are. Or open that worktree." = "Checke ihn hier aus, dann gibt ihn der Worktree %@ frei: Er bleibt auf demselben Commit, nur ohne Branch (detached HEAD), und seine Dateien und nicht committeten Änderungen bleiben, wie sie sind. Oder öffne diesen Worktree.";
+"Check Out Here" = "Hier auschecken";
+"Check out %@ in this worktree?" = "%@ in diesem Worktree auschecken?";
+"This tab shows the worktree %@, a second folder of the repository. A branch checked out here stays with this folder, and the main worktree can't check it out until this one lets go of it. To work on %@ in the main worktree, check it out there." = "Dieser Tab zeigt den Worktree %1$@, einen zweiten Ordner des Repositorys. Ein Branch, der hier ausgecheckt wird, bleibt bei diesem Ordner, und der Haupt-Worktree kann ihn erst auschecken, wenn dieser ihn wieder freigibt. Um im Haupt-Worktree an %2$@ zu arbeiten, checke ihn dort aus.";
+"Check Out in Main Worktree" = "Im Haupt-Worktree auschecken";
+"Check Out in This Worktree" = "In diesem Worktree auschecken";
+
+/* Linux wording: keyboard shortcuts (Strg, Umschalt as in German KDE and GNOME). */
+"Show or hide the workspace (Ctrl+Alt+P)" = "Projektmappe ein- oder ausblenden (Strg+Alt+P)";
+"Show or hide the sidebar (Ctrl+Alt+S)" = "Seitenleiste ein- oder ausblenden (Strg+Alt+S)";
+"Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)" = "Alle Remotes abrufen (git fetch --all --prune, Strg+Umschalt+F)";
+"Hide command log (Ctrl+J)" = "Befehlsprotokoll ausblenden (Strg+J)";
+"Show command log (Ctrl+J)" = "Befehlsprotokoll zeigen (Strg+J)";
+"Filter (Ctrl+Alt+F)" = "Filter (Strg+Alt+F)";
+"Ctrl+Enter to send" = "Strg+Eingabe zum Senden";
+"Ctrl+Shift+T" = "Strg+Umschalt+T";
+"Ctrl+O" = "Strg+O";
+"Ctrl+Shift+O" = "Strg+Umschalt+O";
+"Ctrl+Alt+O" = "Strg+Alt+O";
+"Undo (Ctrl+Z) brings them back until you edit them again, commit or switch branches." = "Rückgängig (Strg+Z) holt sie zurück, bis du sie erneut bearbeitest, committest oder den Branch wechselst.";
+"All uncommitted changes are lost, and commits after %@ leave the branch. Undo (Ctrl+Z) can move the branch back, but not restore uncommitted changes." = "Alle nicht committeten Änderungen gehen verloren, und Commits nach %@ verlassen den Branch. Rückgängig (Strg+Z) kann den Branch zurücksetzen, aber keine nicht committeten Änderungen wiederherstellen.";
+
+/* Linux wording: files, terminals, editors, the desktop keyring. */
+"Show in Files" = "In Dateien zeigen";
+"Couldn't open the editor" = "Der Editor konnte nicht geöffnet werden";
+"Couldn't open an editor" = "Es konnte kein Editor geöffnet werden";
+"Couldn't open a terminal" = "Es konnte kein Terminal geöffnet werden";
+"a terminal" = "einem Terminal";
+"an editor" = "einem Editor";
+"No terminal found. Set $TERMINAL." = "Kein Terminal gefunden. Setze $TERMINAL.";
+"Automatic" = "Automatisch";
+"Automatic: %@" = "Automatisch: %@";
+"Command names, as you would type them in a terminal. Empty: the first one installed." = "Befehlsnamen, wie du sie in einem Terminal eingeben würdest. Leer: der erste installierte.";
+"git-cowork updates with your package manager, for example from the AUR." = "git-cowork wird über deinen Paketmanager aktualisiert, zum Beispiel aus dem AUR.";
+"git-cowork Settings" = "git-cowork-Einstellungen";
+"Settings…" = "Einstellungen …";
+"Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service)." = "Wird für HTTPS-Remotes auf diesen Servern verwendet, und für SSH-Remotes, sobald du einen SSH-Schlüssel erstellst, nur von git-cowork. Git im Terminal und andere Server behalten deine eigene Einrichtung. Tokens und Schlüssel-Passphrasen liegen im Schlüsselbund deiner Arbeitsumgebung (Secret Service).";
+"Tasks, reviews and comments live on the hidden ref refs/cowork/main and are fetched and pushed with plain git, about once a minute while git-cowork is in front. Turn this off to sync only from the status bar." = "Aufgaben, Reviews und Kommentare liegen auf der versteckten Ref refs/cowork/main und werden mit ganz normalem git abgerufen und gepusht, etwa einmal pro Minute, solange git-cowork im Vordergrund ist. Schalte das aus, um nur über die Statusleiste abzugleichen.";
+"Runs git fetch --all --prune for each open repository every 5 minutes while git-cowork is in front, so remote branches and ahead/behind stay current. It never asks for a password: if signing in fails, it pauses until a fetch, pull or push of yours works." = "Führt alle 5 Minuten git fetch --all --prune für jedes offene Repository aus, solange git-cowork im Vordergrund ist, damit Remote-Branches und Voraus/Zurück aktuell bleiben. Es fragt nie nach einem Passwort: Wenn die Anmeldung scheitert, pausiert es, bis ein Fetch, Pull oder Push von dir klappt.";
+"Saved as %@, with its passphrase in your desktop keyring. Your ~/.ssh/config isn't changed." = "Gespeichert als %@, die Passphrase liegt im Schlüsselbund deiner Arbeitsumgebung. Deine ~/.ssh/config bleibt unverändert.";
+"Words look at the message, author and SHA of the newest %lld commits.\n\nType file:name to find commits that changed a file, or change:text to find commits that added or removed that text, anywhere in the history." = "Wörter durchsuchen Nachricht, Autor und SHA der neuesten %lld Commits.\n\nMit file:name findest du Commits, die eine Datei geändert haben, und mit change:text Commits, die diesen Text hinzugefügt oder entfernt haben – im gesamten Verlauf.";
+
+/* Linux wording: "this computer" where the Mac says "this Mac". */
+"No remote: tasks stay on this computer" = "Kein Remote: Aufgaben bleiben auf diesem Computer";
+"Tasks and reviews saved. No remote: tasks stay on this computer." = "Aufgaben und Reviews gespeichert. Kein Remote: Aufgaben bleiben auf diesem Computer.";
+"Tasks and reviews synced with %@ (%@). Click to sync now." = "Aufgaben und Reviews mit %1$@ synchronisiert (%2$@). Klicke, um jetzt zu synchronisieren.";
+"Synced now" = "Gerade synchronisiert";
+"Synced %lldm ago" = "Synchronisiert vor %lld Min.";
+"Synced %lldh ago" = "Synchronisiert vor %lld Std.";
+
+/* Only on Linux: accounts through gh and the keyring, curl, ssh-keygen. */
+"No folder for settings (HOME isn't set)." = "Kein Ordner für Einstellungen (HOME ist nicht gesetzt).";
+"No home folder (HOME isn't set)." = "Kein Benutzerordner (HOME ist nicht gesetzt).";
+"Couldn't save the account list. %@" = "Die Account-Liste konnte nicht gespeichert werden. %@";
+"The GitHub CLI (gh) isn't installed." = "Die GitHub-CLI (gh) ist nicht installiert.";
+"The GitHub CLI (gh) is installed." = "Die GitHub-CLI (gh) ist installiert.";
+"Couldn't start gh: %@" = "gh konnte nicht gestartet werden: %@";
+"gh didn't answer in time." = "gh hat nicht rechtzeitig geantwortet.";
+"gh couldn't list its sign-ins." = "gh konnte seine Anmeldungen nicht auflisten.";
+"gh isn't signed in anywhere. Run gh auth login in a terminal first." = "gh ist nirgends angemeldet. Führe zuerst gh auth login in einem Terminal aus.";
+"The GitHub CLI has no sign-in for %@ on %@%@. Run gh auth login, or sign out here." = "Die GitHub-CLI hat keine Anmeldung für %1$@ auf %2$@%3$@. Führe gh auth login aus oder melde dich hier ab.";
+"The GitHub CLI gave no token for %@ on %@." = "Die GitHub-CLI hat kein Token für %1$@ auf %2$@ geliefert.";
+"%@ says the GitHub CLI's token belongs to %@, not %@." = "%1$@ sagt, das Token der GitHub-CLI gehört zu %2$@, nicht zu %3$@.";
+"Use gh Login…" = "gh-Anmeldung verwenden …";
+"Use gh Login" = "gh-Anmeldung verwenden";
+" · from gh" = " · aus gh";
+" · active in gh" = " · aktiv in gh";
+"git-cowork keeps no copy of the token: it asks gh for the current one each time. If you sign out of gh, sign out here too." = "git-cowork speichert keine Kopie des Tokens: Es fragt gh jedes Mal nach dem aktuellen. Wenn du dich bei gh abmeldest, melde dich auch hier ab.";
+"Adding…" = "Wird hinzugefügt …";
+"Couldn't save the client ID. %@" = "Die Client-ID konnte nicht gespeichert werden. %@";
+"No token for %@ in the keyring. Sign in again in Settings › Accounts." = "Kein Token für %@ im Schlüsselbund. Melde dich unter Einstellungen › Accounts neu an.";
+"secret-tool isn't installed (package libsecret). Tokens are only kept in the keyring." = "secret-tool ist nicht installiert (Paket libsecret). Tokens werden nur im Schlüsselbund aufbewahrt.";
+"Couldn't start secret-tool: %@" = "secret-tool konnte nicht gestartet werden: %@";
+"The keyring didn't answer. Is a Secret Service (GNOME Keyring, KWallet) running and unlocked?%@" = "Der Schlüsselbund hat nicht geantwortet. Läuft ein Secret Service (GNOME Keyring, KWallet) und ist er entsperrt?%@";
+"Couldn't save the token in the keyring. %@" = "Das Token konnte nicht im Schlüsselbund gespeichert werden. %@";
+"Couldn't save the key's passphrase in the keyring. %@" = "Die Passphrase des Schlüssels konnte nicht im Schlüsselbund gespeichert werden. %@";
+"Couldn't remove the token from the keyring. %@" = "Das Token konnte nicht aus dem Schlüsselbund entfernt werden. %@";
+"The request can't be sent." = "Die Anfrage kann nicht gesendet werden.";
+"curl isn't installed." = "curl ist nicht installiert.";
+"Couldn't start curl: %@" = "curl konnte nicht gestartet werden: %@";
+"The server didn't answer in time." = "Der Server hat nicht rechtzeitig geantwortet.";
+"The server's answer couldn't be read." = "Die Antwort des Servers konnte nicht gelesen werden.";
+"Couldn't find the server. Check the host name and the network." = "Der Server wurde nicht gefunden. Prüfe den Hostnamen und das Netzwerk.";
+"Couldn't connect to the server." = "Keine Verbindung zum Server.";
+"The secure connection to the server failed." = "Die sichere Verbindung zum Server ist fehlgeschlagen.";
+"The server sent a redirect; it wasn't followed." = "Der Server hat eine Weiterleitung geschickt; ihr wurde nicht gefolgt.";
+"The request failed." = "Die Anfrage ist fehlgeschlagen.";
+"Couldn't make a passphrase: %@" = "Es konnte keine Passphrase erzeugt werden: %@";
+"%@ couldn't be started." = "%@ konnte nicht gestartet werden.";
+"SSH keys need OpenSSH 8.4 or later (for SSH_ASKPASS_REQUIRE). Found: %@" = "SSH-Schlüssel brauchen OpenSSH 8.4 oder neuer (für SSH_ASKPASS_REQUIRE). Gefunden: %@";
+"The key's path is too long for ssh to name it in full (%@). git-cowork needs a home folder path under about 60 characters." = "Der Pfad des Schlüssels ist zu lang, als dass ssh ihn vollständig nennen könnte (%@). git-cowork braucht einen Pfad zum Benutzerordner unter etwa 60 Zeichen.";
+"no key was written" = "es wurde kein Schlüssel geschrieben";
+"ssh-keygen wrote the key without a passphrase, so it was removed." = "ssh-keygen hat den Schlüssel ohne Passphrase geschrieben, deshalb wurde er entfernt.";
+"Run gh auth refresh --hostname %@ --scopes admin:public_key in a terminal, then try again." = "Führe gh auth refresh --hostname %@ --scopes admin:public_key in einem Terminal aus und versuche es dann erneut.";
+"Your sign-in on %@ isn't allowed to add SSH keys (needs the %@ scope). %@" = "Deine Anmeldung auf %1$@ darf keine SSH-Schlüssel hinzufügen (dafür braucht es den Scope %2$@). %3$@";
+
+/* Only on Linux: other text. */
+"More Pull options" = "Weitere Pull-Optionen";
+"More Push options" = "Weitere Push-Optionen";
+"Folder gone" = "Ordner nicht mehr da";
+"Discard Hunk…" = "Abschnitt verwerfen …";
+"Resolve" = "Auflösen";
+"Review of %@: %@" = "Review von %1$@: %2$@";
+"It may have been removed by a teammate." = "Vielleicht hat jemand aus dem Team sie entfernt.";
+"Loading…" = "Wird geladen …";
+"Choose" = "Auswählen";
+"Scan" = "Durchsuchen";
+"Labels, separated by commas" = "Labels, durch Kommas getrennt";
+"Couldn't save the team. %@" = "Das Team konnte nicht gespeichert werden. %@";
+"Couldn't save the review request. %@" = "Die Review-Anfrage konnte nicht gespeichert werden. %@";
+"Couldn't save the task. %@" = "Die Aufgabe konnte nicht gespeichert werden. %@";
+"Add and Push" = "Hinzufügen und pushen";
+"No free branch" = "Kein freier Branch";
+"Existing branch" = "Vorhandener Branch";
+"Open in a new window" = "In neuem Fenster öffnen";
+"No remote. Add a remote to push the tag to." = "Kein Remote. Füge ein Remote hinzu, um den Tag dorthin zu pushen.";
+"Move Tab to New Window" = "Tab in neues Fenster verschieben";
+"Link Branch ▾" = "Branch verknüpfen ▾";
+"%@ isn't a git repository or worktree folder." = "%@ ist kein Git-Repository- oder Worktree-Ordner.";
+"Couldn't delete the workspace: %@" = "Die Projektmappe konnte nicht gelöscht werden: %@";
+"Couldn't delete the workspace" = "Die Projektmappe konnte nicht gelöscht werden";
+"1 uncommitted change" = "1 nicht committete Änderung";
+"It's the first SSH connection to this server from this computer. Run the command once in a terminal and answer yes after checking the fingerprint (the server's documentation lists it). The command is copied." = "Das ist die erste SSH-Verbindung von diesem Computer zu diesem Server. Führ den Befehl einmal in einem Terminal aus und antworte mit yes, nachdem du den Fingerabdruck geprüft hast (er steht in der Doku des Servers). Der Befehl ist kopiert.";
+"Language" = "Sprache";
+"Nothing assigned to you" = "Dir ist nichts zugewiesen";
+"Review: %@" = "Review: %@";
+"Commit (Ctrl+Enter)" = "Committen (Strg+Eingabe)";
+"SHA" = "SHA";
+"Undo (Ctrl+Z) brings the branch back until you run another git command." = "Rückgängig (Strg+Z) holt den Branch zurück, bis du einen anderen git-Befehl ausführst.";
+"Undo (Ctrl+Z) brings the branch back, but not the worktree's folder." = "Rückgängig (Strg+Z) holt den Branch zurück, aber nicht den Ordner des Worktrees.";
+"Unknown" = "Unbekannt";
+"The Windows Credential Manager answered with error %@." = "Die Windows-Anmeldeinformationsverwaltung meldet Fehler %@.";
+"Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager." = "Wird für HTTPS-Remotes auf diesen Servern verwendet, und für SSH-Remotes, sobald du einen SSH-Schlüssel erstellst, nur von git-cowork. Git im Terminal und andere Server behalten deine eigene Einrichtung. Tokens und Schlüssel-Passphrasen liegen in der Windows-Anmeldeinformationsverwaltung.";
+
+/* macOS: the keychain (/usr/bin/security) instead of the Secret Service. */
+"Couldn't start security: %@" = "security konnte nicht gestartet werden: %@";
+"The keychain didn't answer. Is the login keychain unlocked?%@" = "Der Schlüsselbund hat nicht geantwortet. Ist der Anmeldeschlüsselbund entsperrt?%@";

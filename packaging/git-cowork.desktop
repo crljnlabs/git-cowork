@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=git-cowork
+GenericName=Git Client
+Comment=Branches, history and worktrees, with a task board and code reviews in the repository
+Exec=/usr/lib/git-cowork/git-cowork %f
+Icon=git-cowork
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;branch;commit;worktree;review;task;
+StartupWMClass=git-cowork
+StartupNotify=true
