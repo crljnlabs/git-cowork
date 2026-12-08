@@ -3,6 +3,7 @@
 #   pwsh scripts/package-windows.ps1 [-Version 0.1.0] [-OutDir dist]
 #   -> OUTDIR\git-cowork-VERSION-windows-x86_64-setup.exe
 #      OUTDIR\git-cowork-VERSION-windows-x86_64.zip
+#      and a .sha256 for each
 #
 # Needs Rust (MSVC) and Inno Setup 6 (https://jrsoftware.org/isinfo.php, or
 # `winget install JRSoftware.InnoSetup`). Without Inno Setup only the .zip is
@@ -60,4 +61,9 @@ if ($iscc) {
 }
 
 Remove-Item -Recurse -Force $stage
-Get-ChildItem $out -Filter "$name*" | ForEach-Object { Write-Host "    $($_.Name)  $([math]::Round($_.Length / 1MB, 1)) MB" }
+# FILE.sha256 next to each, as sha256sum writes it ("HASH  NAME"); install.ps1 checks it.
+Get-ChildItem $out -Filter "$name*" | Where-Object { $_.Extension -ne ".sha256" } | ForEach-Object {
+    $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$($_.FullName).sha256", "$hash  $($_.Name)`n")
+    Write-Host "    $($_.Name)  $([math]::Round($_.Length / 1MB, 1)) MB"
+}

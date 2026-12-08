@@ -78,7 +78,7 @@ jobs:
           echo "APPIMAGETOOL=$PWD/squashfs-root/AppRun" >> "$GITHUB_ENV"
 
       - name: Package
-        run: scripts/package.sh "${{ steps.version.outputs.version }}" dist deb rpm appimage
+        run: scripts/package.sh "${{ steps.version.outputs.version }}" dist deb rpm appimage tar
 
       - name: Check
         run: |
@@ -88,6 +88,29 @@ jobs:
           file dist/*.AppImage
           # The highest glibc symbol version the app needs.
           objdump -T target/release/git-cowork | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1
+
+      - name: Install with install.sh
+        run: |
+          # The one-line install against these files, served like a release.
+          v="${{ steps.version.outputs.version }}"
+          srv="$RUNNER_TEMP/srv"
+          mkdir -p "$srv/v$v"
+          cp dist/*.tar.gz dist/*.tar.gz.sha256 "$srv/v$v/"
+          python3 -m http.server 18765 --bind 127.0.0.1 --directory "$srv" >/dev/null 2>&1 &
+          sleep 2
+          export GIT_COWORK_DOWNLOAD_BASE=http://127.0.0.1:18765 GIT_COWORK_VERSION="$v"
+          p="$HOME/.local"
+          bash install.sh
+          bash install.sh   # again: the update
+          test -x "$p/lib/git-cowork/git-cowork"
+          "$p/bin/git-cowork" --help | head -n3
+          grep -qx "Exec=\"$p/lib/git-cowork/git-cowork\" %f" "$p/share/applications/git-cowork.desktop"
+          desktop-file-validate "$p/share/applications/git-cowork.desktop"
+          test -f "$p/share/icons/hicolor/256x256/apps/git-cowork.png"
+          # A damaged download is refused.
+          f=$(basename dist/*.tar.gz)
+          echo "0000000000000000000000000000000000000000000000000000000000000000  $f" > "$srv/v$v/$f.sha256"
+          if bash install.sh; then echo "install.sh took a download with the wrong checksum"; exit 1; fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -136,22 +159,45 @@ jobs:
           foreach ($exe in "target\release\git-cowork.exe", "target\release\git-cowork-cli.exe") {
             if (Select-String -Path $exe -Pattern "VCRUNTIME140.dll" -SimpleMatch -Quiet) { throw "$exe needs VCRUNTIME140.dll" }
           }
-          $setup = Get-ChildItem dist -Filter "*-setup.exe" | Select-Object -First 1
-          if (-not $setup) { throw "no installer was made" }
-          # Silent install for this user, then the files and PATH it should leave.
-          $dir = "$env:RUNNER_TEMP\git-cowork-install"
-          Start-Process $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/NORESTART", "/DIR=$dir" -Wait
+
+      - name: Install with install.ps1
+        shell: pwsh
+        run: |
+          # The one-line install against these files, served like a release.
+          $v = "${{ steps.version.outputs.version }}"
+          $srv = "$env:RUNNER_TEMP\srv"
+          New-Item -ItemType Directory -Force "$srv\v$v" | Out-Null
+          Copy-Item dist\*-setup.exe, dist\*-setup.exe.sha256 "$srv\v$v\"
+          $server = Start-Process python -ArgumentList "-m", "http.server", "18765", "--bind", "127.0.0.1", "--directory", $srv -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+          $env:GIT_COWORK_DOWNLOAD_BASE = "http://127.0.0.1:18765"
+          $env:GIT_COWORK_VERSION = $v
+          # As people run it: Windows PowerShell 5.1, the script piped into iex.
+          powershell -NoProfile -Command "Get-Content -Raw install.ps1 | Invoke-Expression"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          $dir = "$env:LOCALAPPDATA\Programs\git-cowork"
           foreach ($f in "bin\git-cowork.exe", "lib\git-cowork\git-cowork.exe", "unins000.exe") {
             if (-not (Test-Path "$dir\$f")) { throw "installer left no $f" }
           }
-          $path = [Environment]::GetEnvironmentVariable("Path", "User")
-          if (-not ($path -split ";" -contains "$dir\bin")) { throw "installer didn't add $dir\bin to PATH" }
           & "$dir\bin\git-cowork.exe" --help | Select-Object -First 3
+          # Again: the update. PATH must still have the folder once.
+          powershell -NoProfile -Command "Get-Content -Raw install.ps1 | Invoke-Expression"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed the second time" }
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if (@($path -split ";" | Where-Object { $_ -eq "$dir\bin" }).Count -ne 1) { throw "PATH doesn't have $dir\bin exactly once: $path" }
+          # Uninstall: files and the PATH entry go.
           Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
-          Start-Sleep -Seconds 2
+          Start-Sleep -Seconds 3
           $path = [Environment]::GetEnvironmentVariable("Path", "User")
           if ($path -split ";" -contains "$dir\bin") { throw "uninstaller left $dir\bin on PATH" }
           if (Test-Path "$dir\lib\git-cowork\git-cowork.exe") { throw "uninstaller left the app" }
+          # A damaged download is refused.
+          $f = (Get-ChildItem dist -Filter "*-setup.exe").Name
+          Set-Content "$srv\v$v\$f.sha256" ("0" * 64 + "  $f")
+          powershell -NoProfile -Command "Get-Content -Raw install.ps1 | Invoke-Expression"
+          if ($LASTEXITCODE -eq 0) { throw "install.ps1 took a download with the wrong checksum" }
+          Stop-Process $server
+          exit 0
 
       - uses: actions/upload-artifact@v4
         with:
@@ -169,14 +215,23 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS
-
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # How to install, as in the Mac app's releases. Each file has a
+          # FILE.sha256; the macOS .dmg is added from a Mac (scripts/package-mac.sh --upload).
+          cat > notes.md <<EOF
+          Install or update with one line:
+
+          - Linux (x86_64) and macOS (Apple Silicon), in a terminal:
+            \`curl -fsSL https://raw.githubusercontent.com/${GH_REPO}/main/install.sh | bash\`
+          - Windows, in PowerShell:
+            \`irm https://raw.githubusercontent.com/${GH_REPO}/main/install.ps1 | iex\`
+
+          Or a package below: .deb, .rpm, AppImage, the Windows setup .exe or .zip.
+          EOF
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --prerelease
+            || gh release create "$GITHUB_REF_NAME" --title "git-cowork-linux ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes --prerelease
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber

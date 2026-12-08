@@ -3,7 +3,7 @@
 # with a Developer ID and notarized by Apple, so it opens without a warning
 # on any Mac (offline too: the ticket is stapled to it).
 #
-#   scripts/package-mac.sh [VERSION] [OUTDIR] [--no-notarize]
+#   scripts/package-mac.sh [VERSION] [OUTDIR] [--no-notarize] [--upload]
 #   -> OUTDIR/git-cowork-linux-VERSION-macos-ARCH.dmg and .dmg.sha256
 #
 # VERSION defaults to crates/app/Cargo.toml's, OUTDIR to dist.
@@ -20,16 +20,22 @@
 #
 # --no-notarize: signed with the Developer ID but not sent to Apple. Fine for
 # a test on this Mac, not for a download (Gatekeeper warns).
+#
+# --upload: adds the .dmg and its .sha256 to the GitHub release vVERSION,
+# which the Packages workflow made for the tag (install.sh downloads it from
+# there). Needs `gh`, signed in.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 [ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 1; }
 
 notarize=1
+upload=0
 args=()
 for a in "$@"; do
   case $a in
     --no-notarize) notarize=0 ;;
+    --upload) upload=1 ;;
     -*) echo "unknown option $a" >&2; exit 2 ;;
     *) args+=("$a") ;;
   esac
@@ -38,6 +44,7 @@ version="${args[0]:-$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml 
 version="${version#v}"
 out="${args[1]:-dist}"
 arch="$(uname -m)"
+[ $upload = 0 ] || [ $notarize = 1 ] || { echo "--upload needs notarization: a download others get must open without a warning" >&2; exit 2; }
 
 say() { printf '==> %s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -115,4 +122,8 @@ else
 fi
 
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+if [ $upload = 1 ]; then
+  say "Uploading to the release v$version"
+  gh release upload "v$version" "$dmg" "$dmg.sha256" --clobber
+fi
 say "Done: $dmg"
