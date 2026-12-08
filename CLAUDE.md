@@ -15,6 +15,7 @@ data in `refs/cowork/main`.
 | `crates/app` | The GPUI app. Theme values in `theme.rs` come from `Theme.swift` / `GraphStyle.swift`. |
 | `scripts/demo-repo.sh DIR` | Builds the demo repository of the Mac screenshots (`docs/images/history.webp`). |
 | `scripts/snapshot.sh OUT.png [--scale 2] [--size WxH] -- ARGS` | Screenshot of the app in a hidden KWin. Opens nothing on the desktop. |
+| `scripts/build-mac-app.sh` | macOS only: `dist/git-cowork-linux.app`, to try the port on a Mac. |
 | `SYNC.md` | Which Mac commit was last compared, and what is ported. |
 
 ## Commands
