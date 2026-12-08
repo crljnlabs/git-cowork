@@ -6,7 +6,7 @@
 # Downloads the setup .exe, checks its checksum and runs it for this user
 # (no administrator): %LOCALAPPDATA%\Programs\git-cowork, a Start menu entry,
 # and `git cowork` on PATH. Downloaded this way, not in a browser, Windows
-# doesn't mark the file, so SmartScreen doesn't stop the unsigned installer.
+# doesn't mark the file, so SmartScreen shouldn't stop the unsigned installer.
 # Running the same line again updates.
 #
 # Optional settings (environment variables):

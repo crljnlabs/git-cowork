@@ -62,6 +62,11 @@ jobs:
         id: version
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            # Settings shows the Cargo version: it has to be the tag's.
+            for c in crates/app/Cargo.toml crates/cli/Cargo.toml; do
+              v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$c" | head -n1)
+              [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match $c version $v"; exit 1; }
+            done
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -n1)
@@ -96,12 +101,13 @@ jobs:
           srv="$RUNNER_TEMP/srv"
           mkdir -p "$srv/v$v"
           cp dist/*.tar.gz dist/*.tar.gz.sha256 "$srv/v$v/"
-          python3 -m http.server 18765 --bind 127.0.0.1 --directory "$srv" >/dev/null 2>&1 &
+          printf '[{"tag_name":"v%s"}]' "$v" > "$srv/releases"
+          python3 scripts/serve-release.py "$srv" >/dev/null 2>&1 &
           sleep 2
-          export GIT_COWORK_DOWNLOAD_BASE=http://127.0.0.1:18765 GIT_COWORK_VERSION="$v"
+          export GIT_COWORK_DOWNLOAD_BASE=http://127.0.0.1:18765 GIT_COWORK_API_BASE=http://127.0.0.1:18765
           p="$HOME/.local"
-          bash install.sh
-          bash install.sh   # again: the update
+          bash install.sh   # the newest release, from the list
+          GIT_COWORK_VERSION="$v" bash install.sh   # again, by version: the update
           test -x "$p/lib/git-cowork/git-cowork"
           "$p/bin/git-cowork" --help | head -n3
           grep -qx "Exec=\"$p/lib/git-cowork/git-cowork\" %f" "$p/share/applications/git-cowork.desktop"
@@ -134,6 +140,11 @@ jobs:
         shell: bash
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            # Settings shows the Cargo version: it has to be the tag's.
+            for c in crates/app/Cargo.toml crates/cli/Cargo.toml; do
+              v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$c" | head -n1)
+              [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match $c version $v"; exit 1; }
+            done
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -n1)
@@ -157,6 +168,8 @@ jobs:
           # The C runtime is linked in (.cargo/config.toml): a fresh Windows
           # has no VCRUNTIME140.dll.
           foreach ($exe in "target\release\git-cowork.exe", "target\release\git-cowork-cli.exe") {
+            # The search sees import names at all: KERNEL32.dll every program has.
+            if (-not (Select-String -Path $exe -Pattern "KERNEL32.dll" -SimpleMatch -Quiet)) { throw "the import check can't read $exe" }
             if (Select-String -Path $exe -Pattern "VCRUNTIME140.dll" -SimpleMatch -Quiet) { throw "$exe needs VCRUNTIME140.dll" }
           }
 
@@ -168,13 +181,16 @@ jobs:
           $srv = "$env:RUNNER_TEMP\srv"
           New-Item -ItemType Directory -Force "$srv\v$v" | Out-Null
           Copy-Item dist\*-setup.exe, dist\*-setup.exe.sha256 "$srv\v$v\"
-          $server = Start-Process python -ArgumentList "-m", "http.server", "18765", "--bind", "127.0.0.1", "--directory", $srv -PassThru -WindowStyle Hidden
+          Set-Content "$srv\releases" "[{`"tag_name`":`"v$v`"}]"
+          $server = Start-Process python -ArgumentList "scripts\serve-release.py", $srv -PassThru -WindowStyle Hidden
           Start-Sleep -Seconds 3
           $env:GIT_COWORK_DOWNLOAD_BASE = "http://127.0.0.1:18765"
-          $env:GIT_COWORK_VERSION = $v
-          # As people run it: Windows PowerShell 5.1, the script piped into iex.
+          $env:GIT_COWORK_API_BASE = "http://127.0.0.1:18765"
+          # As people run it: Windows PowerShell 5.1, the script piped into iex,
+          # the newest release from the list.
           powershell -NoProfile -Command "Get-Content -Raw install.ps1 | Invoke-Expression"
           if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          $env:GIT_COWORK_VERSION = $v
           $dir = "$env:LOCALAPPDATA\Programs\git-cowork"
           foreach ($f in "bin\git-cowork.exe", "lib\git-cowork\git-cowork.exe", "unins000.exe") {
             if (-not (Test-Path "$dir\$f")) { throw "installer left no $f" }

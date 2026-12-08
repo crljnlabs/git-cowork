@@ -16,8 +16,8 @@ git submodule update --init
 ## Install
 
 One line, as for the Mac app: it downloads the newest release, checks its
-checksum and installs the app and the `git cowork` command, without root or
-administrator. Running it again updates.
+checksum and installs the app (on Linux and Windows also the `git cowork`
+command), without root or administrator. Running it again updates.
 
 ```bash
 # Linux (x86_64) and macOS (Apple Silicon), in a terminal
@@ -83,11 +83,14 @@ can also be started from Actions.
 
 ### Release
 
-1. Tag the version: `git tag -s v0.1.0 && git push origin v0.1.0`. The
+1. Set the version in `crates/app/Cargo.toml` and `crates/cli/Cargo.toml`
+   (Settings shows it; the workflow refuses a tag that differs) and merge.
+2. Tag it: `git tag -s v0.1.0 && git push origin v0.1.0`. The
    `Packages` workflow builds and tests the Linux and Windows files, tries
    `install.sh` and `install.ps1` on them, and makes the release.
-2. On a Mac with the Developer ID certificate: `scripts/package-mac.sh 0.1.0
+3. On a Mac with the Developer ID certificate: `scripts/package-mac.sh 0.1.0
    --upload` adds the notarized `.dmg` to it.
 
 The Windows installer isn't signed: a browser download gets one SmartScreen
-warning ("More info" › "Run anyway"); `install.ps1` doesn't.
+warning ("More info" › "Run anyway"). With `install.ps1` there should be
+none, since Windows marks only browser downloads (not seen on a real PC yet).
