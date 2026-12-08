@@ -88,7 +88,12 @@ fn remove_files(path: &str) {
 }
 
 fn machine_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "Linux".into())
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| if cfg!(windows) { "Windows" } else { "Linux" }.into())
 }
 
 /// SSHKeys.create: returns the private key's path once the host has the
