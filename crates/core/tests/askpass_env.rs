@@ -2,6 +2,8 @@
 //! git-cowork's own askpass reads the keyring and asks nobody, so it must
 //! stay; the person's previous askpass must not be passed on then. Its own
 //! test binary: the network hook is set once per process.
+//! Unix only: the stand-in ssh is a shell script.
+#![cfg(unix)]
 
 use std::path::Path;
 

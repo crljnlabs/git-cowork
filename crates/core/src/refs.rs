@@ -81,7 +81,8 @@ mod tests {
 
     #[test]
     fn suggests_sibling_folder() {
-        assert_eq!(suggest_worktree_path(Path::new("/src/app"), "feat/x"), "/src/app-feat-x");
+        // Joined the platform's way: "/src\\app-feat-x" on Windows.
+        assert_eq!(suggest_worktree_path(Path::new("/src/app"), "feat/x"), Path::new("/src").join("app-feat-x").to_string_lossy());
     }
 
     #[test]

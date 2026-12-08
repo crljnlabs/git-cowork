@@ -545,15 +545,16 @@ mod tests {
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
         let st = WorkingStatus::load(&dir);
         let rec = discard_with_undo(&dir, &st.all(), &st).unwrap().expect("snapshot");
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1\n");
+        // Git for Windows checks out with CRLF (core.autocrlf in its system config).
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n"), "1\n");
         assert!(!dir.join("new.txt").exists());
         // The index was not touched by the snapshot.
         assert!(WorkingStatus::load(&dir).is_clean());
         let cx = UndoContext { head: HeadState::of(&WorkingStatus::load(&dir)), changes: change_keys(&WorkingStatus::load(&dir)), ..Default::default() };
         let check = rec.check(&cx);
         run_undo(&dir, check.commands().unwrap()).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
-        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap().replace("\r\n", "\n"), "edited\n");
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap().replace("\r\n", "\n"), "new\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

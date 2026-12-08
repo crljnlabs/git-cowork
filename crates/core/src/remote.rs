@@ -162,7 +162,8 @@ mod tests {
         g(&a, &["commit", "-qam", "two"]);
         push(&a, false).unwrap();
         assert_eq!(pull_catching_up(&b).unwrap(), PullResult::Done);
-        assert_eq!(std::fs::read_to_string(b.join("x.txt")).unwrap(), "2\n");
+        // Git for Windows checks out with CRLF (core.autocrlf in its system config).
+        assert_eq!(std::fs::read_to_string(b.join("x.txt")).unwrap().replace("\r\n", "\n"), "2\n");
         // Both sides move: diverged.
         std::fs::write(a.join("a.txt"), "a\n").unwrap();
         g(&a, &["add", "."]);

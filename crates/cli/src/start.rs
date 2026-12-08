@@ -191,7 +191,9 @@ mod tests {
         assert_eq!(r.remote, strs(&["origin/main"]));
         assert_eq!(r.remote_defaults.get("origin").map(String::as_str), Some("main"));
         let cwd = std::path::Path::new("/src/app/sub");
-        assert_eq!(standardize("../wt/./x", cwd), "/src/app/wt/x");
-        assert_eq!(standardize("/abs/../y", cwd), "/y");
+        // Joined the platform's way ("\\" on Windows).
+        let joined = |parts: &[&str]| parts.iter().collect::<std::path::PathBuf>().to_string_lossy().into_owned();
+        assert_eq!(standardize("../wt/./x", cwd), joined(&["/", "src", "app", "wt", "x"]));
+        assert_eq!(standardize("/abs/../y", cwd), joined(&["/", "y"]));
     }
 }

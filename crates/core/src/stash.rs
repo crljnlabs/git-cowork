@@ -232,7 +232,8 @@ mod tests {
         assert_eq!(c.source(&c.files[1]).1, None);
         pop(&dir, None).unwrap();
         assert!(load(&dir).is_empty());
-        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "n\n");
+        // Git for Windows checks out with CRLF (core.autocrlf in its system config).
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap().replace("\r\n", "\n"), "n\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
