@@ -1157,6 +1157,7 @@ pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(520.), px(720.).min(room)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // macOS keeps AppKit's title bar here, as the Mac's Settings window.
         titlebar: Some(TitlebarOptions { title: Some(tr("git-cowork Settings").into()), ..Default::default() }),
         app_id: Some("git-cowork".into()),
         ..Default::default()

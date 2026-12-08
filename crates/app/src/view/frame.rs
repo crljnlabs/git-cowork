@@ -1,12 +1,17 @@
-//! The window frame on desktops that leave it to the application (GNOME
-//! and other Wayland compositors without server-side decorations): a
-//! shadow, rounded corners, edges to resize from, and the window buttons in
-//! the tab strip, which also moves the window. Where the desktop draws the
-//! frame (KDE, X11 window managers), nothing here changes the window.
+//! The window's frame and title bar. The Mac app has its repo tabs in the
+//! title row (RepoTabBar.swift, WindowChrome.swift), and so does this one:
 //!
-//! The Mac app gets all this from AppKit. Built like gpui-component's
-//! `window_border` and `TitleBar` (from Zed's window_shadow example), in the
-//! app's own colors.
+//! - Linux, on desktops that leave the frame to the application (GNOME and
+//!   other Wayland compositors without server-side decorations): a shadow,
+//!   rounded corners, edges to resize from, and the window buttons in the
+//!   tab strip, which also moves the window. Where the desktop draws the
+//!   frame (KDE, X11 window managers), nothing here changes the window.
+//! - macOS: a tab window's title bar is drawn through ([`titlebar`]); the
+//!   traffic lights sit where macOS 27 puts them, over the tab strip, which
+//!   leaves room for them and moves the window.
+//!
+//! Built like gpui-component's `window_border` and `TitleBar` (from Zed's
+//! window_shadow example), in the app's own colors.
 
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -23,11 +28,45 @@ const GRIP: f32 = 4.;
 /// A window button: round, as GNOME's (Adwaita) are.
 const BUTTON: f32 = 22.;
 const BUTTON_GAP: f32 = 8.;
+/// macOS: the title row's height. The Mac app keeps AppKit's title bar and
+/// centers its tab strip on the traffic lights (RepoTabs.install). Measured
+/// on macOS 27.2: the bar is 32 high, its 14 pt buttons 9 pt apart and 9 pt
+/// from the left and top edges.
+pub const MAC_TITLE_ROW: f32 = 32.;
+/// Where the close button goes: pinned to that place, so a system that puts
+/// it elsewhere still centers it on the strip.
+const TRAFFIC_LIGHTS: f32 = 9.;
+/// The zoom button's trailing edge: 9 + 3 × 14 + 2 × 9 (measured on 27.2;
+/// AppKit keeps its own spacing between the buttons).
+const TRAFFIC_LIGHTS_END: f32 = 69.;
+/// The first tab starts this far right of the zoom button
+/// (RepoTabs.install: `zoom.trailingAnchor` + `Theme.Space.l`).
+const AFTER_TRAFFIC_LIGHTS: f32 = 12.;
 
 thread_local! {
     /// The window whose title bar was pressed and not yet moved: kept apart
     /// from the elements, which are built anew between press and move.
     static PRESSED: std::cell::Cell<Option<WindowId>> = const { std::cell::Cell::new(None) };
+}
+
+/// A tab window's title bar: on macOS drawn through, so the tab strip lies
+/// in the title row next to the traffic lights (WindowChrome.configure:
+/// `titleVisibility = .hidden`, tabs in the title row). The title still
+/// names the window in the Window menu and Mission Control.
+pub fn titlebar(title: impl Into<SharedString>) -> TitlebarOptions {
+    let mac = cfg!(target_os = "macos");
+    TitlebarOptions {
+        title: Some(title.into()),
+        appears_transparent: mac,
+        traffic_light_position: mac.then(|| point(px(TRAFFIC_LIGHTS), px(TRAFFIC_LIGHTS))),
+    }
+}
+
+/// macOS: the room the traffic lights take at the left of a title bar drawn
+/// through, before the tab row's own inset; None in full screen, where
+/// AppKit takes them away with the title bar.
+fn traffic_lights(window: &Window) -> Option<f32> {
+    (cfg!(target_os = "macos") && !window.is_fullscreen()).then_some(TRAFFIC_LIGHTS_END + AFTER_TRAFFIC_LIGHTS - super::tabs::ROW_INSET)
 }
 
 /// The tiling of a window whose frame is ours to draw, None when the
@@ -197,6 +236,9 @@ fn default_layout() -> WindowButtonLayout {
 
 /// The width the window buttons take on both sides of the tab strip.
 pub fn buttons_width(window: &Window, cx: &App) -> f32 {
+    if let Some(w) = traffic_lights(window) {
+        return w;
+    }
     if client(window).is_none() {
         return 0.;
     }
@@ -205,8 +247,12 @@ pub fn buttons_width(window: &Window, cx: &App) -> f32 {
 }
 
 /// A title bar's window buttons on one side, or nothing when the desktop
-/// draws its own.
+/// draws its own. On macOS the room the traffic lights take, on the left:
+/// only for a title bar drawn through ([`titlebar`]).
 pub fn window_buttons(left: bool, p: &Palette, window: &Window, cx: &App) -> Option<AnyElement> {
+    if let Some(w) = traffic_lights(window) {
+        return left.then(|| div().flex_none().w(px(w)).h_full().into_any_element());
+    }
     client(window)?;
     let list = buttons(left, window, cx);
     if list.is_empty() {
@@ -260,10 +306,12 @@ pub fn window_buttons(left: bool, p: &Palette, window: &Window, cx: &App) -> Opt
 }
 
 /// Pressing a title bar and moving the mouse moves the window, a double
-/// click maximizes it, the right button opens the window menu. A control
-/// that took the press calls `prevent_default` to keep it.
+/// click maximizes it (on macOS: what System Settings › Desktop & Dock asks,
+/// as WindowDragArea in RepoTabBar.swift), the right button opens the window
+/// menu (Linux). A control that took the press calls `prevent_default` to
+/// keep it.
 pub fn title_bar<E: InteractiveElement + StatefulInteractiveElement + IntoElement>(bar: E, window: &Window) -> E {
-    if client(window).is_none() {
+    if client(window).is_none() && traffic_lights(window).is_none() {
         return bar;
     }
     bar.on_mouse_down(MouseButton::Left, move |ev, window, _| {
@@ -273,7 +321,11 @@ pub fn title_bar<E: InteractiveElement + StatefulInteractiveElement + IntoElemen
         let id = window.window_handle().window_id();
         if ev.click_count == 2 {
             PRESSED.with(|p| p.set(None));
-            window.zoom_window();
+            if cfg!(target_os = "macos") {
+                window.titlebar_double_click();
+            } else {
+                window.zoom_window();
+            }
         } else {
             PRESSED.with(|p| p.set(Some(id)));
         }

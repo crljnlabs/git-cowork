@@ -59,9 +59,10 @@ pub fn bind_tab_keys(cx: &mut App) {
 }
 
 /// The strip's height and a tab's (RepoTabStrip.height / tabHeight), measured on 01.
-pub const STRIP: f32 = 28.;
+/// On macOS the strip is the title row, as high as AppKit's title bar.
+pub const STRIP: f32 = if cfg!(target_os = "macos") { super::frame::MAC_TITLE_ROW } else { 28. };
 /// Padding before the first tab.
-const ROW_INSET: f32 = 8.;
+pub(super) const ROW_INSET: f32 = 8.;
 const TAB_HEIGHT: f32 = 24.;
 const TAB_MIN: f32 = 72.;
 const TAB_MAX: f32 = 220.;
@@ -1168,7 +1169,7 @@ pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<b
     let title = format!("{} — git-cowork", repo.name);
     let options = WindowOptions {
         window_bounds: Some(initial_bounds(window_size, cx)),
-        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        titlebar: Some(super::frame::titlebar(title)),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
         ..Default::default()
@@ -1182,7 +1183,7 @@ pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<b
 pub fn open_session_window(session: git_cowork_core::session::Session, force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(initial_bounds(window_size, cx)),
-        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        titlebar: Some(super::frame::titlebar("git-cowork")),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
         ..Default::default()
@@ -1196,7 +1197,7 @@ pub fn open_session_window(session: git_cowork_core::session::Session, force_dar
 pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(initial_bounds(window_size, cx)),
-        titlebar: Some(TitlebarOptions { title: Some("git-cowork".into()), ..Default::default() }),
+        titlebar: Some(super::frame::titlebar("git-cowork")),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
         ..Default::default()
