@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds release packages from an existing `cargo build --release`:
 #
-#   scripts/package.sh VERSION OUTDIR [deb] [rpm] [appimage]
+#   scripts/package.sh VERSION OUTDIR [deb] [rpm] [appimage] [tar]
+#
+# Each package gets a FILE.sha256 next to it, which install.sh checks.
 #
 # The same layout as packaging/aur/PKGBUILD: `git-cowork` on PATH is the
 # command line tool (so `git cowork list` works, `git cowork open` starts the
@@ -11,12 +13,14 @@
 # APPIMAGETOOL=/path) for appimage. Binaries come from target/release, or
 # from TARGET_DIR. Nothing outside OUTDIR and a temporary folder is written.
 set -euo pipefail
+# Failures inside $(…) stop the script too (each package is built in one).
+shopt -s inherit_errexit
 
-version=${1:?usage: scripts/package.sh VERSION OUTDIR [deb] [rpm] [appimage]}
-out=${2:?usage: scripts/package.sh VERSION OUTDIR [deb] [rpm] [appimage]}
+version=${1:?usage: scripts/package.sh VERSION OUTDIR [deb] [rpm] [appimage] [tar]}
+out=${2:?usage: scripts/package.sh VERSION OUTDIR [deb] [rpm] [appimage] [tar]}
 shift 2
 kinds=("$@")
-[ ${#kinds[@]} -eq 0 ] && kinds=(deb rpm appimage)
+[ ${#kinds[@]} -eq 0 ] && kinds=(deb rpm appimage tar)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 bin=${TARGET_DIR:-$root/target/release}
@@ -154,11 +158,25 @@ EOF
   echo "$out/git-cowork-$version-$arch.AppImage"
 }
 
+# For install.sh: the tree under one folder, unpacked into ~/.local
+# (bin/, lib/git-cowork/, share/). Its version is the tag's, as given.
+tarball() {
+  local name="git-cowork-$version-linux-$arch" d=$work/tar
+  stage "$d/stage"
+  mkdir -p "$d/$name"
+  cp -a "$d/stage/usr/." "$d/$name/"
+  tar -C "$d" --owner=0 --group=0 -czf "$out/$name.tar.gz" "$name"
+  echo "$out/$name.tar.gz"
+}
+
 for k in "${kinds[@]}"; do
   case $k in
-    deb) deb ;;
-    rpm) rpm ;;
-    appimage) appimage ;;
+    deb) f=$(deb | tail -n1) ;;
+    rpm) f=$(rpm | tail -n1) ;;
+    appimage) f=$(appimage | tail -n1) ;;
+    tar) f=$(tarball | tail -n1) ;;
     *) echo "unknown package kind: $k" >&2; exit 1 ;;
   esac
+  (cd "$out" && sha256sum "$(basename "$f")" > "$(basename "$f").sha256")
+  echo "$f"
 done

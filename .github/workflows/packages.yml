@@ -1,10 +1,14 @@
-# Builds .deb, .rpm and AppImage on Ubuntu 22.04, so the binaries need
-# glibc 2.35 at most (Debian 12, Ubuntu 22.04, Fedora 36+, RHEL/Alma 10 and
-# newer run them). A local build on a rolling distribution needs its newer
-# glibc and doesn't start elsewhere.
+# Builds the installers:
+#   Linux    .deb, .rpm and AppImage on Ubuntu 22.04, so the binaries need
+#            glibc 2.35 at most (Debian 12, Ubuntu 22.04, Fedora 36+,
+#            RHEL/Alma 10 and newer run them). A local build on a rolling
+#            distribution needs its newer glibc and doesn't start elsewhere.
+#   Windows  setup .exe (Inno Setup) and a portable .zip, not signed.
+#   macOS    not here: scripts/package-mac.sh signs and notarizes on a Mac
+#            with the Developer ID, then `gh release upload TAG dist/*.dmg*`.
 #
 # Runs when started by hand (Actions > Packages > Run workflow) and for a
-# tag v*, which also attaches the packages to a GitHub release.
+# tag v*, which also attaches the packages and SHA256SUMS to a GitHub release.
 name: Packages
 
 on:
@@ -16,7 +20,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  linux:
     # x86_64 only: GitHub's arm64 runners are only sure to exist for
     # public repositories.
     runs-on: ubuntu-22.04
@@ -58,6 +62,11 @@ jobs:
         id: version
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            # Settings shows the Cargo version: it has to be the tag's.
+            for c in crates/app/Cargo.toml crates/cli/Cargo.toml; do
+              v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$c" | head -n1)
+              [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match $c version $v"; exit 1; }
+            done
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
             v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -n1)
@@ -74,7 +83,7 @@ jobs:
           echo "APPIMAGETOOL=$PWD/squashfs-root/AppRun" >> "$GITHUB_ENV"
 
       - name: Package
-        run: scripts/package.sh "${{ steps.version.outputs.version }}" dist deb rpm appimage
+        run: scripts/package.sh "${{ steps.version.outputs.version }}" dist deb rpm appimage tar
 
       - name: Check
         run: |
@@ -85,16 +94,160 @@ jobs:
           # The highest glibc symbol version the app needs.
           objdump -T target/release/git-cowork | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1
 
+      - name: Install with install.sh
+        run: |
+          # The one-line install against these files, served like a release.
+          v="${{ steps.version.outputs.version }}"
+          srv="$RUNNER_TEMP/srv"
+          mkdir -p "$srv/v$v"
+          cp dist/*.tar.gz dist/*.tar.gz.sha256 "$srv/v$v/"
+          printf '[{"tag_name":"v%s"}]' "$v" > "$srv/releases"
+          python3 scripts/serve-release.py "$srv" >/dev/null 2>&1 &
+          sleep 2
+          export GIT_COWORK_DOWNLOAD_BASE=http://127.0.0.1:18765 GIT_COWORK_API_BASE=http://127.0.0.1:18765
+          p="$HOME/.local"
+          bash install.sh   # the newest release, from the list
+          GIT_COWORK_VERSION="$v" bash install.sh   # again, by version: the update
+          test -x "$p/lib/git-cowork/git-cowork"
+          "$p/bin/git-cowork" --help | head -n3
+          grep -qx "Exec=\"$p/lib/git-cowork/git-cowork\" %f" "$p/share/applications/git-cowork.desktop"
+          desktop-file-validate "$p/share/applications/git-cowork.desktop"
+          test -f "$p/share/icons/hicolor/256x256/apps/git-cowork.png"
+          # A damaged download is refused.
+          f=$(basename dist/*.tar.gz)
+          echo "0000000000000000000000000000000000000000000000000000000000000000  $f" > "$srv/v$v/$f.sha256"
+          if bash install.sh; then echo "install.sh took a download with the wrong checksum"; exit 1; fi
+
       - uses: actions/upload-artifact@v4
         with:
-          name: packages-x86_64
+          name: packages-linux-x86_64
           path: dist/*
 
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            # Settings shows the Cargo version: it has to be the tag's.
+            for c in crates/app/Cargo.toml crates/cli/Cargo.toml; do
+              v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$c" | head -n1)
+              [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME doesn't match $c version $v"; exit 1; }
+            done
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -n1)
+            echo "version=$v-dev.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Package
+        shell: pwsh
+        run: scripts/package-windows.ps1 -Version "${{ steps.version.outputs.version }}" -OutDir dist
+
+      - name: Check
+        shell: pwsh
+        run: |
+          # The C runtime is linked in (.cargo/config.toml): a fresh Windows
+          # has no VCRUNTIME140.dll.
+          foreach ($exe in "target\release\git-cowork.exe", "target\release\git-cowork-cli.exe") {
+            # The search sees import names at all: KERNEL32.dll every program has.
+            if (-not (Select-String -Path $exe -Pattern "KERNEL32.dll" -SimpleMatch -Quiet)) { throw "the import check can't read $exe" }
+            if (Select-String -Path $exe -Pattern "VCRUNTIME140.dll" -SimpleMatch -Quiet) { throw "$exe needs VCRUNTIME140.dll" }
+          }
+
+      - name: Install with install.ps1
+        shell: pwsh
+        run: |
+          # The one-line install against these files, served like a release.
+          $v = "${{ steps.version.outputs.version }}"
+          $srv = "$env:RUNNER_TEMP\srv"
+          New-Item -ItemType Directory -Force "$srv\v$v" | Out-Null
+          Copy-Item dist\*-setup.exe, dist\*-setup.exe.sha256 "$srv\v$v\"
+          Set-Content "$srv\releases" "[{`"tag_name`":`"v$v`"}]"
+          $server = Start-Process python -ArgumentList "scripts\serve-release.py", $srv -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+          $env:GIT_COWORK_DOWNLOAD_BASE = "http://127.0.0.1:18765"
+          $env:GIT_COWORK_API_BASE = "http://127.0.0.1:18765"
+          # As people run it: Windows PowerShell 5.1, the script piped into iex,
+          # the newest release from the list.
+          powershell -NoProfile -Command "Get-Content -Raw install.ps1 | Invoke-Expression"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed" }
+          $env:GIT_COWORK_VERSION = $v
+          $dir = "$env:LOCALAPPDATA\Programs\git-cowork"
+          foreach ($f in "bin\git-cowork.exe", "lib\git-cowork\git-cowork.exe", "unins000.exe") {
+            if (-not (Test-Path "$dir\$f")) { throw "installer left no $f" }
+          }
+          & "$dir\bin\git-cowork.exe" --help | Select-Object -First 3
+          # Again: the update. PATH must still have the folder once.
+          powershell -NoProfile -Command "Get-Content -Raw install.ps1 | Invoke-Expression"
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed the second time" }
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if (@($path -split ";" | Where-Object { $_ -eq "$dir\bin" }).Count -ne 1) { throw "PATH doesn't have $dir\bin exactly once: $path" }
+          # Uninstall: files and the PATH entry go.
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          Start-Sleep -Seconds 3
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($path -split ";" -contains "$dir\bin") { throw "uninstaller left $dir\bin on PATH" }
+          if (Test-Path "$dir\lib\git-cowork\git-cowork.exe") { throw "uninstaller left the app" }
+          # A damaged download is refused.
+          $f = (Get-ChildItem dist -Filter "*-setup.exe").Name
+          Set-Content "$srv\v$v\$f.sha256" ("0" * 64 + "  $f")
+          powershell -NoProfile -Command "Get-Content -Raw install.ps1 | Invoke-Expression"
+          if ($LASTEXITCODE -eq 0) { throw "install.ps1 took a download with the wrong checksum" }
+          Stop-Process $server
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-windows-x86_64
+          path: dist/*
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
       - name: Release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          # How to install, as in the Mac app's releases. Each file has a
+          # FILE.sha256; the macOS .dmg is added from a Mac (scripts/package-mac.sh --upload).
+          cat > notes.md <<EOF
+          Install or update with one line:
+
+          - Linux (x86_64) and macOS (Apple Silicon), in a terminal:
+            \`curl -fsSL https://raw.githubusercontent.com/${GH_REPO}/main/install.sh | bash\`
+          - Windows, in PowerShell:
+            \`irm https://raw.githubusercontent.com/${GH_REPO}/main/install.ps1 | iex\`
+
+          Or a package below: .deb, .rpm, AppImage, the Windows setup .exe or .zip.
+          EOF
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --prerelease
+            || gh release create "$GITHUB_REF_NAME" --title "git-cowork-linux ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes --prerelease
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber

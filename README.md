@@ -15,10 +15,36 @@ git submodule update --init
 
 ## Install
 
-There is no release yet. The `Packages` workflow builds x86_64 packages
-for one: a `.deb` (Debian 12, Ubuntu 22.04 and newer), an `.rpm` (Fedora)
-and an AppImage. They are built on Ubuntu 22.04 and need glibc 2.35 or
-newer. On Arch, `packaging/aur/PKGBUILD` builds the newest commit.
+One line, as for the Mac app: it downloads the newest release, checks its
+checksum and installs the app (on Linux and Windows also the `git cowork`
+command), without root or administrator. Running it again updates.
+
+```bash
+# Linux (x86_64) and macOS (Apple Silicon), in a terminal
+curl -fsSL https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.sh | bash
+```
+
+```powershell
+# Windows, in PowerShell
+irm https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.ps1 | iex
+```
+
+- **Linux**: into `~/.local`: the app in `lib/git-cowork`, `git cowork` in
+  `bin`, a menu entry and icons. Needs glibc 2.35 or newer (Debian 12,
+  Ubuntu 22.04, Fedora 36 and newer).
+- **macOS**: `git-cowork-linux.app` in `/Applications` (or `~/Applications`),
+  signed and notarized. The Mac app itself is
+  [git-cowork](https://github.com/michael-smao/git-cowork); this is the port.
+- **Windows**: for your user in `%LOCALAPPDATA%\Programs\git-cowork`, with a
+  Start menu entry and `git cowork` on PATH. Remove it in Settings › Apps.
+
+`GIT_COWORK_VERSION=0.2.0` installs a specific release, `GIT_COWORK_PREFIX=DIR`
+(install.sh) another folder.
+
+Each release also has the files themselves: a `.deb`, an `.rpm`, an AppImage,
+the Windows setup `.exe` and a `.zip`, the macOS `.dmg`, each with a `.sha256`.
+On Arch, `packaging/aur/PKGBUILD` builds the newest commit. There is no
+release yet; see [Release](#release).
 
 `git cowork open [PATH]` starts the app; `git cowork` alone is a command line
 tool for the same tasks and reviews (`git cowork list`, `git cowork inbox`).
@@ -54,3 +80,17 @@ A local build needs the glibc of the machine it was built on. For packages
 that run on older systems, use the `Packages` workflow: a tag `v*` builds
 them and makes a release, and once the workflow is on the default branch it
 can also be started from Actions.
+
+### Release
+
+1. Set the version in `crates/app/Cargo.toml` and `crates/cli/Cargo.toml`
+   (Settings shows it; the workflow refuses a tag that differs) and merge.
+2. Tag it: `git tag -s v0.1.0 && git push origin v0.1.0`. The
+   `Packages` workflow builds and tests the Linux and Windows files, tries
+   `install.sh` and `install.ps1` on them, and makes the release.
+3. On a Mac with the Developer ID certificate: `scripts/package-mac.sh 0.1.0
+   --upload` adds the notarized `.dmg` to it.
+
+The Windows installer isn't signed: a browser download gets one SmartScreen
+warning ("More info" › "Run anyway"). With `install.ps1` there should be
+none, since Windows marks only browser downloads (not seen on a real PC yet).

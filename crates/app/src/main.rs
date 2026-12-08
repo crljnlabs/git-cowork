@@ -8,6 +8,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod external;
+#[cfg(target_os = "macos")]
+mod login_path;
 mod net;
 mod accounts;
 mod credentials;
@@ -36,6 +38,8 @@ fn main() {
     if ssh_keys::is_askpass() {
         std::process::exit(ssh_keys::askpass_main());
     }
+    #[cfg(target_os = "macos")]
+    login_path::apply();
     git_cowork_core::i18n::init(git_cowork_core::settings::current().language);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let force_dark = if args.iter().any(|a| a == "--dark") {

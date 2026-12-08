@@ -1,0 +1,66 @@
+#!/bin/bash
+# Builds dist/git-cowork-linux.app on macOS (release, this Mac's architecture)
+# and signs it ad-hoc, like the Mac app's Scripts/build-app.sh. Apps you
+# build yourself aren't quarantined, so it opens without a developer account.
+# For trying the port on a Mac; the native app stays the one to use there.
+# Its own bundle id, so macOS doesn't mix it up with the native git-cowork.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[ "$(uname -s)" = Darwin ] || { echo "macOS only"; exit 1; }
+
+APP="dist/git-cowork-linux.app"
+echo "→ Building release binary"
+cargo build --release -p git-cowork
+BIN="target/release/git-cowork"
+[ -x "$BIN" ] || { echo "Build failed"; exit 1; }
+
+echo "→ Assembling $APP"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/git-cowork"
+
+# VERSION from the caller (scripts/package-mac.sh), else Cargo.toml. The
+# bundle version takes digits and dots only: 0.2.0-beta.1 shows as 0.2.0.
+VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)}"
+VERSION="${VERSION#v}"
+VERSION="${VERSION%%-*}"
+BUILD="$(git describe --always --dirty --abbrev=7 --exclude '*' 2>/dev/null || echo unknown)"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>git-cowork-linux</string>
+  <key>CFBundleDisplayName</key><string>git-cowork-linux</string>
+  <key>CFBundleIdentifier</key><string>com.crljnlabs.git-cowork-linux</string>
+  <key>CFBundleExecutable</key><string>git-cowork</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>de</string></array>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$APP/Contents/Info.plist"
+
+# The icon from packaging/icons (largest is 512 px, so no 512@2x).
+echo "→ Making icon"
+ICONSET="target/AppIcon.iconset"
+rm -rf "$ICONSET"; mkdir -p "$ICONSET"
+SRC="packaging/icons/git-cowork-512.png"
+for s in 16 32 128 256; do
+  sips -z $s $s "$SRC" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s*2)) $((s*2)) "$SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+cp "$SRC" "$ICONSET/icon_512x512.png"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+echo "→ Signing (ad-hoc)"
+codesign --force --sign - --timestamp=none "$APP"
+echo "✓ Built $APP ($VERSION, $BUILD)"
