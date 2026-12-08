@@ -1,0 +1,291 @@
+//! The window frame on desktops that leave it to the application (GNOME
+//! and other Wayland compositors without server-side decorations): a
+//! shadow, rounded corners, edges to resize from, and the window buttons in
+//! the tab strip, which also moves the window. Where the desktop draws the
+//! frame (KDE, X11 window managers), nothing here changes the window.
+//!
+//! The Mac app gets all this from AppKit. Built like gpui-component's
+//! `window_border` and `TitleBar` (from Zed's window_shadow example), in the
+//! app's own colors.
+
+use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
+
+use crate::theme::{self, Palette, alpha};
+
+use super::icon;
+
+/// Room around the frame for its shadow, where the edges can also be grabbed.
+const SHADOW: f32 = 12.;
+const RADIUS: f32 = 10.;
+/// How far into the frame an edge can still be grabbed.
+const GRIP: f32 = 4.;
+/// A window button: round, as GNOME's (Adwaita) are.
+const BUTTON: f32 = 22.;
+const BUTTON_GAP: f32 = 8.;
+
+thread_local! {
+    /// The window whose title bar was pressed and not yet moved: kept apart
+    /// from the elements, which are built anew between press and move.
+    static PRESSED: std::cell::Cell<Option<WindowId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The tiling of a window whose frame is ours to draw, None when the
+/// desktop draws it.
+pub fn client(window: &Window) -> Option<Tiling> {
+    match window.window_decorations() {
+        Decorations::Client { tiling } => Some(tiling),
+        Decorations::Server => None,
+    }
+}
+
+/// The insets of the visible frame inside the window.
+fn insets(tiling: &Tiling) -> Edges<f32> {
+    Edges {
+        top: if tiling.top { 0. } else { SHADOW },
+        right: if tiling.right { 0. } else { SHADOW },
+        bottom: if tiling.bottom { 0. } else { SHADOW },
+        left: if tiling.left { 0. } else { SHADOW },
+    }
+}
+
+/// The width the frame takes from the window's content, left plus right.
+pub fn horizontal_inset(window: &Window) -> f32 {
+    client(window).map(|t| insets(&t)).map(|e| e.left + e.right).unwrap_or(0.)
+}
+
+/// Wraps a window's content in its frame. The element ids stay the same
+/// with and without one, so state keyed by them survives a change.
+pub fn frame(content: AnyElement, p: &Palette, window: &mut Window) -> AnyElement {
+    let Some(tiling) = client(window) else {
+        return div().id("window-frame").size_full().child(content).into_any_element();
+    };
+    // Set even when tiled on all sides: the platform sizes the window by it.
+    window.set_client_inset(px(SHADOW));
+    let e = insets(&tiling);
+    let round = |a: bool, b: bool| if a || b { px(0.) } else { px(RADIUS) };
+    let (tl, tr, bl, br) =
+        (round(tiling.top, tiling.left), round(tiling.top, tiling.right), round(tiling.bottom, tiling.left), round(tiling.bottom, tiling.right));
+    window.set_client_corner_radii(Corners { top_left: tl, top_right: tr, bottom_left: bl, bottom_right: br });
+    let active = window.is_window_active();
+    let resizable = window.is_resizable();
+    let size = window.viewport_size();
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    div()
+        .id("window-frame")
+        .size_full()
+        .relative()
+        .bg(gpui::transparent_black())
+        .pt(px(e.top))
+        .pr(px(e.right))
+        .pb(px(e.bottom))
+        .pl(px(e.left))
+        .when(resizable, |d| {
+            d.on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                if let Some(edge) = edge_at(f32::from(ev.position.x), f32::from(ev.position.y), w, h, &e) {
+                    cx.stop_propagation();
+                    window.start_window_resize(edge);
+                }
+            })
+        })
+        .child(
+            div()
+                .size_full()
+                .overflow_hidden()
+                .rounded_tl(tl)
+                .rounded_tr(tr)
+                .rounded_bl(bl)
+                .rounded_br(br)
+                .border_color(alpha(if p.dark { theme::white(1., 1.) } else { theme::white(0., 1.) }, if p.dark { 0.16 } else { 0.18 }))
+                .when(e.top > 0., |d| d.border_t_1())
+                .when(e.right > 0., |d| d.border_r_1())
+                .when(e.bottom > 0., |d| d.border_b_1())
+                .when(e.left > 0., |d| d.border_l_1())
+                .when(!tiling.is_tiled(), |d| {
+                    let a = if active { 0.22 } else { 0.12 };
+                    d.shadow(vec![
+                        BoxShadow { color: hsla(0., 0., 0., a), offset: point(px(0.), px(2.)), blur_radius: px(9.), spread_radius: px(-1.), inset: false },
+                        BoxShadow { color: hsla(0., 0., 0., a), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
+                    ])
+                })
+                .child(content),
+        )
+        .when(resizable, |d| d.children(grips(w, h, &e)))
+        .into_any_element()
+}
+
+/// The edge or corner a press at x, y grabs, if any: the shadow around the
+/// frame and a few pixels of the frame itself. Corners reach as far as
+/// they are round.
+fn edge_at(x: f32, y: f32, w: f32, h: f32, e: &Edges<f32>) -> Option<ResizeEdge> {
+    let near = |inset: f32, d: f32| inset > 0. && d < inset + GRIP;
+    let corner = |inset: f32, d: f32| inset > 0. && d < inset + RADIUS;
+    let (left, right, top, bottom) = (near(e.left, x), near(e.right, w - x), near(e.top, y), near(e.bottom, h - y));
+    let (c_left, c_right, c_top, c_bottom) = (corner(e.left, x), corner(e.right, w - x), corner(e.top, y), corner(e.bottom, h - y));
+    Some(match () {
+        _ if (top && c_left) || (left && c_top) => ResizeEdge::TopLeft,
+        _ if (top && c_right) || (right && c_top) => ResizeEdge::TopRight,
+        _ if (bottom && c_left) || (left && c_bottom) => ResizeEdge::BottomLeft,
+        _ if (bottom && c_right) || (right && c_bottom) => ResizeEdge::BottomRight,
+        _ if top => ResizeEdge::Top,
+        _ if bottom => ResizeEdge::Bottom,
+        _ if left => ResizeEdge::Left,
+        _ if right => ResizeEdge::Right,
+        _ => return None,
+    })
+}
+
+/// Invisible bands over the edges that show the resize cursor. A press on
+/// one reaches the frame's own handler, which starts the resize.
+fn grips(w: f32, h: f32, e: &Edges<f32>) -> Vec<AnyElement> {
+    let band = |x: f32, y: f32, bw: f32, bh: f32, cursor: CursorStyle| {
+        div().absolute().left(px(x)).top(px(y)).w(px(bw.max(0.))).h(px(bh.max(0.))).cursor(cursor).into_any_element()
+    };
+    let (gl, gr, gt, gb) = (e.left + GRIP, e.right + GRIP, e.top + GRIP, e.bottom + GRIP);
+    let c = RADIUS;
+    let mut out = Vec::new();
+    if e.top > 0. {
+        out.push(band(gl + c, 0., w - gl - gr - 2. * c, gt, CursorStyle::ResizeUpDown));
+    }
+    if e.bottom > 0. {
+        out.push(band(gl + c, h - gb, w - gl - gr - 2. * c, gb, CursorStyle::ResizeUpDown));
+    }
+    if e.left > 0. {
+        out.push(band(0., gt + c, gl, h - gt - gb - 2. * c, CursorStyle::ResizeLeftRight));
+    }
+    if e.right > 0. {
+        out.push(band(w - gr, gt + c, gr, h - gt - gb - 2. * c, CursorStyle::ResizeLeftRight));
+    }
+    if e.top > 0. && e.left > 0. {
+        out.push(band(0., 0., gl + c, gt + c, CursorStyle::ResizeUpLeftDownRight));
+    }
+    if e.bottom > 0. && e.right > 0. {
+        out.push(band(w - gr - c, h - gb - c, gr + c, gb + c, CursorStyle::ResizeUpLeftDownRight));
+    }
+    if e.top > 0. && e.right > 0. {
+        out.push(band(w - gr - c, 0., gr + c, gt + c, CursorStyle::ResizeUpRightDownLeft));
+    }
+    if e.bottom > 0. && e.left > 0. {
+        out.push(band(0., h - gb - c, gl + c, gb + c, CursorStyle::ResizeUpRightDownLeft));
+    }
+    out
+}
+
+/// The window buttons the desktop asks for on one side (GNOME's
+/// button-layout setting) and the window manager supports.
+fn buttons(left: bool, window: &Window, cx: &App) -> Vec<WindowButton> {
+    let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+    let can = window.window_controls();
+    let side = if left { layout.left } else { layout.right };
+    side.into_iter()
+        .flatten()
+        .filter(|b| match b {
+            WindowButton::Minimize => can.minimize,
+            WindowButton::Maximize => can.maximize,
+            WindowButton::Close => true,
+        })
+        .collect()
+}
+
+/// The width the window buttons take on both sides of the tab strip.
+pub fn buttons_width(window: &Window, cx: &App) -> f32 {
+    if client(window).is_none() {
+        return 0.;
+    }
+    let side = |n: usize| if n == 0 { 0. } else { n as f32 * (BUTTON + BUTTON_GAP) + BUTTON_GAP };
+    side(buttons(true, window, cx).len()) + side(buttons(false, window, cx).len())
+}
+
+/// A title bar's window buttons on one side, or nothing when the desktop
+/// draws its own.
+pub fn window_buttons(left: bool, p: &Palette, window: &Window, cx: &App) -> Option<AnyElement> {
+    client(window)?;
+    let list = buttons(left, window, cx);
+    if list.is_empty() {
+        return None;
+    }
+    let maximized = window.is_maximized();
+    let (rest, hover) = (alpha(p.text, if p.dark { 0.10 } else { 0.07 }), alpha(p.text, if p.dark { 0.18 } else { 0.13 }));
+    let fg = p.text;
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(BUTTON_GAP))
+            .px(px(BUTTON_GAP))
+            .h_full()
+            .children(list.into_iter().map(move |b| {
+                let (id, name) = match b {
+                    WindowButton::Minimize => ("window-minimize", "minus"),
+                    WindowButton::Maximize if maximized => ("window-maximize", "copy"),
+                    WindowButton::Maximize => ("window-maximize", "square"),
+                    WindowButton::Close => ("window-close", "x"),
+                };
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(BUTTON))
+                    .rounded_full()
+                    .bg(rest)
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(name, 12., fg))
+                    // Not a window move, and no drag of what is below.
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match b {
+                            WindowButton::Minimize => window.minimize_window(),
+                            WindowButton::Maximize => window.zoom_window(),
+                            WindowButton::Close => window.remove_window(),
+                        }
+                    })
+            }))
+            .into_any_element(),
+    )
+}
+
+/// Pressing a title bar and moving the mouse moves the window, a double
+/// click maximizes it, the right button opens the window menu. A control
+/// that took the press calls `prevent_default` to keep it.
+pub fn title_bar<E: InteractiveElement + StatefulInteractiveElement + IntoElement>(bar: E, window: &Window) -> E {
+    if client(window).is_none() {
+        return bar;
+    }
+    bar.on_mouse_down(MouseButton::Left, move |ev, window, _| {
+        if window.default_prevented() {
+            return;
+        }
+        let id = window.window_handle().window_id();
+        if ev.click_count == 2 {
+            PRESSED.with(|p| p.set(None));
+            window.zoom_window();
+        } else {
+            PRESSED.with(|p| p.set(Some(id)));
+        }
+    })
+    .on_mouse_move(move |ev, window, cx| {
+        let id = window.window_handle().window_id();
+        let mine = PRESSED.with(|p| p.get() == Some(id));
+        if !mine {
+            return;
+        }
+        PRESSED.with(|p| p.set(None));
+        if ev.pressed_button == Some(MouseButton::Left) {
+            cx.stop_active_drag(window);
+            window.start_window_move();
+        }
+    })
+    .on_mouse_up(MouseButton::Left, |_, _, _| PRESSED.with(|p| p.set(None)))
+    .on_mouse_down(MouseButton::Right, |ev, window, _| {
+        if !window.default_prevented() {
+            window.show_window_menu(ev.position);
+        }
+    })
+}

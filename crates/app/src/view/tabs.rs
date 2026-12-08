@@ -905,13 +905,16 @@ impl TabsView {
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        // A tab drag, not a window move (frame::title_bar).
+                        window.prevent_default();
                         this.press = Some((ix, f32::from(ev.position.x)));
                         this.select(ix, window, cx)
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(ix, window, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
                             this.menu = Some((ix, ev.position));
                             cx.notify();
                         }),
@@ -987,6 +990,7 @@ impl TabsView {
                 .cursor_pointer()
                 .hover(|s| s.bg(hover_fill))
                 .tooltip(super::help::help(tr("New Tab"), p.dark))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .child(icon("plus", 14., p.text))
                 .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
         )
@@ -1059,7 +1063,8 @@ impl Render for TabsView {
             _ => None,
         };
         super::help::keep_only(window, &[Some(cx.entity_id()), shown].into_iter().flatten().collect::<Vec<_>>());
-        let width = f32::from(window.viewport_size().width);
+        // Without the frame and the window buttons, where the desktop leaves them to us.
+        let width = f32::from(window.viewport_size().width) - super::frame::horizontal_inset(window) - super::frame::buttons_width(window, cx);
         self.stride = self.tab_width(width) + SPACING;
         // Let go where nothing takes the drop: GPUI ended the drag without telling.
         if self.drag.is_some() && !cx.has_active_drag() {
@@ -1092,7 +1097,19 @@ impl Render for TabsView {
         let menu = self.menu.map(|(ix, at)| self.tab_menu(ix, at, &p, cx));
         let clone = self.clone.as_ref().map(|(v, _)| v.clone());
         let scan = self.scan.as_ref().map(|(v, _)| v.clone());
-        div()
+        let strip = super::frame::title_bar(
+            div()
+                .id("tab-strip")
+                .flex_none()
+                .flex()
+                .h(px(STRIP))
+                .bg(p.toolbar)
+                .children(super::frame::window_buttons(true, &p, window, cx))
+                .child(div().flex_1().min_w_0().h_full().child(self.strip(&p, width, window, cx)))
+                .children(super::frame::window_buttons(false, &p, window, cx)),
+            window,
+        );
+        let root = div()
             .id("tabs")
             .key_context("Tabs")
             .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| this.drag_dropped(cx)))
@@ -1121,11 +1138,12 @@ impl Render for TabsView {
             .flex_col()
             .font_family(theme::FONT)
             .bg(p.toolbar)
-            .child(div().flex_none().h(px(STRIP)).bg(p.toolbar).child(self.strip(&p, width, window, cx)))
+            .child(strip)
             .child(div().flex_1().min_h_0().child(content))
             .children(clone.map(|v| div().id("clone-sheet").occlude().absolute().top_0().left_0().size_full().bg(alpha(theme::rgb(0., 0., 0.), 0.15)).child(v)))
             .children(scan)
-            .children(menu)
+            .children(menu);
+        super::frame::frame(root.into_any_element(), &p, window)
     }
 }
 

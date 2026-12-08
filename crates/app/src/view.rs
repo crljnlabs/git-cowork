@@ -14,6 +14,7 @@ mod inbox;
 mod links;
 mod task_start;
 mod watch;
+pub mod frame;
 mod auto_fetch;
 pub mod welcome;
 pub mod tabs;
