@@ -19,6 +19,11 @@ pub struct RemoteLinks {
     pub kind: Option<HostKind>,
 }
 
+/// "C" in "C:/repos/x.git": a Windows drive, not a host.
+fn is_drive(before_colon: &str) -> bool {
+    before_colon.len() == 1 && before_colon.as_bytes()[0].is_ascii_alphabetic()
+}
+
 impl RemoteLinks {
     /// Parses ssh (`git@host:org/repo.git`, `ssh://git@host:22/org/repo.git`)
     /// and http(s) remote URLs. `overrides` maps host name → kind for
@@ -40,8 +45,10 @@ impl RemoteLinks {
             if let Some(c) = host.find(':') {
                 host.truncate(c); // the port
             }
-        } else if let Some(colon) = s.find(':').filter(|_| !s.starts_with('/')) {
-            // scp-like: git@host:org/repo.git
+        } else if let Some(colon) = s.find(':').filter(|&c| !s.starts_with('/') && !s[..c].contains(['/', '\\']) && !is_drive(&s[..c])) {
+            // scp-like: git@host:org/repo.git. As in git, not when a slash
+            // comes before the colon or it follows a drive letter (C:/x):
+            // those are local paths. The Mac checks only for a leading "/".
             let mut h = &s[..colon];
             if let Some(at) = h.find('@') {
                 h = &h[at + 1..];
@@ -193,6 +200,15 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_paths_are_not_hosts() {
+        let none = HashMap::new();
+        for url in ["C:/Users/me/origin.git", "c:\\repos\\x.git", "./dir:with/colon", "../up:x", "/abs/path.git", "dir/sub:x"] {
+            assert!(RemoteLinks::new(url, &none).is_none(), "{url}");
+        }
+        assert_eq!(RemoteLinks::new("git@github.com:org/repo.git", &none).map(|l| l.host), Some("github.com".to_string()));
+    }
 
     #[test]
     fn parses_remote_urls() {
