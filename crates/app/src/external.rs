@@ -1,15 +1,31 @@
-//! External.swift for Linux: a terminal or an editor in the repository.
-//! Settings › Apps wins, then $TERMINAL / $GIT_COWORK_EDITOR, then the
-//! first one installed.
+//! External.swift for Linux and Windows: a terminal or an editor in the
+//! repository. Settings › Apps wins, then $TERMINAL / $GIT_COWORK_EDITOR,
+//! then the first one installed.
 
 use git_cowork_core::i18n::tr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The program `name` on PATH. On Windows also with the endings PATHEXT
+/// lists (`code` is `code.cmd` there).
+fn resolve(name: &str) -> Option<PathBuf> {
+    let endings: Vec<String> = if cfg!(windows) {
+        let ext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        std::iter::once(String::new()).chain(ext.split(';').filter(|e| !e.is_empty()).map(str::to_lowercase)).collect()
+    } else {
+        vec![String::new()]
+    };
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).find_map(|d| endings.iter().map(|e| d.join(format!("{name}{e}"))).find(|p| p.is_file()))
+}
+
 fn in_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|d| d.join(name).is_file()))
-        .unwrap_or(false)
+    resolve(name).is_some()
+}
+
+/// A program by name, found the way `resolve` finds it.
+fn program(name: &str) -> Command {
+    git_cowork_core::run::program(resolve(name).map(PathBuf::into_os_string).unwrap_or_else(|| name.into()))
 }
 
 fn spawn(mut c: Command, dir: &Path) -> Result<(), String> {
@@ -17,7 +33,28 @@ fn spawn(mut c: Command, dir: &Path) -> Result<(), String> {
     c.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// A terminal: on Windows a console program that needs a console of its
+/// own (CREATE_NEW_CONSOLE) and its input; elsewhere like any app.
+fn spawn_terminal(name: &str, dir: &Path, args: &[&std::ffi::OsStr]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut c = Command::new(resolve(name).map(PathBuf::into_os_string).unwrap_or_else(|| name.into()));
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0000_0010);
+        c.args(args).current_dir(dir);
+        c.spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new(name);
+        c.args(args);
+        spawn(c, dir)
+    }
+}
+
 /// Terminals and how each is told the folder (most just take the working directory).
+#[cfg(windows)]
+const TERMINALS: &[(&str, &[&str])] = &[("wt", &["-d"]), ("pwsh", &[]), ("powershell", &[]), ("cmd", &[])];
+#[cfg(not(windows))]
 const TERMINALS: &[(&str, &[&str])] = &[
     ("ptyxis", &["--new-window", "--working-directory"]),
     ("kgx", &["--working-directory"]),
@@ -57,27 +94,30 @@ pub fn open_terminal(dir: &Path) -> Result<(), String> {
     if !set.trim().is_empty() {
         // A known terminal is told the folder its own way; any other starts in it.
         let name = set.trim();
-        let mut c = Command::new(name);
-        if let Some((_, flags)) = TERMINALS.iter().find(|(n, _)| *n == name)
-            && !flags.is_empty()
-        {
-            c.args(*flags).arg(dir);
-        }
-        return spawn(c, dir);
+        let flags = TERMINALS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f).unwrap_or(&[]);
+        return spawn_terminal(name, dir, &with_dir(flags, dir));
     }
     if let Ok(t) = std::env::var("TERMINAL")
         && !t.is_empty()
     {
-        return spawn(Command::new(t), dir);
+        return spawn_terminal(&t, dir, &[]);
     }
     let (name, flags) = TERMINALS.iter().find(|(n, _)| in_path(n)).ok_or(tr("No terminal found. Set $TERMINAL."))?;
-    let mut c = Command::new(name);
-    if !flags.is_empty() {
-        c.args(*flags).arg(dir);
-    }
-    spawn(c, dir)
+    spawn_terminal(name, dir, &with_dir(flags, dir))
 }
 
+/// A terminal's flags followed by the folder, or nothing when it takes the
+/// working directory.
+fn with_dir<'a>(flags: &'a [&'a str], dir: &'a Path) -> Vec<&'a std::ffi::OsStr> {
+    if flags.is_empty() {
+        return Vec::new();
+    }
+    flags.iter().map(std::ffi::OsStr::new).chain(std::iter::once(dir.as_os_str())).collect()
+}
+
+#[cfg(windows)]
+pub const EDITORS: &[&str] = &["zed", "code", "codium", "cursor", "subl"];
+#[cfg(not(windows))]
 pub const EDITORS: &[&str] = &["zed", "zeditor", "code", "codium", "cursor", "subl", "kate", "gnome-text-editor", "gedit", "mousepad"];
 
 pub fn editor_name() -> Option<String> {
@@ -94,19 +134,35 @@ pub fn editor_name() -> Option<String> {
 }
 
 /// Opens `path` (the repository, or a file in it) in the editor; without
-/// one, in the default app via xdg-open.
+/// one, in the default app (`open`).
 pub fn open_editor(dir: &Path, path: &Path) -> Result<(), String> {
-    let mut c = match editor_name() {
-        Some(e) => Command::new(e),
-        None => Command::new("xdg-open"),
-    };
-    c.arg(path);
-    spawn(c, dir)
+    match editor_name() {
+        Some(e) => {
+            let mut c = program(&e);
+            c.arg(path);
+            spawn(c, dir)
+        }
+        None => open(&path.to_string_lossy()),
+    }
 }
 
-/// xdg-open: a folder in the file manager, a link in the browser.
+/// A folder in the file manager, a link in the browser, a file in its app:
+/// xdg-open, on Windows the shell's own handler.
 pub fn open(target: &str) -> Result<(), String> {
-    let mut c = Command::new("xdg-open");
+    if cfg!(windows) {
+        let mut c = if Path::new(target).is_dir() {
+            let mut c = git_cowork_core::run::program("explorer");
+            c.arg(target);
+            c
+        } else {
+            let mut c = git_cowork_core::run::program("rundll32");
+            c.args(["url.dll,FileProtocolHandler", target]);
+            c
+        };
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        return c.spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    let mut c = program("xdg-open");
     c.arg(target);
     spawn(c, Path::new("/"))
 }

@@ -140,3 +140,4 @@
 "Undo (Ctrl+Z) brings the branch back until you run another git command." = "Rückgängig (Strg+Z) holt den Branch zurück, bis du einen anderen git-Befehl ausführst.";
 "Undo (Ctrl+Z) brings the branch back, but not the worktree's folder." = "Rückgängig (Strg+Z) holt den Branch zurück, aber nicht den Ordner des Worktrees.";
 "Unknown" = "Unbekannt";
+"The Windows Credential Manager answered with error %@." = "Die Windows-Anmeldeinformationsverwaltung meldet Fehler %@.";

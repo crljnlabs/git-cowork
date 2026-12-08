@@ -221,10 +221,7 @@ fn symbol(kind: Kind) -> &'static str {
 }
 
 fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && path.starts_with(&h) => format!("~{}", &path[h.len()..]),
-        _ => path.to_string(),
-    }
+    git_cowork_core::dirs::tilde(path)
 }
 
 impl HistoryView {

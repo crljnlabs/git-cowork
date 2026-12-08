@@ -191,8 +191,7 @@ impl Settings {
 }
 
 pub fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("git-cowork").join("settings"))
+    Some(crate::dirs::config()?.join("settings"))
 }
 
 static CURRENT: RwLock<Option<Settings>> = RwLock::new(None);

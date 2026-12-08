@@ -12,7 +12,7 @@
 use git_cowork_core::i18n::{tr, trf};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use git_cowork_core::host::{self, ssh_key, AddKeyResult, AuthMethod, HostAccount};
 
@@ -32,7 +32,7 @@ impl KeyError {
 }
 
 pub fn ssh_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".ssh"))
+    git_cowork_core::dirs::home().map(|h| h.join(".ssh"))
 }
 
 /// Where the next key for this account will go.
@@ -51,7 +51,7 @@ fn new_passphrase() -> Result<String, KeyError> {
 /// Runs a tool with `input` on stdin; the status and stderr without ssh's
 /// passphrase prompts (they share a line with the real message).
 fn run(tool: &str, args: &[&str], input: &[u8]) -> (bool, String) {
-    let child = Command::new(tool)
+    let child = git_cowork_core::run::program(tool)
         .args(args)
         // Read the passphrase from stdin, never from an askpass program: one
         // that answers nothing would give a key without a passphrase.
@@ -100,15 +100,17 @@ pub fn create(account: &HostAccount) -> Result<String, KeyError> {
         Err(e) => return Err(KeyError::new(e)),
     };
     // ssh gets the passphrase from git-cowork through SSH_ASKPASS_REQUIRE.
-    let version = Command::new("ssh").arg("-V").output().map(|o| String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout)).unwrap_or_default();
+    let version = git_cowork_core::run::program("ssh").arg("-V").output().map(|o| String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout)).unwrap_or_default();
     if !ssh_key::askpass_require_supported(&version) {
         let found = version.trim();
         return Err(KeyError::new(trf("SSH keys need OpenSSH 8.4 or later (for SSH_ASKPASS_REQUIRE). Found: %@", &[&if found.is_empty() { "no ssh" } else { found }])));
     }
     let dir = ssh_dir().ok_or_else(|| KeyError::new(tr("No home folder (HOME isn't set).")))?;
     if !dir.exists() {
-        use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        let mut b = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        let _ = b.create(&dir);
     }
     let path = planned_path(account).ok_or_else(|| KeyError::new(tr("Couldn't find a free file name for the key in ~/.ssh.")))?;
     // ssh shows at most 100 bytes of the path when it asks for the
@@ -202,7 +204,7 @@ pub fn askpass_main() -> i32 {
     }
     let me = std::env::current_exe().ok().and_then(|m| m.canonicalize().ok());
     match std::env::var_os(ssh_key::PREVIOUS_ASKPASS_ENV).filter(|p| !p.is_empty()) {
-        Some(prev) if PathBuf::from(&prev).canonicalize().ok() != me => Command::new(&prev)
+        Some(prev) if PathBuf::from(&prev).canonicalize().ok() != me => git_cowork_core::run::program(&prev)
             .args(std::env::args_os().skip(1))
             .env("SSH_ASKPASS", &prev)
             .env_remove(ssh_key::ASKPASS_ENV)
@@ -234,12 +236,15 @@ pub fn ssh_env(repo: &Path, selected: &[HostAccount], runtime: &Path) -> Vec<(St
     let file = runtime.join(format!("ssh_config-{}", host::credentials::short_hash(&config)));
     let current = || std::fs::read_to_string(&file).ok().as_deref() == Some(config.as_str());
     if !current() {
-        use std::os::unix::fs::OpenOptionsExt;
         use std::sync::atomic::{AtomicU64, Ordering};
         // Several tabs may write at once: a temp file of their own each.
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let tmp = runtime.join(format!(".ssh_config-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(config.as_bytes()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let written = options.open(&tmp).and_then(|mut f| f.write_all(config.as_bytes()));
         let moved = written.and_then(|_| std::fs::rename(&tmp, &file));
         let _ = std::fs::remove_file(&tmp);
         if moved.is_err() && !current() {

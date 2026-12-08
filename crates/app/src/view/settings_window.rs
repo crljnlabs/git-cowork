@@ -375,7 +375,7 @@ impl SettingsView {
     }
 
     fn open_key_sheet(&mut self, account: HostAccount, window: &mut Window, cx: &mut Context<Self>) {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = git_cowork_core::dirs::home().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
         let path = crate::ssh_keys::planned_path(&account)
             .unwrap_or_else(|| format!("{}/.ssh/git-cowork_{}", home, git_cowork_core::host::ssh_key::ssh_host(&account.host)));
         let shown_path = match path.strip_prefix(&home) {

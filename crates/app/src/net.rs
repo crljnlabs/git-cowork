@@ -10,7 +10,7 @@
 
 use git_cowork_core::i18n::{tr, trf};
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use git_cowork_core::host::Request;
@@ -126,7 +126,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// The returned error is for people: it never holds the request.
 pub fn send(request: &Request) -> Result<Response, String> {
     let cfg = config(request)?;
-    let mut child = Command::new("curl")
+    let mut child = git_cowork_core::run::program("curl")
         .args(arguments())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

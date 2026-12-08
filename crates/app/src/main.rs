@@ -4,6 +4,9 @@
 //!
 //! Ctrl+Shift+D switches between light and dark.
 
+// On Windows a GUI program: no console window opens with it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod external;
 mod net;
 mod accounts;

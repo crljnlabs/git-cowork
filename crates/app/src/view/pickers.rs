@@ -15,8 +15,7 @@ use crate::external;
 
 /// Recently opened repositories, newest first (Prefs.recentRepos).
 fn recent_file() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("git-cowork").join("recent-repositories"))
+    Some(git_cowork_core::dirs::config()?.join("recent-repositories"))
 }
 
 pub fn recent_repos() -> Vec<PathBuf> {

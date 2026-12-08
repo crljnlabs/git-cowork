@@ -120,17 +120,13 @@ pub fn clone_folder_name(url: &str) -> String {
 
 /// CloneSheet.defaultParent: ~/Documents/GitHub when it exists, else home.
 fn default_parent() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    let home = git_cowork_core::dirs::home().unwrap_or_else(|| PathBuf::from("/"));
     let gh = home.join("Documents").join("GitHub");
     if gh.is_dir() { gh } else { home }
 }
 
 fn tilde(p: &Path) -> String {
-    let s = p.to_string_lossy().into_owned();
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
-        _ => s,
-    }
+    git_cowork_core::dirs::tilde(&p.to_string_lossy())
 }
 
 impl WelcomeView {

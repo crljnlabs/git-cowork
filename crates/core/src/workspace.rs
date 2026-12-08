@@ -192,8 +192,7 @@ pub fn serialize(all: &[Workspace]) -> String {
 }
 
 pub fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("git-cowork").join("workspaces"))
+    Some(crate::dirs::config()?.join("workspaces"))
 }
 
 /// All saved workspaces, read from disk (several app processes may write it).

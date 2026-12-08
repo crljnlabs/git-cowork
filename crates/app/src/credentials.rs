@@ -4,11 +4,12 @@
 //! only this user can reach it). A network command gets `-c` options that
 //! point the signed-in hosts at that socket (core::host::credentials).
 //! Without `$XDG_RUNTIME_DIR` nothing is wired up: git keeps your own setup.
+//! Nor on Windows, where credential-cache doesn't exist (its socket is a
+//! Unix one) and Git for Windows brings its own Credential Manager.
 
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use git_cowork_core::host::{HostAccount, credentials, repo_accounts};
 
@@ -20,7 +21,14 @@ const CACHE_TIMEOUT: &str = "3600";
 
 /// The private folder for the sockets, made if needed. None when it can't
 /// be private (missing runtime dir, someone else's folder, loose mode).
+#[cfg(not(unix))]
 fn dir() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(unix)]
+fn dir() -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     if !base.is_absolute() {
         return None;
@@ -40,12 +48,14 @@ fn dir() -> Option<PathBuf> {
 }
 
 /// This process's user id, from /proc (no libc dependency).
+#[cfg(unix)]
 fn current_uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
 }
 
 fn cache(socket: &Path, action: &str, input: &[u8]) {
-    let Ok(mut child) = Command::new("git")
+    let Ok(mut child) = git_cowork_core::run::program("git")
         .args(["credential-cache", "--socket"])
         .arg(socket)
         .args(["--timeout", CACHE_TIMEOUT, action])
@@ -168,7 +178,9 @@ mod tests {
     /// The account list must hold an account whose token the stub returns.
     #[test]
     #[ignore]
+    #[cfg(unix)]
     fn git_gets_the_token_from_the_private_cache() {
+        use std::os::unix::fs::PermissionsExt;
         let Some(token) = std::env::var_os("GIT_COWORK_TEST_CREDENTIALS") else { return };
         let token = token.to_string_lossy().to_string();
         let a = accounts::all().into_iter().next().expect("an account");
@@ -176,7 +188,7 @@ mod tests {
         let args = prepare(&repo, &["fetch"]).args;
         assert!(args.iter().any(|x| x == &format!("credential.https://{}.helper=", a.host)), "{args:?}");
         assert!(!args.iter().any(|x| x.contains(&token)), "token on the command line");
-        let mut child = Command::new("git")
+        let mut child = std::process::Command::new("git")
             .args(&args)
             .args(["credential", "fill"])
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -194,7 +206,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
         // Signing out forgets it; quitting stops the daemon.
         forget(&a.host);
-        let mut child = Command::new("git").args(&args).args(["credential", "fill"]).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = std::process::Command::new("git").args(&args).args(["credential", "fill"]).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(format!("protocol=https\nhost={}\n\n", a.host).as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(!String::from_utf8_lossy(&out.stdout).contains(&token), "still cached after forget");

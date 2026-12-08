@@ -25,7 +25,6 @@ pub fn app_binary(exe: &Path, env: Option<OsString>, is_file: impl Fn(&Path) -> 
 
 /// Starts the app on `path` and returns without waiting for it.
 pub fn open(path: &Path) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.canonicalize().unwrap_or(exe);
@@ -34,14 +33,16 @@ pub fn open(path: &Path) -> Result<(), String> {
     // From a subfolder: the whole repository.
     let top = git_cowork_core::run::text(&target, &["rev-parse", "--show-toplevel"]).trim().to_string();
     let target = if top.is_empty() { target } else { PathBuf::from(top) };
-    Command::new(&app)
-        .arg(&target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Its own process group: closing the terminal doesn't end the app.
-        .process_group(0)
-        .spawn()
+    let mut c = Command::new(&app);
+    c.arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Its own process group: closing the terminal doesn't end the app.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: no console of its own,
+    // and the terminal's Ctrl+C doesn't reach it.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0000_0008 | 0x0000_0200);
+    c.spawn()
         .map(|_| ())
         .map_err(|e| format!("couldn't start {}: {e}", app.display()))
 }

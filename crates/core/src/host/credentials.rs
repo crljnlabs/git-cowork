@@ -161,12 +161,15 @@ pub(crate) mod tests {
 
     impl TempDir {
         pub fn new(tag: &str) -> Self {
-            use std::os::unix::fs::DirBuilderExt;
             use std::sync::atomic::{AtomicUsize, Ordering};
             static N: AtomicUsize = AtomicUsize::new(0);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos();
             let path = std::env::temp_dir().join(format!("gc-{tag}-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-            std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&path).unwrap();
+            let mut b = std::fs::DirBuilder::new();
+            b.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b.create(&path).unwrap();
             Self { path, sockets: Vec::new() }
         }
     }

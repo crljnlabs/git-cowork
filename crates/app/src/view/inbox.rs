@@ -44,16 +44,14 @@ fn persist() -> bool {
 }
 
 fn state_file(key: &std::path::Path, kind: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))?;
+    let base = git_cowork_core::dirs::state()?;
     // FNV-1a of the path: a stable file name without the path's characters.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in key.to_string_lossy().bytes() {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    Some(base.join("git-cowork").join("inbox").join(format!("{h:016x}.{kind}")))
+    Some(base.join("inbox").join(format!("{h:016x}.{kind}")))
 }
 
 fn read_list(key: &std::path::Path, kind: &str) -> Option<Vec<String>> {
@@ -79,12 +77,12 @@ fn write_list(key: &std::path::Path, kind: &str, list: &[String]) {
 /// anything else. libnotify before 0.8 (Ubuntu 22.04, Debian 12) has no
 /// --action and refuses the call: then it is sent again without one.
 fn notify(title: &str, body: &str, repo_name: &str) -> std::sync::Arc<std::sync::Mutex<Option<bool>>> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let clicked = std::sync::Arc::new(std::sync::Mutex::new(None));
     let result = clicked.clone();
     let summary = format!("{title} · {repo_name}");
     let send = |action: bool| {
-        let mut c = Command::new("notify-send");
+        let mut c = git_cowork_core::run::program("notify-send");
         c.args(["--app-name=git-cowork", "--icon=git-cowork"]);
         if action {
             c.arg("--action=default=Open");

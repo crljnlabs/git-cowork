@@ -14,20 +14,11 @@ use super::changes::empty_state;
 use super::{HistoryView, icon, text};
 use crate::theme::{self, Palette, metrics as m};
 
-/// Seconds east of UTC, from `date +%z` once (no time zone crate).
+/// Seconds east of UTC, once (chrono reads the system's time zone; there
+/// is no `date +%z` on Windows).
 fn utc_offset() -> i64 {
     static OFFSET: OnceLock<i64> = OnceLock::new();
-    *OFFSET.get_or_init(|| {
-        let out = std::process::Command::new("date").arg("+%z").output().ok();
-        let s = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        if s.len() != 5 {
-            return 0;
-        }
-        let sign = if s.starts_with('-') { -1 } else { 1 };
-        let h: i64 = s[1..3].parse().unwrap_or(0);
-        let mn: i64 = s[3..5].parse().unwrap_or(0);
-        sign * (h * 3600 + mn * 60)
-    })
+    *OFFSET.get_or_init(|| i64::from(chrono::Local::now().offset().local_minus_utc()))
 }
 
 /// "14:05", local time.

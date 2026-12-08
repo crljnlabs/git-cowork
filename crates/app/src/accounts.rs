@@ -11,7 +11,7 @@
 use git_cowork_core::i18n::{tr, trf};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -298,7 +298,7 @@ pub mod gh {
     /// Runs gh without prompts; stdout, or its error. Gives up after
     /// `secs` (a keyring that waits for an unlock dialog).
     fn run(args: &[&str], secs: u64) -> Result<String, String> {
-        let mut child = Command::new("gh")
+        let mut child = git_cowork_core::run::program("gh")
             .args(args)
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
@@ -385,99 +385,223 @@ pub fn new_token(host_name: &str, kind: HostKind, username: &str, token: &str) -
     (HostAccount::new(host_name, kind, username, AuthMethod::Token, None), TokenSet::new(token))
 }
 
-/// Keychain.swift: one Secret Service item per account. The attributes
-/// (app, account id) are on secret-tool's command line; the secret only
-/// on its stdin and stdout.
+/// Keychain.swift: one keyring item per account, and one per SSH key's
+/// passphrase. On Linux a Secret Service item: the attributes (app,
+/// account id) are on secret-tool's command line, the secret only on its
+/// stdin and stdout. On Windows a generic credential in the Credential
+/// Manager (`git-cowork/account/<id>`, `git-cowork/sshkey/<path>`).
 mod keyring {
     use super::*;
 
-    const APP: &str = "git-cowork";
+    #[cfg(not(windows))]
+    mod backend {
+        use super::*;
 
-    fn run(args: &[&str], input: Option<&str>) -> Result<(bool, String, String), String> {
-        let mut child = Command::new("secret-tool")
-            .args(args)
-            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    tr("secret-tool isn't installed (package libsecret). Tokens are only kept in the keyring.").to_string()
-                } else {
-                    trf("Couldn't start secret-tool: %@", &[&e])
-                }
-            })?;
-        if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-            let _ = stdin.write_all(text.as_bytes());
+        const APP: &str = "git-cowork";
+
+        fn run(args: &[&str], input: Option<&str>) -> Result<(bool, String, String), String> {
+            let mut child = git_cowork_core::run::program("secret-tool")
+                .args(args)
+                .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        tr("secret-tool isn't installed (package libsecret). Tokens are only kept in the keyring.").to_string()
+                    } else {
+                        trf("Couldn't start secret-tool: %@", &[&e])
+                    }
+                })?;
+            if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let mut out = String::new();
+            let mut err = String::new();
+            if let Some(mut o) = child.stdout.take() {
+                let _ = o.read_to_string(&mut out);
+            }
+            if let Some(mut e) = child.stderr.take() {
+                let _ = e.read_to_string(&mut err);
+            }
+            let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+            Ok((ok, out, err.trim().to_string()))
         }
-        let mut out = String::new();
-        let mut err = String::new();
-        if let Some(mut o) = child.stdout.take() {
-            let _ = o.read_to_string(&mut out);
+
+        pub fn problem(err: &str) -> String {
+            let detail = if err.is_empty() { String::new() } else { format!(" {err}") };
+            trf("The keyring didn't answer. Is a Secret Service (GNOME Keyring, KWallet) running and unlocked?%@", &[&detail])
         }
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
+
+        /// Ok(Err(detail)) when the keyring refused.
+        pub fn store(kind: &str, key: &str, label: &str, secret: &str) -> Result<Result<(), String>, String> {
+            let (ok, _, err) = run(&["store", "--label", label, "application", APP, kind, key], Some(secret))?;
+            Ok(if ok { Ok(()) } else { Err(err) })
         }
-        let ok = child.wait().map(|s| s.success()).unwrap_or(false);
-        Ok((ok, out, err.trim().to_string()))
+
+        /// None when the keyring has no item for it.
+        pub fn lookup(kind: &str, key: &str) -> Result<Option<String>, String> {
+            let (ok, out, err) = run(&["lookup", "application", APP, kind, key], None)?;
+            if ok {
+                let t = out.trim_end_matches('\n').to_string();
+                Ok((!t.is_empty()).then_some(t))
+            } else if err.is_empty() {
+                // Nothing matched: secret-tool exits 1 without a message (from
+                // libsecret's secret-tool.c; not checked against a real keyring here).
+                Ok(None)
+            } else {
+                Err(problem(&err))
+            }
+        }
+
+        pub fn clear(kind: &str, key: &str) -> Result<Result<(), String>, String> {
+            let (ok, _, err) = run(&["clear", "application", APP, kind, key], None)?;
+            Ok(if ok || err.is_empty() { Ok(()) } else { Err(err) })
+        }
     }
 
-    fn problem(err: &str) -> String {
-        let detail = if err.is_empty() { String::new() } else { format!(" {err}") };
-        trf("The keyring didn't answer. Is a Secret Service (GNOME Keyring, KWallet) running and unlocked?%@", &[&detail])
+    #[cfg(windows)]
+    mod backend {
+        use super::*;
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+
+        /// CREDENTIALW (wincred.h).
+        #[repr(C)]
+        struct Credential {
+            flags: u32,
+            kind: u32,
+            target_name: *mut u16,
+            comment: *mut u16,
+            last_written: FileTime,
+            blob_size: u32,
+            blob: *mut u8,
+            persist: u32,
+            attribute_count: u32,
+            attributes: *mut c_void,
+            target_alias: *mut u16,
+            user_name: *mut u16,
+        }
+
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn CredWriteW(credential: *const Credential, flags: u32) -> i32;
+            fn CredReadW(target: *const u16, kind: u32, flags: u32, credential: *mut *mut Credential) -> i32;
+            fn CredDeleteW(target: *const u16, kind: u32, flags: u32) -> i32;
+            fn CredFree(buffer: *mut c_void);
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLastError() -> u32;
+        }
+
+        const GENERIC: u32 = 1;
+        const PERSIST_LOCAL_MACHINE: u32 = 2;
+        const ERROR_NOT_FOUND: u32 = 1168;
+
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        fn target(kind: &str, key: &str) -> Vec<u16> {
+            wide(&format!("git-cowork/{kind}/{key}"))
+        }
+
+        pub fn problem(err: &str) -> String {
+            trf("The Windows Credential Manager answered with error %@.", &[&err])
+        }
+
+        pub fn store(kind: &str, key: &str, label: &str, secret: &str) -> Result<Result<(), String>, String> {
+            let mut name = target(kind, key);
+            let mut comment = wide(label);
+            let mut user = wide("git-cowork");
+            let mut blob = secret.as_bytes().to_vec();
+            let c = Credential {
+                flags: 0,
+                kind: GENERIC,
+                target_name: name.as_mut_ptr(),
+                comment: comment.as_mut_ptr(),
+                last_written: FileTime { low: 0, high: 0 },
+                blob_size: blob.len() as u32,
+                blob: blob.as_mut_ptr(),
+                persist: PERSIST_LOCAL_MACHINE,
+                attribute_count: 0,
+                attributes: std::ptr::null_mut(),
+                target_alias: std::ptr::null_mut(),
+                user_name: user.as_mut_ptr(),
+            };
+            // SAFETY: every pointer is to a live buffer of this frame.
+            let ok = unsafe { CredWriteW(&c, 0) } != 0;
+            Ok(if ok { Ok(()) } else { Err(unsafe { GetLastError() }.to_string()) })
+        }
+
+        pub fn lookup(kind: &str, key: &str) -> Result<Option<String>, String> {
+            let name = target(kind, key);
+            let mut found: *mut Credential = std::ptr::null_mut();
+            // SAFETY: `name` is NUL-terminated; `found` is freed with CredFree.
+            if unsafe { CredReadW(name.as_ptr(), GENERIC, 0, &mut found) } == 0 {
+                let code = unsafe { GetLastError() };
+                return if code == ERROR_NOT_FOUND { Ok(None) } else { Err(problem(&code.to_string())) };
+            }
+            let secret = unsafe {
+                let c = &*found;
+                let bytes = if c.blob.is_null() { &[][..] } else { std::slice::from_raw_parts(c.blob, c.blob_size as usize) };
+                let s = String::from_utf8_lossy(bytes).into_owned();
+                CredFree(found.cast());
+                s
+            };
+            Ok((!secret.is_empty()).then_some(secret))
+        }
+
+        pub fn clear(kind: &str, key: &str) -> Result<Result<(), String>, String> {
+            let name = target(kind, key);
+            // SAFETY: `name` is NUL-terminated.
+            if unsafe { CredDeleteW(name.as_ptr(), GENERIC, 0) } != 0 {
+                return Ok(Ok(()));
+            }
+            let code = unsafe { GetLastError() };
+            Ok(if code == ERROR_NOT_FOUND { Ok(()) } else { Err(code.to_string()) })
+        }
     }
+
+    use backend::problem;
 
     pub fn store(account: &HostAccount, secret: &str) -> Result<(), String> {
         let id = account.id();
-        let label = format!("git-cowork: {id}");
-        let (ok, _, err) = run(&["store", "--label", &label, "application", APP, "account", &id], Some(secret))?;
-        if ok { Ok(()) } else { Err(trf("Couldn't save the token in the keyring. %@", &[&problem(&err)])) }
+        match backend::store("account", &id, &format!("git-cowork: {id}"), secret)? {
+            Ok(()) => Ok(()),
+            Err(err) => Err(trf("Couldn't save the token in the keyring. %@", &[&problem(&err)])),
+        }
     }
 
     /// None when the keyring has no item for the account.
     pub fn lookup(account: &HostAccount) -> Result<Option<String>, String> {
-        let id = account.id();
-        let (ok, out, err) = run(&["lookup", "application", APP, "account", &id], None)?;
-        if ok {
-            let t = out.trim_end_matches('\n').to_string();
-            Ok((!t.is_empty()).then_some(t))
-        } else if err.is_empty() {
-            // Nothing matched: secret-tool exits 1 without a message (from
-            // libsecret's secret-tool.c; not checked against a real keyring here).
-            Ok(None)
-        } else {
-            Err(problem(&err))
-        }
+        backend::lookup("account", &account.id())
     }
 
     /// SSH key passphrases: one item per key file.
     pub fn store_ssh(path: &str, secret: &str) -> Result<(), String> {
-        let label = format!("git-cowork SSH key: {path}");
-        let (ok, _, err) = run(&["store", "--label", &label, "application", APP, "sshkey", path], Some(secret))?;
-        if ok { Ok(()) } else { Err(trf("Couldn't save the key's passphrase in the keyring. %@", &[&problem(&err)])) }
-    }
-
-    pub fn lookup_ssh(path: &str) -> Result<Option<String>, String> {
-        let (ok, out, err) = run(&["lookup", "application", APP, "sshkey", path], None)?;
-        if ok {
-            let t = out.trim_end_matches('\n').to_string();
-            Ok((!t.is_empty()).then_some(t))
-        } else if err.is_empty() {
-            Ok(None)
-        } else {
-            Err(problem(&err))
+        match backend::store("sshkey", path, &format!("git-cowork SSH key: {path}"), secret)? {
+            Ok(()) => Ok(()),
+            Err(err) => Err(trf("Couldn't save the key's passphrase in the keyring. %@", &[&problem(&err)])),
         }
     }
 
+    pub fn lookup_ssh(path: &str) -> Result<Option<String>, String> {
+        backend::lookup("sshkey", path)
+    }
+
     pub fn clear_ssh(path: &str) -> Result<(), String> {
-        let (ok, _, err) = run(&["clear", "application", APP, "sshkey", path], None)?;
-        if ok || err.is_empty() { Ok(()) } else { Err(problem(&err)) }
+        backend::clear("sshkey", path)?.map_err(|err| problem(&err))
     }
 
     pub fn clear(account: &HostAccount) -> Result<(), String> {
-        let id = account.id();
-        let (ok, _, err) = run(&["clear", "application", APP, "account", &id], None)?;
-        if ok || err.is_empty() { Ok(()) } else { Err(trf("Couldn't remove the token from the keyring. %@", &[&problem(&err)])) }
+        backend::clear("account", &account.id())?.map_err(|err| trf("Couldn't remove the token from the keyring. %@", &[&problem(&err)]))
     }
 }
 

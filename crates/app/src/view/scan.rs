@@ -43,10 +43,7 @@ fn last_component(p: &str) -> String {
 }
 
 fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && path.starts_with(&h) => format!("~{}", &path[h.len()..]),
-        _ => path.to_string(),
-    }
+    git_cowork_core::dirs::tilde(path)
 }
 
 /// A folder picker; for tests GIT_COWORK_TEST_PICK names the folders

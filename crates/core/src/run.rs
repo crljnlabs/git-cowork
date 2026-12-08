@@ -76,8 +76,19 @@ impl std::fmt::Display for GitError {
     }
 }
 
+/// A program run in the background (git, ssh, curl…). On Windows it gets
+/// no console window of its own (CREATE_NO_WINDOW): the app has none, so
+/// every git call would flash one.
+pub fn program(name: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(name);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
 pub fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new("git");
+    let mut c = program("git");
     let setup = match NETWORK_HOOK.get() {
         Some(hook) if crate::host::credentials::needs_credentials(args) => hook(dir, args),
         _ => NetworkSetup::default(),
