@@ -5,7 +5,8 @@
 //! is in `crates/core/i18n/de.strings`, which wins over the Mac's.
 //!
 //! The language is chosen once at launch (AppLanguage.atLaunch): Settings ›
-//! Language, else the system's (LC_ALL, LC_MESSAGES, LANG, LANGUAGE).
+//! Language, else the system's (LC_ALL, LC_MESSAGES, LANG, LANGUAGE; on
+//! macOS the preferred languages from System Settings, as the Mac app uses).
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -42,6 +43,20 @@ pub fn init(language: Language) {
 }
 
 fn system_is_german() -> bool {
+    // Apps started from Finder have no LANG; the Mac app follows the list
+    // in System Settings › Language & Region (AppleLanguages).
+    #[cfg(target_os = "macos")]
+    if let Some(out) = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+    {
+        if let Some(german) = apple_languages_pick_german(&String::from_utf8_lossy(&out.stdout)) {
+            return german;
+        }
+    }
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(v) = std::env::var(var) {
             if !v.is_empty() {
@@ -50,6 +65,23 @@ fn system_is_german() -> bool {
         }
     }
     std::env::var("LANGUAGE").map(|v| is_german(v.split(':').next().unwrap_or(""))).unwrap_or(false)
+}
+
+/// From `defaults read -g AppleLanguages` ("(\n    \"en-US\",\n    \"de-DE\"\n)"):
+/// whether the first language the app has (English or German) is German,
+/// as Bundle.preferredLocalizations picks. None when the list is empty.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn apple_languages_pick_german(out: &str) -> Option<bool> {
+    let languages: Vec<&str> = out
+        .lines()
+        .map(|l| l.trim().trim_end_matches(',').trim_matches('"'))
+        .filter(|l| !l.is_empty() && *l != "(" && *l != ")")
+        .collect();
+    if languages.is_empty() {
+        return None;
+    }
+    let first = languages.iter().find(|l| is_german(l) || l.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("en")));
+    Some(first.is_some_and(|l| is_german(l)))
 }
 
 fn is_german(locale: &str) -> bool {
@@ -220,6 +252,16 @@ pub fn parse(text: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_language_list_picks_the_first_one_the_app_has() {
+        assert_eq!(apple_languages_pick_german("(\n    \"en-US\",\n    \"de-DE\"\n)\n"), Some(false));
+        assert_eq!(apple_languages_pick_german("(\n    \"de-DE\",\n    \"en-US\"\n)\n"), Some(true));
+        // French first: the app has no French, so the next one decides.
+        assert_eq!(apple_languages_pick_german("(\n    \"fr-FR\",\n    de\n)\n"), Some(true));
+        assert_eq!(apple_languages_pick_german("(\n    \"fr-FR\"\n)\n"), Some(false));
+        assert_eq!(apple_languages_pick_german("(\n)\n"), None);
+    }
 
     #[test]
     fn parses_strings_files() {
