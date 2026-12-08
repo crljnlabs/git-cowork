@@ -517,7 +517,7 @@ impl HistoryView {
                 div()
                     .flex()
                     .items_center()
-                    .child(text(tr("Ctrl+Enter to send"), 11., p.tertiary))
+                    .child(text(git_cowork_core::shortcuts::labels(tr("Ctrl+Enter to send")), 11., p.tertiary))
                     .child(div().flex_1())
                     .child(if can_send {
                         primary_button(id, tr("Comment"), None, p.accent, p).on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))).into_any_element()

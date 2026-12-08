@@ -260,7 +260,7 @@ impl HistoryView {
         let names = if files.len() == 1 { files[0].path.clone() } else { trf("%lld files", &[&files.len()]) };
         self.ask(
             trf("Discard changes to %@?", &[&names]),
-            tr("Undo (Ctrl+Z) brings them back until you edit them again, commit or switch branches.").into(),
+            git_cowork_core::shortcuts::labels(tr("Undo (Ctrl+Z) brings them back until you edit them again, commit or switch branches.")),
             tr("Discard"),
             move |this, window, cx| {
                 let st = this.repo.status.clone();
@@ -363,7 +363,7 @@ impl HistoryView {
                         .child(icon("circle-check", 13., p.added))
                         .child(text(done, 13., p.text).font_weight(FontWeight::MEDIUM))
                         .child(undo_button)
-                        .child(text("Ctrl+Z", 11., p.tertiary))
+                        .child(text(git_cowork_core::shortcuts::labels("Ctrl+Z"), 11., p.tertiary))
                         .child(
                             div()
                                 .id("undo-hint-hide")
@@ -1236,7 +1236,7 @@ impl HistoryView {
             .child(
                 div()
                     .id("commit")
-                    .tooltip(super::help::help(tr("Commit (Ctrl+Enter)"), p.dark))
+                    .tooltip(super::help::help(git_cowork_core::shortcuts::labels(tr("Commit (Ctrl+Enter)")), p.dark))
                     .flex()
                     .items_center()
                     .justify_center()

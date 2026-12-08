@@ -4,6 +4,8 @@
 //! only this user can reach it). A network command gets `-c` options that
 //! point the signed-in hosts at that socket (core::host::credentials).
 //! Without `$XDG_RUNTIME_DIR` nothing is wired up: git keeps your own setup.
+//! macOS has no runtime dir: there the folder is in `$TMPDIR`, which macOS
+//! makes per user and private (/var/folders/…/T, mode 0700).
 //! Nor on Windows, where credential-cache doesn't exist (its socket is a
 //! Unix one) and Git for Windows brings its own Credential Manager.
 
@@ -29,7 +31,8 @@ fn dir() -> Option<PathBuf> {
 #[cfg(unix)]
 fn dir() -> Option<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty());
+    let base = PathBuf::from(if cfg!(target_os = "macos") { runtime.or_else(|| std::env::var_os("TMPDIR"))? } else { runtime? });
     if !base.is_absolute() {
         return None;
     }
@@ -48,10 +51,19 @@ fn dir() -> Option<PathBuf> {
 }
 
 /// This process's user id, from /proc (no libc dependency).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn current_uid() -> u32 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(u32::MAX)
+}
+
+/// macOS has no /proc: getuid(2) from libSystem.
+#[cfg(target_os = "macos")]
+fn current_uid() -> u32 {
+    unsafe extern "C" {
+        safe fn getuid() -> u32;
+    }
+    getuid()
 }
 
 fn cache(socket: &Path, action: &str, input: &[u8]) {

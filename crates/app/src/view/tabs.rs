@@ -46,15 +46,15 @@ actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneReposit
 
 pub fn bind_tab_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-t", NewTab, Some("Tabs")),
-        KeyBinding::new("ctrl-w", CloseTab, Some("Tabs")),
-        KeyBinding::new("ctrl-tab", NextTab, Some("Tabs")),
-        KeyBinding::new("ctrl-pagedown", NextTab, Some("Tabs")),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Tabs")),
-        KeyBinding::new("ctrl-pageup", PreviousTab, Some("Tabs")),
-        KeyBinding::new("ctrl-alt-o", ScanFolder, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-t"), NewTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-w"), CloseTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-tab"), NextTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-pagedown"), NextTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-tab"), PreviousTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-pageup"), PreviousTab, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-o"), ScanFolder, Some("Tabs")),
         // Clone Repository… (⇧⌘O) from any tab; the welcome screen has its own.
-        KeyBinding::new("ctrl-shift-o", CloneRepository, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-o"), CloneRepository, Some("Tabs")),
     ]);
 }
 

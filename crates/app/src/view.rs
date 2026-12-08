@@ -1050,44 +1050,44 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNext, Some("History")),
         KeyBinding::new("left", SelectLeft, Some("History")),
         KeyBinding::new("right", SelectRight, Some("History")),
-        KeyBinding::new("ctrl-left", MoveTaskLeft, Some("History")),
-        KeyBinding::new("ctrl-right", MoveTaskRight, Some("History")),
-        KeyBinding::new("ctrl-shift-d", ToggleAppearance, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-left"), MoveTaskLeft, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-right"), MoveTaskRight, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-d"), ToggleAppearance, Some("History")),
         KeyBinding::new("escape", CloseDiff, Some("History")),
-        KeyBinding::new("ctrl-z", Undo, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-z"), Undo, Some("History")),
         // DiffCanvas: ⌘C / ⌘A on the selected diff rows.
-        KeyBinding::new("ctrl-c", DiffCopy, Some("History")),
-        KeyBinding::new("ctrl-a", DiffSelectAll, Some("History")),
-        KeyBinding::new("ctrl-j", ToggleLog, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-c"), DiffCopy, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-a"), DiffSelectAll, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-j"), ToggleLog, Some("History")),
         // ⌃⌘P on the Mac.
-        KeyBinding::new("ctrl-alt-p", ToggleWorkspace, Some("History")),
-        KeyBinding::new("ctrl-alt-p", ToggleWorkspace, Some("Chooser")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-p"), ToggleWorkspace, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-p"), ToggleWorkspace, Some("Chooser")),
         KeyBinding::new("escape", CloseDiff, Some("Chooser")),
         KeyBinding::new("enter", Confirm, Some("Chooser")),
-        KeyBinding::new("ctrl-shift-f", Fetch, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-f"), Fetch, Some("History")),
         KeyBinding::new("enter", Confirm, Some("History")),
         // AppCommands.swift, with Ctrl for ⌘.
-        KeyBinding::new("ctrl-f", FocusSearch, Some("History")),
-        KeyBinding::new("ctrl-alt-f", FocusSidebarFilter, Some("History")),
-        KeyBinding::new("ctrl-r", Refresh, Some("History")),
-        KeyBinding::new("ctrl-shift-l", PullAction, Some("History")),
-        KeyBinding::new("ctrl-shift-p", PushAction, Some("History")),
-        KeyBinding::new("ctrl-shift-b", NewBranch, Some("History")),
-        KeyBinding::new("ctrl-shift-s", StashAction, Some("History")),
-        KeyBinding::new("ctrl-alt-shift-s", PopStash, Some("History")),
-        KeyBinding::new("ctrl-alt-t", OpenTerminal, Some("History")),
-        KeyBinding::new("ctrl-alt-e", OpenEditor, Some("History")),
-        KeyBinding::new("ctrl-o", OpenRepository, Some("History")),
-        KeyBinding::new("ctrl-1", ShowHistory, Some("History")),
-        KeyBinding::new("ctrl-2", ShowBoard, Some("History")),
-        KeyBinding::new("ctrl-3", ShowReviews, Some("History")),
-        KeyBinding::new("ctrl-shift-t", NewTask, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-f"), FocusSearch, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-f"), FocusSidebarFilter, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-r"), Refresh, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-l"), PullAction, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-p"), PushAction, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-b"), NewBranch, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-s"), StashAction, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-shift-s"), PopStash, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-t"), OpenTerminal, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-e"), OpenEditor, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-o"), OpenRepository, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-1"), ShowHistory, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-2"), ShowBoard, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-3"), ShowReviews, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-t"), NewTask, Some("History")),
         // AppCommands: Show Uncommitted Changes (⌘0), Request Review (⇧⌘R),
         // and RepoToolbar's sidebar button (⌃⌘S).
-        KeyBinding::new("ctrl-0", ShowUncommitted, Some("History")),
-        KeyBinding::new("ctrl-shift-r", RequestReview, Some("History")),
-        KeyBinding::new("ctrl-alt-s", ToggleSidebar, Some("History")),
-        KeyBinding::new("ctrl-,", OpenSettings, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-0"), ShowUncommitted, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-r"), RequestReview, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-s"), ToggleSidebar, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-,"), OpenSettings, Some("History")),
     ]);
 }
 
@@ -1836,7 +1836,7 @@ impl HistoryView {
                 .when(on, |d| d.bg(p.selection))
                 .when(!on, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |this, _, window, cx| this.set_center(mode, window, cx)))
-                .tooltip(help::help(format!("{name} (Ctrl+{})", mode as usize + 1), p.dark))
+                .tooltip(help::help(git_cowork_core::shortcuts::labels(&format!("{name} (Ctrl+{})", mode as usize + 1)), p.dark))
                 .child(icon(ic, 10., if on { p.accent } else { p.secondary }))
                 .child(
                     text(name, 11., if on { p.readable_tint(p.accent) } else { p.text })
@@ -1933,7 +1933,7 @@ impl HistoryView {
                         .cursor_pointer()
                         .hover(|s| s.bg(p.hover))
                         .on_click(cx.listener(|_, _, _, cx| toggle_workspace_column(cx)))
-                        .tooltip(tip(tr("Show or hide the workspace (Ctrl+Alt+P)").into()))
+                        .tooltip(tip(git_cowork_core::shortcuts::labels(tr("Show or hide the workspace (Ctrl+Alt+P)")).into()))
                         .child(icon("layers", 17., p.secondary)),
                 )
             })
@@ -1948,7 +1948,7 @@ impl HistoryView {
                         this.sidebar_visible = !this.sidebar_visible;
                         cx.notify();
                     }))
-                    .tooltip(tip(tr("Show or hide the sidebar (Ctrl+Alt+S)").into()))
+                    .tooltip(tip(git_cowork_core::shortcuts::labels(tr("Show or hide the sidebar (Ctrl+Alt+S)")).into()))
                     .child(icon("panel-left", 17., p.secondary)),
             )
             .child(picker(tr("repository"), self.repo.name.clone()).tooltip(tip(main_path.display().to_string())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -2011,7 +2011,7 @@ impl HistoryView {
         let on = self.toolbar_enabled();
         let act = |i: usize| cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| this.toolbar_action(i, window, cx));
         let items: Vec<AnyElement> = vec![
-            tool("tb-fetch", tr("Fetch"), "refresh-cw", 0, on[0], 40.).tooltip(tip(tr("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)").into())).on_click(act(0)).into_any_element(),
+            tool("tb-fetch", tr("Fetch"), "refresh-cw", 0, on[0], 40.).tooltip(tip(git_cowork_core::shortcuts::labels(tr("Fetch all remotes (git fetch --all --prune, Ctrl+Shift+F)")).into())).on_click(act(0)).into_any_element(),
             div()
                 .flex()
                 .child(tool("tb-pull", tr("Pull"), "arrow-down-to-line", behind, on[1], 0.).tooltip(tip(pull_help)).on_click(act(1)))
@@ -3712,7 +3712,7 @@ impl HistoryView {
             .child(
                 div()
                     .id("toggle-log")
-                    .tooltip(help::help(if self.show_log { tr("Hide command log (Ctrl+J)") } else { tr("Show command log (Ctrl+J)") }, p.dark))
+                    .tooltip(help::help(git_cowork_core::shortcuts::labels(if self.show_log { tr("Hide command log (Ctrl+J)") } else { tr("Show command log (Ctrl+J)") }), p.dark))
                     .cursor_pointer()
                     .child(icon("scroll-text", 12., if self.show_log { p.accent } else { p.secondary }))
                     .on_click(cx.listener(|this, _, _, cx| {

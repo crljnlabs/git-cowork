@@ -30,6 +30,7 @@ pub mod remote;
 pub mod run;
 pub mod semantic_version;
 pub mod session;
+pub mod shortcuts;
 pub mod stash;
 pub mod status;
 pub mod tab_reorder;

@@ -389,11 +389,13 @@ pub fn new_token(host_name: &str, kind: HostKind, username: &str, token: &str) -
 /// passphrase. On Linux a Secret Service item: the attributes (app,
 /// account id) are on secret-tool's command line, the secret only on its
 /// stdin and stdout. On Windows a generic credential in the Credential
-/// Manager (`git-cowork/account/<id>`, `git-cowork/sshkey/<path>`).
+/// Manager (`git-cowork/account/<id>`, `git-cowork/sshkey/<path>`). On
+/// macOS a generic password in the login keychain (service
+/// `git-cowork/account` or `git-cowork/sshkey`).
 mod keyring {
     use super::*;
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     mod backend {
         use super::*;
         use std::io::Write;
@@ -458,6 +460,178 @@ mod keyring {
         pub fn clear(kind: &str, key: &str) -> Result<Result<(), String>, String> {
             let (ok, _, err) = run(&["clear", "application", APP, kind, key], None)?;
             Ok(if ok || err.is_empty() { Ok(()) } else { Err(err) })
+        }
+    }
+
+    /// macOS: /usr/bin/security, as secret-tool on Linux. The service is
+    /// "git-cowork/<kind>", so these items never meet the Mac app's own
+    /// (service "git-cowork", Keychain.swift). The secret goes to
+    /// `security -i` on stdin, as hex, and comes back from
+    /// `find-generic-password -g`: never on a command line. `security -i`
+    /// doesn't report a failed command, so a store reads the item back.
+    #[cfg(target_os = "macos")]
+    mod backend {
+        use super::*;
+        use std::io::Write;
+        use std::path::Path;
+
+        const SECURITY: &str = "/usr/bin/security";
+
+        fn service(kind: &str) -> String {
+            format!("git-cowork/{kind}")
+        }
+
+        /// An argument for `security -i`, which splits its lines like a shell.
+        fn quoted(s: &str) -> String {
+            format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+        }
+
+        fn hex(s: &str) -> String {
+            s.bytes().map(|b| format!("{b:02x}")).collect()
+        }
+
+        /// The exit code, stdout and stderr of `security ARGS`.
+        fn run(args: &[&str], input: Option<&str>) -> Result<(i32, String, String), String> {
+            let mut child = git_cowork_core::run::program(SECURITY)
+                .args(args)
+                .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| trf("Couldn't start security: %@", &[&e]))?;
+            if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let mut out = String::new();
+            let mut err = String::new();
+            if let Some(mut o) = child.stdout.take() {
+                let _ = o.read_to_string(&mut out);
+            }
+            if let Some(mut e) = child.stderr.take() {
+                let _ = e.read_to_string(&mut err);
+            }
+            let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+            Ok((code, out, err))
+        }
+
+        /// The secret in `find-generic-password -g`'s "password: …" line:
+        /// `"text"` when it is printable, else `0xHEX  "escaped"`.
+        pub(super) fn parse_password(stderr: &str) -> Option<String> {
+            let line = stderr.lines().find_map(|l| l.strip_prefix("password: "))?;
+            if let Some(h) = line.strip_prefix("0x") {
+                let h = h.split_whitespace().next().unwrap_or("");
+                let bytes: Option<Vec<u8>> = (0..h.len()).step_by(2).map(|i| h.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok())).collect();
+                return bytes.and_then(|b| String::from_utf8(b).ok());
+            }
+            line.strip_prefix('"').and_then(|l| l.strip_suffix('"')).map(str::to_string)
+        }
+
+        /// The keychain, for tests; None is the user's default (login) one.
+        fn keychain_arg(keychain: Option<&Path>) -> Vec<String> {
+            keychain.map(|k| k.to_string_lossy().into_owned()).into_iter().collect()
+        }
+
+        pub fn problem(err: &str) -> String {
+            let detail = if err.is_empty() { String::new() } else { format!(" {err}") };
+            trf("The keychain didn't answer. Is the login keychain unlocked?%@", &[&detail])
+        }
+
+        pub fn store(kind: &str, key: &str, label: &str, secret: &str) -> Result<Result<(), String>, String> {
+            store_in(None, kind, key, label, secret)
+        }
+
+        pub(super) fn store_in(keychain: Option<&Path>, kind: &str, key: &str, label: &str, secret: &str) -> Result<Result<(), String>, String> {
+            let mut line = format!("add-generic-password -U -s {} -a {} -l {} -X {}", quoted(&service(kind)), quoted(key), quoted(label), hex(secret));
+            for k in keychain_arg(keychain) {
+                line.push(' ');
+                line.push_str(&quoted(&k));
+            }
+            line.push('\n');
+            let (_, _, err) = run(&["-i"], Some(&line))?;
+            Ok(match lookup_in(keychain, kind, key) {
+                Ok(Some(back)) if back == secret => Ok(()),
+                Ok(_) => Err(err.trim().to_string()),
+                Err(e) => Err(e),
+            })
+        }
+
+        /// None when the keychain has no item for it.
+        pub fn lookup(kind: &str, key: &str) -> Result<Option<String>, String> {
+            lookup_in(None, kind, key)
+        }
+
+        pub(super) fn lookup_in(keychain: Option<&Path>, kind: &str, key: &str) -> Result<Option<String>, String> {
+            let svc = service(kind);
+            let k = keychain_arg(keychain);
+            let mut args = vec!["find-generic-password", "-g", "-s", &svc, "-a", key];
+            args.extend(k.iter().map(String::as_str));
+            match run(&args, None)? {
+                (0, _, err) => Ok(parse_password(&err).filter(|t| !t.is_empty())),
+                // errSecItemNotFound
+                (44, _, _) => Ok(None),
+                (_, _, err) => Err(problem(err.trim())),
+            }
+        }
+
+        pub fn clear(kind: &str, key: &str) -> Result<Result<(), String>, String> {
+            clear_in(None, kind, key)
+        }
+
+        pub(super) fn clear_in(keychain: Option<&Path>, kind: &str, key: &str) -> Result<Result<(), String>, String> {
+            let svc = service(kind);
+            let k = keychain_arg(keychain);
+            let mut args = vec!["delete-generic-password", "-s", &svc, "-a", key];
+            args.extend(k.iter().map(String::as_str));
+            let (code, _, err) = run(&args, None)?;
+            Ok(if code == 0 || code == 44 { Ok(()) } else { Err(err.trim().to_string()) })
+        }
+
+        /// A throwaway keychain, never the user's: made unlocked and without
+        /// a lock timeout (so nothing asks for its password), deleted after.
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            struct TempKeychain(std::path::PathBuf);
+
+            impl Drop for TempKeychain {
+                fn drop(&mut self) {
+                    let _ = run(&["delete-keychain", &self.0.to_string_lossy()], None);
+                }
+            }
+
+            #[test]
+            fn parses_both_password_forms() {
+                assert_eq!(parse_password("password: \"plain \"quoted\" text\"\n").as_deref(), Some("plain \"quoted\" text"));
+                assert_eq!(parse_password("password: 0x610A62  \"a\\012b\"\n").as_deref(), Some("a\nb"));
+                assert_eq!(parse_password("password: 0xC3BC  \"\\303\\274\"").as_deref(), Some("ü"));
+                assert_eq!(parse_password("keychain: \"x\"\n"), None);
+            }
+
+            #[test]
+            fn roundtrip_in_a_throwaway_keychain() {
+                let path = std::env::temp_dir().join(format!("git-cowork-test-{}.keychain-db", std::process::id()));
+                let p = path.to_string_lossy().into_owned();
+                let _ = std::fs::remove_file(&path);
+                assert_eq!(run(&["create-keychain", "-p", "test", &p], None).unwrap().0, 0);
+                let kc = TempKeychain(path.clone());
+                assert!(path.exists(), "security -i would fall back to the login keychain");
+                run(&["unlock-keychain", "-p", "test", &p], None).unwrap();
+                run(&["set-keychain-settings", &p], None).unwrap();
+                let k = Some(kc.0.as_path());
+                let key = "/Users/x/.ssh/my \"odd\" key\\1";
+                assert_eq!(lookup_in(k, "sshkey", key), Ok(None));
+                for secret in ["{\"access\":\"tok\\en\"}", "pässphrase 1", "two\nlines", "deadbeef"] {
+                    assert_eq!(store_in(k, "sshkey", key, "git-cowork SSH key: test", secret), Ok(Ok(())), "{secret}");
+                    assert_eq!(lookup_in(k, "sshkey", key), Ok(Some(secret.to_string())), "{secret}");
+                }
+                // Another kind is another item.
+                assert_eq!(lookup_in(k, "account", key), Ok(None));
+                assert_eq!(clear_in(k, "sshkey", key), Ok(Ok(())));
+                assert_eq!(lookup_in(k, "sshkey", key), Ok(None));
+                // Clearing what isn't there is fine.
+                assert_eq!(clear_in(k, "sshkey", key), Ok(Ok(())));
+            }
         }
     }
 
