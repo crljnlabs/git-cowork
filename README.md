@@ -27,6 +27,24 @@ runs the command line tool.
 
 ## Build
 
+Needs Rust (stable, from [rustup](https://rustup.rs)) and git. Libraries and
+tools for the build:
+
+```bash
+# Debian 13, Ubuntu 24.04
+sudo apt install build-essential pkg-config cmake libxcb1-dev libxkbcommon-dev \
+  libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
+# Fedora 45
+sudo dnf install gcc gcc-c++ make pkgconf-pkg-config cmake libxcb-devel \
+  libxkbcommon-devel libxkbcommon-x11-devel wayland-devel fontconfig-devel freetype-devel
+# Arch
+sudo pacman -S --needed base-devel cmake libxcb libxkbcommon libxkbcommon-x11 wayland fontconfig freetype2
+```
+
+The Mac app is a submodule (its translations are built in):
+`git clone --recurse-submodules`, or `git submodule update --init` in a
+clone.
+
 ```bash
 cargo build --release
 scripts/package.sh 0.1.0 dist deb       # or rpm, appimage
