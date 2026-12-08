@@ -6,8 +6,11 @@
 //! Without `$XDG_RUNTIME_DIR` nothing is wired up: git keeps your own setup.
 //! macOS has no runtime dir: there the folder is in `$TMPDIR`, which macOS
 //! makes per user and private (/var/folders/…/T, mode 0700).
-//! Nor on Windows, where credential-cache doesn't exist (its socket is a
-//! Unix one) and Git for Windows brings its own Credential Manager.
+//! On Windows credential-cache doesn't exist (its socket is a Unix one):
+//! there git asks the app itself (`--git-credential`), which reads the
+//! token from the Credential Manager, and the folder for the ssh config
+//! is `%LOCALAPPDATA%\git-cowork\run`, private to the user like the rest
+//! of the profile.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,7 +28,9 @@ const CACHE_TIMEOUT: &str = "3600";
 /// be private (missing runtime dir, someone else's folder, loose mode).
 #[cfg(not(unix))]
 fn dir() -> Option<PathBuf> {
-    None
+    let d = git_cowork_core::dirs::state()?.join("run");
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
 }
 
 #[cfg(unix)]
@@ -66,6 +71,7 @@ fn current_uid() -> u32 {
     getuid()
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn cache(socket: &Path, action: &str, input: &[u8]) {
     let Ok(mut child) = git_cowork_core::run::program("git")
         .args(["credential-cache", "--socket"])
@@ -122,6 +128,7 @@ fn prepare(repo: &Path, args: &[&str]) -> git_cowork_core::run::NetworkSetup {
     let Some(d) = dir() else { return setup };
     let picked = selected(repo, args, &all);
     let mut out = Vec::new();
+    #[cfg(unix)]
     for a in picked.iter().cloned() {
         let socket = d.join(credentials::socket_name(&a, &all));
         if let Ok(Some(t)) = accounts::tokens(&a)
@@ -131,9 +138,32 @@ fn prepare(repo: &Path, args: &[&str]) -> git_cowork_core::run::NetworkSetup {
         }
         out.extend(credentials::config_args(&[a.host.as_str()], &socket.to_string_lossy()));
     }
+    #[cfg(not(unix))]
+    if let Ok(me) = std::env::current_exe() {
+        for a in &picked {
+            out.extend(credentials::helper_args(&[a.host.as_str()], &credentials::app_helper(&me.to_string_lossy(), &a.id())));
+        }
+    }
     setup.args = out;
     setup.env = crate::ssh_keys::ssh_env(repo, &picked, &d);
     setup
+}
+
+/// Started by git as credential helper (`--git-credential <account> <action>`):
+/// answers `get` with the account's token, ignores `store` and `erase` (the
+/// keyring is the app's to change). Returns the exit code.
+pub fn helper_main(args: &[String]) -> i32 {
+    use std::io::Read;
+    let mut request = String::new();
+    let _ = std::io::stdin().read_to_string(&mut request);
+    let (Some(id), Some("get")) = (args.first(), args.get(1).map(String::as_str)) else { return 0 };
+    let Some(a) = accounts::all().into_iter().find(|a| &a.id() == id) else { return 0 };
+    if let Ok(Some(t)) = accounts::tokens(&a)
+        && let Some(answer) = credentials::helper_answer(&request, &a.host, a.git_username(), &t.access)
+    {
+        let _ = std::io::stdout().write_all(&answer);
+    }
+    0
 }
 
 pub fn install() {

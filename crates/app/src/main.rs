@@ -34,6 +34,11 @@ fn rss_anon_mb() -> usize {
 }
 
 fn main() {
+    // Started by git as credential helper (Windows): answer and end.
+    if std::env::args().nth(1).as_deref() == Some(git_cowork_core::host::credentials::APP_HELPER_ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(credentials::helper_main(&rest));
+    }
     // Started by ssh as git-cowork's askpass: answer and end, nothing else.
     if ssh_keys::is_askpass() {
         std::process::exit(ssh_keys::askpass_main());

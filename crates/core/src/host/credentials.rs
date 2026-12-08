@@ -33,7 +33,33 @@ pub fn short_hash(s: &str) -> String {
 
 /// `-c` options for git, one pair per host.
 pub fn config_args<S: AsRef<str>>(hosts: &[S], socket_path: &str) -> Vec<String> {
-    let helper = format!("cache --socket {}", shell_quote(socket_path));
+    helper_args(hosts, &format!("cache --socket {}", shell_quote(socket_path)))
+}
+
+/// The app itself as git's credential helper, for one account: Windows,
+/// where git's credential-cache doesn't exist (its socket is a Unix one).
+/// git runs a helper starting with "!" through its shell and adds the
+/// action (get, store, erase). The token never is on a command line: the
+/// helper reads it from the keyring when git asks.
+pub fn app_helper(exe: &str, account_id: &str) -> String {
+    format!("!{} {} {}", shell_quote(&exe.replace('\\', "/")), APP_HELPER_ARG, shell_quote(account_id))
+}
+
+/// First argument of the app when git runs it as credential helper.
+pub const APP_HELPER_ARG: &str = "--git-credential";
+
+/// The helper's answer to `get`: the account's login for `request` (git's
+/// key=value lines), or None when it asks for another host or protocol.
+pub fn helper_answer(request: &str, host: &str, username: &str, password: &str) -> Option<Vec<u8>> {
+    let value = |key: &str| request.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='));
+    if value("protocol") != Some("https") || value("host").and_then(HostAccount::normalize_host).as_deref() != Some(host) {
+        return None;
+    }
+    store_input(host, username, password)
+}
+
+/// `-c` options that make `helper` the only credential helper for each host.
+pub fn helper_args<S: AsRef<str>>(hosts: &[S], helper: &str) -> Vec<String> {
     hosts
         .iter()
         .filter_map(|h| HostAccount::normalize_host(h.as_ref()))
@@ -90,6 +116,23 @@ pub fn shell_quote(s: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_as_helper() {
+        assert_eq!(
+            app_helper(r"C:\Program Files\git-cowork\git-cowork.exe", "anna@forge.example"),
+            "!'C:/Program Files/git-cowork/git-cowork.exe' --git-credential 'anna@forge.example'"
+        );
+        assert_eq!(helper_args(&["forge.example"], "!x")[3], "credential.https://forge.example.helper=!x");
+        let ask = "protocol=https\nhost=forge.example\n\n";
+        assert_eq!(
+            helper_answer(ask, "forge.example", "anna", "tok").as_deref(),
+            Some(b"protocol=https\nhost=forge.example\nusername=anna\npassword=tok\n\n".as_slice())
+        );
+        assert_eq!(helper_answer("protocol=https\nhost=other.example\n", "forge.example", "anna", "tok"), None);
+        assert_eq!(helper_answer("protocol=http\nhost=forge.example\n", "forge.example", "anna", "tok"), None);
+        assert_eq!(helper_answer("protocol=https\nhost=forge.example\n", "forge.example", "anna", "to\nk"), None);
+    }
     use crate::remote_links::HostKind;
     use crate::host::account::AuthMethod;
     use std::io::Write;
