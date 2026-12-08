@@ -85,7 +85,7 @@ fn main() -> ExitCode {
     }
     let command = spec::canonical(&typed).unwrap_or_else(|| typed.clone());
 
-    // Linux only: no repository needed, the app shows its welcome screen
+    // Linux and Windows: no repository needed, the app shows its welcome screen
     // for a folder that isn't one.
     if command == "open" {
         let path = args.positional.get(1).map(String::as_str).or(args.value("C")).unwrap_or(".");
