@@ -8,13 +8,20 @@
 "not on this computer" = "nicht auf diesem Computer";
 "Restart git-cowork to use it." = "Starte git-cowork neu, um sie zu verwenden.";
 
-/* From git-cowork pull requests ported before they were merged (#45, #54, #55). */
+/* From git-cowork pull requests ported before they were merged (#45, #54, #55, #57). */
 "Show the current branch" = "Aktuellen Branch anzeigen";
 "Each repository and worktree in the workspace tree shows the branch it has checked out as a badge." = "Jedes Repository und jeder Worktree im Projektmappen-Baum zeigt den ausgecheckten Branch als Badge.";
 "On branch %@" = "Auf Branch %@";
 "Detached HEAD at %@" = "Detached HEAD bei %@";
 "%@ is checked out in the main worktree %@. It stays on the same commit there, without a branch (detached HEAD). Its files and uncommitted changes stay as they are." = "%1$@ ist im Haupt-Worktree %2$@ ausgecheckt. Dort bleibt derselbe Commit ausgecheckt, nur ohne Branch (detached HEAD). Dateien und nicht committete Änderungen bleiben, wie sie sind.";
 "The folder %@ no longer exists." = "Den Ordner %@ gibt es nicht mehr.";
+"%@ is checked out in the worktree %@" = "%1$@ ist im Worktree %2$@ ausgecheckt";
+"Check it out here, and the worktree %@ lets go of it: it stays on the same commit without a branch (detached HEAD), and its files and uncommitted changes stay as they are. Or open that worktree." = "Checke ihn hier aus, dann gibt ihn der Worktree %@ frei: Er bleibt auf demselben Commit, nur ohne Branch (detached HEAD), und seine Dateien und nicht committeten Änderungen bleiben, wie sie sind. Oder öffne diesen Worktree.";
+"Check Out Here" = "Hier auschecken";
+"Check out %@ in this worktree?" = "%@ in diesem Worktree auschecken?";
+"This tab shows the worktree %@, a second folder of the repository. A branch checked out here stays with this folder, and the main worktree can't check it out until this one lets go of it. To work on %@ in the main worktree, check it out there." = "Dieser Tab zeigt den Worktree %1$@, einen zweiten Ordner des Repositorys. Ein Branch, der hier ausgecheckt wird, bleibt bei diesem Ordner, und der Haupt-Worktree kann ihn erst auschecken, wenn dieser ihn wieder freigibt. Um im Haupt-Worktree an %2$@ zu arbeiten, checke ihn dort aus.";
+"Check Out in Main Worktree" = "Im Haupt-Worktree auschecken";
+"Check Out in This Worktree" = "In diesem Worktree auschecken";
 
 /* Linux wording: keyboard shortcuts (Strg, Umschalt as in German KDE and GNOME). */
 "Show or hide the workspace (Ctrl+Alt+P)" = "Projektmappe ein- oder ausblenden (Strg+Alt+P)";

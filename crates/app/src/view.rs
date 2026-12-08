@@ -680,6 +680,12 @@ impl HistoryView {
                 let items = view.branch_menu();
                 view.open_menu(point(px(300.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
+            Some(d) if d.starts_with("checkout:") => {
+                // checkout:BRANCH: what checking it out does here, e.g. the
+                // WorktreeCheckout question (git-cowork PR #57).
+                let name = d["checkout:".len()..].to_string();
+                view.checkout_local(name, window, cx);
+            }
             Some("worktree-picker") => {
                 let items = view.worktree_menu();
                 view.open_menu(point(px(150.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);

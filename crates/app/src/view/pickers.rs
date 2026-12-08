@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 
-use git_cowork_core::branch;
 
 use super::HistoryView;
 use super::menu::{MenuItem, sections};
@@ -161,29 +160,21 @@ impl HistoryView {
         }
     }
 
+    /// A branch checked out in another worktree says where. Choosing it goes
+    /// through checkout like any other (git-cowork PR #57, RepoToolbar.swift):
+    /// it opens the main worktree, or asks whether to take the branch from a
+    /// linked one.
     fn branch_item(&self, name: &str, label: String) -> MenuItem {
+        let n = name.to_string();
         if let Some(w) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(name) && w.path != self.repo.path) {
-            let p = w.path.clone();
             let folder = self.worktree_name(w);
             let help = trf("Checked out in worktree %@", &[&w.path.to_string_lossy()]);
-            return MenuItem::new(trf("%@ — in %@", &[&label, &folder]), move |this, _, cx| this.open_worktree_here(p, cx)).help(help);
+            return MenuItem::new(trf("%@ — in %@", &[&label, &folder]), move |this, window, cx| this.checkout_local(n, window, cx)).help(help);
         }
         let head = self.repo.status.branch.as_deref() == Some(name);
-        let n = name.to_string();
         MenuItem::new(label, move |this, window, cx| {
             if !head {
-                this.run_git(
-                    tr("Checkout"),
-                    super::changes::Refresh::All,
-                    move |root| branch::checkout_local(root, &n),
-                    |this, rec, _, _| {
-                        if let Some(Some(r)) = rec {
-                            this.last_undo = Some(r);
-                        }
-                    },
-                    window,
-                    cx,
-                )
+                this.checkout_local(n, window, cx)
             }
         })
         .checked(head)

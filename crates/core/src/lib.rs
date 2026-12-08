@@ -34,4 +34,5 @@ pub mod stash;
 pub mod status;
 pub mod tab_reorder;
 pub mod workspace;
+pub mod worktree_checkout;
 pub mod undo;
