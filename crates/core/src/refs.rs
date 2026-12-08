@@ -56,11 +56,15 @@ pub fn is_usable_url(url: &str) -> bool {
 }
 
 /// WorktreePath.suggest: a sibling of the main checkout, "<repo>-<branch>"
-/// ("/src/app" + "feat/x" -> "/src/app-feat-x").
+/// ("/src/app" + "feat/x" -> "/src/app-feat-x"). Joined with the separator
+/// the path already uses: git gives Windows paths with "/" (C:/src/app),
+/// and Path::join would add a "\\" to those.
 pub fn suggest_worktree_path(main: &Path, branch: &str) -> String {
     let safe = branch.replace('/', "-");
     let name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    main.parent().unwrap_or(Path::new("/")).join(format!("{name}-{safe}")).to_string_lossy().into_owned()
+    let parent = main.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
+    let sep = if parent.contains('\\') && !parent.contains('/') { '\\' } else { '/' };
+    format!("{}{sep}{name}-{safe}", parent.trim_end_matches(sep))
 }
 
 /// WorktreePath.unique: `path`, or `path-2`, `path-3` … when that exists.
@@ -81,8 +85,13 @@ mod tests {
 
     #[test]
     fn suggests_sibling_folder() {
-        // Joined the platform's way: "/src\\app-feat-x" on Windows.
-        assert_eq!(suggest_worktree_path(Path::new("/src/app"), "feat/x"), Path::new("/src").join("app-feat-x").to_string_lossy());
+        assert_eq!(suggest_worktree_path(Path::new("/src/app"), "feat/x"), "/src/app-feat-x");
+        assert_eq!(suggest_worktree_path(Path::new("/app"), "x"), "/app-x");
+        // Windows, as git writes it, and as Windows does.
+        assert_eq!(suggest_worktree_path(Path::new("C:/src/app"), "x"), "C:/src/app-x");
+        if cfg!(windows) {
+            assert_eq!(suggest_worktree_path(Path::new(r"C:\src\app"), "x"), r"C:\src\app-x");
+        }
     }
 
     #[test]
