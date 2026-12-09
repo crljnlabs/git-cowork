@@ -40,10 +40,10 @@ mod tests {
     use super::*;
 
     fn local(name: &str, head: bool) -> Badge {
-        Badge { name: name.into(), local: true, remote: false, tag: false, head }
+        Badge { name: name.into(), local: true, head, ..Default::default() }
     }
     fn remote(name: &str) -> Badge {
-        Badge { name: name.into(), local: false, remote: true, tag: false, head: false }
+        Badge { name: name.into(), remote: true, ..Default::default() }
     }
 
     #[test]
