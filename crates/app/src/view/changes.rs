@@ -1639,7 +1639,10 @@ impl HistoryView {
                 .items_center()
                 .gap(px(8.))
                 .px(px(m::PANEL_PADDING))
-                .py(px(8.))
+                // Space.m above and below; the Divider overlays the bottom
+                // padding there, so the border takes 1 of it here.
+                .pt(px(8.))
+                .pb(px(7.))
                 .bg(alpha(p.accent, 0.12))
                 .border_b_1()
                 .border_color(p.separator)

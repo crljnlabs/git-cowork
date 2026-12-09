@@ -3691,21 +3691,31 @@ impl HistoryView {
         let author = parts::author_block(&c.author, &c.email, &c.stamp, committed, self.parent_links(&c.parents.clone(), p, cx), p);
         let co_authors = (!co_authors.is_empty()).then(|| parts::co_author_list(&co_authors, p));
 
-        let chips = div().flex().flex_wrap().gap(px(4.)).children(c.badges.iter().enumerate().map(|(i, b)| {
-            let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
+        // CommitPanel: a RefBadge per ref (refsByCommit, the local branch
+        // and its remote apart), on the lane's tint: its symbol, the name
+        // in the primary color, semibold only for HEAD (Components.swift).
+        let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
+        let head_branch = self.repo.head_branch.clone();
+        let chips = div().flex().flex_wrap().gap(px(4.)).children(c.refs.iter().enumerate().map(|(i, r)| {
+            let head = r.kind == RefKind::Local && r.name == head_branch;
+            let symbol = match r.kind {
+                RefKind::Local if head => "check",
+                RefKind::Local => "git-branch",
+                RefKind::Remote => "cloud",
+                RefKind::Tag => "tag",
+            };
             div()
                 .id(("commit-ref", i))
-                .tooltip(help::help(b.name.clone(), p.dark))
+                .tooltip(help::help(r.name.clone(), p.dark))
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .h(px(m::CHIP))
-                .px(px(7.))
+                .px(px(6.))
+                .py(px(2.))
                 .rounded(px(4.))
                 .bg(alpha(tint, 0.15))
-                .when(b.head, |d| d.child(icon("check", 11., p.readable_tint(tint))))
-                .when(b.tag, |d| d.child(icon("tag", 11., p.readable_tint(tint))))
-                .child(text(b.name.clone(), 11., p.readable_tint(tint)).font_weight(FontWeight::SEMIBOLD))
+                .child(icon(symbol, 10., p.text))
+                .child(text(r.name.clone(), 11., p.text).line_height(px(14.)).when(head, |t| t.font_weight(FontWeight::SEMIBOLD)))
         }));
 
         let links = self.commit_links(&c.id.clone(), &c.refs.clone(), p, cx);

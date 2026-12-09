@@ -58,10 +58,12 @@ pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<Stri
                 .flex_1()
                 .min_w_0()
                 .tooltip(super::help::help(email.to_string(), p.dark))
-                .child(text(name.to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD).min_w_0().truncate())
+                // AuthorBlock: VStack(spacing: 2) of body and small text, at
+                // their line heights (GPUI's default is much taller).
+                .child(text(name.to_string(), 13., p.text).font_weight(FontWeight::SEMIBOLD).line_height(px(16.)).min_w_0().truncate())
                 .gap(px(2.))
-                .child(text(trf("authored %@", &[&stamp]), 11., p.secondary).whitespace_nowrap())
-                .when_some(committed, |d, c| d.child(text(c, 11., p.tertiary))),
+                .child(text(trf("authored %@", &[&stamp]), 11., p.secondary).line_height(px(14.)).whitespace_nowrap())
+                .when_some(committed, |d, c| d.child(text(c, 11., p.tertiary).line_height(px(14.)))),
         )
         .children(parents)
 }
@@ -142,13 +144,16 @@ pub fn change_summary(files: &[FileChange], p: &Palette) -> Div {
     row
 }
 
-/// The bar above a file list: summary left, sort and Path | Tree right (subheaderHeight 34).
+/// The bar above a file list: summary left, sort and Path | Tree right
+/// (subheaderHeight 34, a Divider above and below). No background of its
+/// own, so the panel's shows, as on git-cowork.
 pub fn files_header(files: &[FileChange], controls: Div, p: &Palette) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
-        .h(px(34.))
+        .h(px(34. + 2.))
+        .bg(p.panel_header)
         .px(px(m::PANEL_PADDING))
         .border_t_1()
         .border_b_1()

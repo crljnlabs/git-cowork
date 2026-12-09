@@ -38,10 +38,11 @@ pub mod graph {
     pub const INITIALS: f32 = 7.5;
     pub const MIN_WIDTH: f32 = 60.0;
     pub const MAX_WIDTH: f32 = 360.0;
-    pub const BADGE_COLUMN: f32 = 150.0;
+    /// HistoryColumn.width of the refs and date columns.
+    pub const BADGE_COLUMN: f32 = 180.0;
     /// Left inset of the first badge (Theme.Metrics.panelPadding).
     pub const BADGE_LEAD: f32 = 12.0;
-    pub const DATE_COLUMN: f32 = 84.0;
+    pub const DATE_COLUMN: f32 = 92.0;
     /// HistoryColumn.width of the optional author and SHA columns.
     pub const AUTHOR_COLUMN: f32 = 140.0;
     pub const SHA_COLUMN: f32 = 76.0;
