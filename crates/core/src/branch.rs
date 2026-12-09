@@ -167,18 +167,6 @@ pub fn delete_local_detaching(root: &Path, main: &Path, name: &str, info: &Local
     delete_local(root, name, info)
 }
 
-/// WorktreeCheckout's "Check Out Here" (git-cowork PR #57): the worktree
-/// at `holder` lets go of `name` (`switch --detach`: same commit, files and
-/// uncommitted changes untouched), so the branch can be checked out
-/// elsewhere. Only while it still has the branch: it may have switched since
-/// the question was asked.
-pub fn let_go_of(holder: &Path, name: &str) -> Result<(), GitError> {
-    if crate::run::text(holder, &["symbolic-ref", "--quiet", "--short", "HEAD"]).trim() == name {
-        perform(holder, &["switch", "--detach"])?;
-    }
-    Ok(())
-}
-
 /// Deletes a branch on the server. Already gone there: clean up the stale
 /// entry here (fetch --prune) and still report the failure.
 pub fn delete_remote(root: &Path, remote: &str, branch: &str) -> Result<(), GitError> {
@@ -296,40 +284,6 @@ mod tests {
         delete_local_detaching(&wt, &main, "late", &info("late")).unwrap();
         assert_eq!(current_head(&main).branch.as_deref(), Some("main"));
         assert!(run::text(&main, &["branch", "--list", "late"]).trim().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_linked_worktree_lets_go_of_its_branch() {
-        // GitActionsSelfTest step 12 (PR #57): Check Out Here takes the
-        // branch from a linked worktree, which keeps its uncommitted change.
-        let dir = std::env::temp_dir().join(format!("gc-let-go-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let main = dir.join("main");
-        let wt = dir.join("wt");
-        std::fs::create_dir_all(&main).unwrap();
-        let g = |d: &Path, args: &[&str]| run::run(d, args, None).unwrap();
-        g(&main, &["init", "-q", "-b", "main"]);
-        g(&main, &["config", "user.name", "T"]);
-        g(&main, &["config", "user.email", "t@example.com"]);
-        g(&main, &["config", "commit.gpgsign", "false"]);
-        std::fs::write(main.join("a"), "1").unwrap();
-        g(&main, &["add", "."]);
-        g(&main, &["commit", "-qm", "one"]);
-        g(&main, &["worktree", "add", "-q", "-b", "development", wt.to_str().unwrap()]);
-        std::fs::write(wt.join("a"), "unsaved").unwrap();
-
-        assert!(checkout_local(&main, "development").is_err(), "git refuses while the worktree has it");
-        let_go_of(&wt, "development").unwrap();
-        assert_eq!(current_head(&wt).branch, None);
-        assert_eq!(std::fs::read_to_string(wt.join("a")).unwrap(), "unsaved");
-        checkout_local(&main, "development").unwrap();
-        assert_eq!(current_head(&main).branch.as_deref(), Some("development"));
-
-        // Not on the branch anymore: nothing to let go of, nothing changes.
-        g(&wt, &["switch", "-q", "-c", "elsewhere"]);
-        let_go_of(&wt, "development").unwrap();
-        assert_eq!(current_head(&wt).branch.as_deref(), Some("elsewhere"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

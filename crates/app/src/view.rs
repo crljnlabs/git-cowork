@@ -690,8 +690,8 @@ impl HistoryView {
                 view.open_menu(point(px(300.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
             Some(d) if d.starts_with("checkout:") => {
-                // checkout:BRANCH: what checking it out does here, e.g. the
-                // WorktreeCheckout question (git-cowork PR #57).
+                // checkout:BRANCH: what checking it out does here, e.g. where
+                // WorktreeCheckout sends it (git-cowork PR #61).
                 let name = d["checkout:".len()..].to_string();
                 view.checkout_local(name, window, cx);
             }

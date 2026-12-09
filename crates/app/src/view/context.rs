@@ -97,19 +97,20 @@ impl HistoryView {
         self.checkout_branch(local, Some(remote_ref), false, window, cx);
     }
 
-    /// RepoActions.checkout (git-cowork PR #57): with more than one
-    /// worktree, WorktreeCheckout decides where the branch goes. One the
-    /// main worktree has opens it, one a linked worktree has asks whether to
-    /// take it from there, and in a linked worktree any other branch asks
-    /// whether the main worktree was meant. `remote_ref`: a remote branch
-    /// whose local branch `local` is checked out (a new tracking one if there
-    /// is none). `pull`: catch up with it afterwards (checkoutAndPull).
+    /// RepoActions.checkout (git-cowork PR #61): with more than one
+    /// worktree, WorktreeCheckout decides where the branch goes, without
+    /// asking. One another worktree has opens that worktree; in a linked
+    /// worktree any other branch is checked out in the main worktree, which
+    /// then opens. A linked worktree keeps its branch. `remote_ref`: a remote
+    /// branch whose local branch `local` is checked out (a new tracking one
+    /// if there is none). `pull`: catch up with it afterwards
+    /// (checkoutAndPull); only when it was checked out in this tab, as the
+    /// other worktree's tab shows what's new on the remote.
     fn checkout_branch(&mut self, local: String, remote_ref: Option<String>, pull: bool, window: &mut Window, cx: &mut Context<Self>) {
         match worktree_checkout::resolve(&local, &self.repo.path, &self.repo.worktrees) {
             WorktreeCheckout::Here => self.checkout_here(local, remote_ref, pull, window, cx),
-            WorktreeCheckout::OpenMain(main) => self.open_worktree_here(main, cx),
-            WorktreeCheckout::AskTakeOrOpen(holder) => self.ask_take_or_open(local, remote_ref, pull, holder, cx),
-            WorktreeCheckout::AskMainOrHere { main } => self.ask_main_or_here(local, remote_ref, pull, main, cx),
+            WorktreeCheckout::Open(holder) => self.open_worktree_here(holder, cx),
+            WorktreeCheckout::InMain(main) => self.checkout_in_main(local, remote_ref, main, window, cx),
         }
     }
 
@@ -124,83 +125,29 @@ impl HistoryView {
         }
     }
 
-    /// A branch a linked worktree has checked out: take it from there, or
-    /// open that worktree (what checking it out always did before).
-    fn ask_take_or_open(&mut self, local: String, remote_ref: Option<String>, pull: bool, holder: PathBuf, cx: &mut Context<Self>) {
-        let name = holder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let path = holder.display().to_string();
-        let open = holder.clone();
-        self.alert(
-            trf("%@ is checked out in the worktree %@", &[&local, &name]),
-            trf(
-                "Check it out here, and the worktree %@ lets go of it: it stays on the same commit without a branch (detached HEAD), and its files and uncommitted changes stay as they are. Or open that worktree.",
-                &[&path],
-            ),
-            None,
-            vec![
-                AlertButton::cancel(tr("Cancel")),
-                AlertButton::new(tr("Open Worktree"), Role::Normal, move |this, _, cx| this.open_worktree_here(open, cx)),
-                AlertButton::new(tr("Check Out Here"), Role::Primary, move |this, window, cx| {
-                    let l2 = local.clone();
-                    this.run_git(
-                        tr("Checkout"),
-                        Refresh::All,
-                        move |_| branch::let_go_of(&holder, &l2),
-                        // None: it failed and was reported.
-                        move |this, done, window, cx| {
-                            if done.is_some() {
-                                this.checkout_here(local, remote_ref, pull, window, cx);
-                            }
-                        },
-                        window,
-                        cx,
-                    )
-                }),
-            ],
-            cx,
-        );
-    }
-
     /// This tab shows a linked worktree: check `local` out in the main
-    /// worktree and go there, or here, where it would stay with this folder.
-    /// The main route skips the pull: it belongs to the main worktree's tab,
-    /// whose toolbar shows what's new on the remote.
-    fn ask_main_or_here(&mut self, local: String, remote_ref: Option<String>, pull: bool, main: PathBuf, cx: &mut Context<Self>) {
-        let here = self.repo.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    /// worktree, then go there. A failed switch (changes there in the way)
+    /// shows git's message and stays in this tab.
+    fn checkout_in_main(&mut self, local: String, remote_ref: Option<String>, main: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let exists = self.repo.locals.contains(&local);
-        let (l2, r2) = (local.clone(), remote_ref.clone());
-        self.alert(
-            trf("Check out %@ in this worktree?", &[&local]),
-            trf(
-                "This tab shows the worktree %@, a second folder of the repository. A branch checked out here stays with this folder, and the main worktree can't check it out until this one lets go of it. To work on %@ in the main worktree, check it out there.",
-                &[&here, &local],
-            ),
-            None,
-            vec![
-                AlertButton::cancel(tr("Cancel")),
-                AlertButton::new(tr("Check Out in This Worktree"), Role::Normal, move |this, window, cx| this.checkout_here(l2, r2, pull, window, cx)),
-                AlertButton::new(tr("Check Out in Main Worktree"), Role::Primary, move |this, window, cx| {
-                    let m2 = main.clone();
-                    this.run_git(
-                        tr("Checkout"),
-                        Refresh::All,
-                        move |_| match &remote_ref {
-                            Some(r) => branch::checkout_remote(&m2, r, &local, exists),
-                            None => branch::checkout_local(&m2, &local),
-                        },
-                        // Its undo record belongs to the main worktree, not this tab.
-                        move |this, done, _, cx| {
-                            if done.is_some() {
-                                this.open_worktree_here(main, cx);
-                            }
-                        },
-                        window,
-                        cx,
-                    )
-                }),
-            ],
+        let m2 = main.clone();
+        self.run_git(
+            tr("Checkout"),
+            Refresh::All,
+            move |_| match &remote_ref {
+                Some(r) => branch::checkout_remote(&m2, r, &local, exists),
+                None => branch::checkout_local(&m2, &local),
+            },
+            // Its undo record belongs to the main worktree, not this tab.
+            // None: it failed and was reported.
+            move |this, done, _, cx| {
+                if done.is_some() {
+                    this.open_worktree_here(main, cx);
+                }
+            },
+            window,
             cx,
-        );
+        )
     }
 
     /// RepoActions.checkoutAndPull: double-click on a remote branch checks
