@@ -115,6 +115,10 @@ fn main() {
     credentials::install();
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
+        // Closing the last window ends the app on macOS too, as it already
+        // does on Linux and Windows: the red button in the title bar quits.
+        // The Mac app keeps running in the Dock; the user wants it to end.
+        cx.set_quit_mode(QuitMode::LastWindowClosed);
         // Credentials.stop: the cache daemons end with the app.
         cx.on_app_quit(|_| async { credentials::stop() }).detach();
         // Quit (Cmd+Q on the Mac): every window at once, tabs stay saved.
