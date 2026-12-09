@@ -1026,14 +1026,16 @@ impl HistoryView {
     }
 
     /// FileRow: status icon, grey folder + file name, a hover button.
+    /// Outside the plain Lists (ReviewPanel.changeRow) it is rowHeight high.
     pub(super) fn file_row(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        self.file_row_at(f, target, open, editable, 0, true, p, cx)
+        self.file_row_at(f, target, open, editable, 0, true, m::ROW, p, cx)
     }
 
     /// FileRow at a tree `depth`; without `show_directory` only the name
     /// (tree mode). `editable` rows have the hover button and the file menu.
+    /// `height`: m::FILE_ROW in the plain Lists, m::ROW elsewhere.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn file_row_at(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, depth: usize, show_directory: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn file_row_at(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, depth: usize, show_directory: bool, height: f32, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let (ic, col) = p.status(f.status);
         let id = SharedString::from(format!("file-{:?}-{}", f.area, f.path));
         let hovered = editable && self.hovered_file.as_ref() == Some(&id);
@@ -1053,7 +1055,7 @@ impl HistoryView {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(m::FILE_ROW))
+            .h(px(height))
             .mx(px(-6.))
             .px(px(6.))
             .pl(px(6. + depth as f32 * 14.))

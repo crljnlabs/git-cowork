@@ -98,7 +98,7 @@ impl HistoryView {
                 FileListItem::File(f, depth) => {
                     let t = target(&f);
                     let is_open = open.as_ref() == Some(&t);
-                    self.file_row_at(f, t, is_open, editable, depth, s.file_view == FileViewMode::Path, p, cx)
+                    self.file_row_at(f, t, is_open, editable, depth, s.file_view == FileViewMode::Path, m::FILE_ROW, p, cx)
                 }
             })
             .collect()
