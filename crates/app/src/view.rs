@@ -720,6 +720,23 @@ impl HistoryView {
                 let items = view.repository_menu();
                 view.open_menu(point(px(40.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
             }
+            // Check for Updates… from the repository menu.
+            Some("update-check") => view.check_for_updates(cx),
+            // The update panel, as a click on the badge opens it once the check found one.
+            Some("update-panel") => {
+                let at = point(window.viewport_size().width * 0.7, window.viewport_size().height - px(m::STATUSBAR + 4.));
+                let check = updater::Updater::check(&updater::Updater::shared(cx), cx);
+                cx.spawn(async move |this, cx| {
+                    if check.await {
+                        this.update(cx, |this, cx| {
+                            this.update_panel_at = Some(at);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+            }
             Some(d) if d.starts_with("side-menu:") => {
                 let name = d["side-menu:".len()..].to_string();
                 let items = view.sidebar_local_menu(name);

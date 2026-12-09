@@ -220,7 +220,7 @@ impl HistoryView {
         )
     }
 
-    /// UpdatePanel: the version, its notes, and the way to install it.
+    /// UpdatePanel: the version and the way to install it.
     pub(super) fn update_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.update_panel_at?;
         let u = Updater::shared(cx).read(cx);
@@ -244,9 +244,9 @@ impl HistoryView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(text(trf("git-cowork %@ is available", &[&r.version]), 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(text(trf("You have %@.", &[&current]), 12., p.secondary));
-        if !r.notes.trim().is_empty() {
-            card = card.child(div().id("update-notes").max_h(px(180.)).overflow_y_scroll().child(text(r.notes.trim().to_string(), 11., p.text).whitespace_normal()));
-        }
+        // No notes, unlike the Mac: a release's text (packages.yml) is how
+        // to install on every system, which only confuses next to the one
+        // command for this copy. "Release Notes" opens the page.
         // ActionButtonStyle.primary.
         let button = |id: &'static str, label: &'static str| primary_button(id, label, None, p.accent, p);
         let action = match &way {
@@ -336,12 +336,12 @@ impl HistoryView {
         let title = trf("git-cowork %@ is available", &[&r.version]);
         match u.way.clone() {
             UpdateWay::Command(shell, command) => {
-                let message = format!("{}\n{} {command}", trf("You have %@.", &[&current]), command_intro(shell));
+                let message = format!("{}\n\n{}\n{command}", trf("You have %@.", &[&current]), command_intro(shell));
                 let copy = AlertButton::new(tr("Copy Command"), Role::Primary, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(command)));
                 self.alert(title, message, None, vec![AlertButton::cancel(tr("Later")), copy], cx);
             }
             _ => {
-                let message = format!("{}\n{}", trf("You have %@.", &[&current]), tr("Download the new version from the release page."));
+                let message = format!("{}\n\n{}", trf("You have %@.", &[&current]), tr("Download the new version from the release page."));
                 let mut buttons = vec![AlertButton::cancel(tr("Later"))];
                 if let Some(page) = r.page {
                     buttons.push(AlertButton::new(tr("Open Release Page"), Role::Primary, move |_, _, _| {
