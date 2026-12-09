@@ -573,8 +573,13 @@ impl HistoryView {
             other
         } else if start.select_stash {
             stash_row
-        } else {
+        } else if start.select_commit.is_some() {
             None
+        } else {
+            // RepoModel.selection starts at .workingCopy: the working
+            // copy's row when there are changes (HistoryTable.headRow),
+            // else HEAD's commit.
+            rows.wip_row()
         }.or_else(|| head_commit.and_then(|i| rows.row_of_commit(i)));
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
