@@ -55,6 +55,7 @@ done
 [ "$(uname -s)" = Darwin ] || fail "macOS only: the .dmg is built and notarized here"
 [ "$(uname -m)" = arm64 ] || fail "Apple silicon only: the cask installs an arm64 build"
 command -v gh >/dev/null || fail "the GitHub CLI is missing: brew install gh"
+command -v cargo >/dev/null || fail "cargo is missing: install Rust with rustup (https://rustup.rs)"
 gh auth status >/dev/null 2>&1 || fail "the GitHub CLI is not signed in: gh auth login"
 
 git fetch -q origin
@@ -104,7 +105,8 @@ else
 fi
 if [ -z "$version" ]; then
   [ -t 0 ] || fail "no VERSION given and nobody to ask: scripts/release.sh 1.2.3"
-  read -r -p "Version (now $current) [$proposal]: " version || true
+  # Enter takes the proposal; end of input (Ctrl-D) cancels.
+  read -r -p "Version (now $current) [$proposal]: " version || { echo; fail "cancelled"; }
   version="${version:-$proposal}"
   version="${version#v}"
 fi
@@ -128,7 +130,10 @@ bump() {
   for c in "${CRATES[@]}"; do
     sed -i '' "1,/^version = /s/^version = \".*\"/version = \"$version\"/" "$c"
   done
-  cargo update --workspace --offline --quiet
+  if ! cargo update --workspace --offline --quiet; then
+    git restore -- Cargo.lock "${CRATES[@]}"
+    fail "cargo couldn't update Cargo.lock for $version"
+  fi
   local changed
   changed="$(git diff --name-only | sort | tr '\n' ' ')"
   if [ "$changed" != "Cargo.lock crates/app/Cargo.toml crates/cli/Cargo.toml crates/core/Cargo.toml " ]; then
