@@ -33,6 +33,7 @@ mod removals;
 pub mod workspace;
 pub mod host;
 pub mod scan;
+pub mod updater;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -181,6 +182,9 @@ pub struct HistoryView {
     _host_sub: Option<Subscription>,
     /// Redraws when a worktree removal starts or ends (any tab).
     _removals_sub: Subscription,
+    /// Where the update panel is open (above the status bar's badge).
+    update_panel_at: Option<Point<Pixels>>,
+    _updater_sub: Subscription,
     /// The host's open pull requests and whether the app can create one,
     /// kept here for the menus, which are built without a context.
     host_menu: HostMenu,
@@ -668,6 +672,11 @@ impl HistoryView {
             host: None,
             _host_sub: None,
             _removals_sub: cx.observe_global::<removals::WorktreeRemovals>(|_, cx| cx.notify()),
+            update_panel_at: None,
+            _updater_sub: {
+                let u = updater::Updater::shared(cx);
+                cx.observe(&u, |_, _, cx| cx.notify())
+            },
             host_menu: HostMenu::default(),
             accounts_seen: crate::accounts::generation(),
             account_config: String::new(),
@@ -1031,7 +1040,7 @@ impl HistoryView {
         if self.close_menu(cx) {
             return;
         }
-        if self.inbox.open_at.take().is_some() {
+        if self.inbox.open_at.take().is_some() || self.update_panel_at.take().is_some() {
             cx.notify();
             return;
         }
@@ -1650,7 +1659,7 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        help::menu_shown(window, cx.entity_id(), self.menu.is_some() || self.inbox.open_at.is_some());
+        help::menu_shown(window, cx.entity_id(), self.menu.is_some() || self.inbox.open_at.is_some() || self.update_panel_at.is_some());
         help::sheet_shown(window, cx.entity_id(), self.sheet.is_some() || self.confirm.is_some());
         if self.choosing() {
             return self.chooser_view(window, cx);
@@ -1856,6 +1865,7 @@ impl Render for HistoryView {
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
             .children(self.inbox_overlay(&p, cx))
+            .children(self.update_overlay(&p, cx))
             .children(self.menu_overlay(&p, window, cx))
             .children(self.confirm_overlay(&p, cx))
             .into_any_element()
@@ -3782,6 +3792,7 @@ impl HistoryView {
             .child(div().flex_1())
             .border_t_1()
             .border_color(p.separator)
+            .children(self.update_badge(p, cx))
             // AutoFetchStatus: only when background fetching paused for a sign-in.
             .when(self.auto_fetch.paused.is_some(), |d| {
                 d.child(

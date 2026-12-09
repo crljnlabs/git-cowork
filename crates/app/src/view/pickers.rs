@@ -88,6 +88,8 @@ impl HistoryView {
                 MenuItem::new(tr("Scan Folder…"), |_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
                 open_workspace,
                 MenuItem::new(tr("Settings…"), |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
+                // AppCommands: Help › Check for Updates… on the Mac.
+                MenuItem::new(tr("Check for Updates…"), |this, _, cx| this.check_for_updates(cx)),
             ],
             vec![MenuItem::new(tr("Show in Files"), move |_, _, _| {
                 let _ = external::open(&root.to_string_lossy());

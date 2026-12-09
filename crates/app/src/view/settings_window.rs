@@ -1058,7 +1058,12 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row(tr("Executable"), text(self.git_path.clone(), 13., p.secondary), &p));
         let updates = card(&f)
-            .child(note(tr("git-cowork updates with your package manager, for example from the AUR."), &p))
+            .child(row(tr("Check for updates automatically"), switch("updates", s.check_updates, &f, &p, |s, v| s.check_updates = v), &p))
+            .child(separator(&f))
+            .child(note(
+                tr("Once a day, git-cowork asks GitHub for the newest release. Nothing about you or your repositories is sent. When there's a new version, the status bar shows how to install it."),
+                &p,
+            ))
             .child(separator(&f))
             .child(row(tr("Version"), text(env!("CARGO_PKG_VERSION"), 13., p.secondary), &p));
 
