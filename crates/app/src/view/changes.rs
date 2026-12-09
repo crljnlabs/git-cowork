@@ -1423,6 +1423,7 @@ impl HistoryView {
             Some(st) => {
                 let mut list = div().id("wt-files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
                 let unstaged = st.unstaged_and_untracked();
+                let mut first = true;
                 for (key, title, files) in [
                     ("wt-conflicts", tr("Conflicted files"), st.conflicted.clone()),
                     ("wt-unstaged", tr("Unstaged files"), unstaged),
@@ -1432,7 +1433,7 @@ impl HistoryView {
                         continue;
                     }
                     let collapsed = self.collapsed_files.contains(key);
-                    list = list.child(section_header(key, title, files.len(), collapsed, p, cx));
+                    list = list.child(section_header(key, title, files.len(), collapsed, std::mem::take(&mut first), p, cx));
                     if !collapsed {
                         list = list.children(self.file_rows(&files, key, false, |f| DiffTarget::Worktree { path: path.clone(), file: f.clone() }, p, cx));
                     }
@@ -1695,13 +1696,18 @@ impl HistoryView {
 }
 
 /// SectionHeader: chevron, "Unstaged files", count; click to collapse.
-fn section_header(key: &'static str, title: &'static str, count: usize, collapsed: bool, p: &Palette, cx: &mut Context<HistoryView>) -> impl IntoElement {
+/// `top`: the List's first header floats with a hairline under it across
+/// the panel, as in the Changes panel.
+#[allow(clippy::too_many_arguments)]
+fn section_header(key: &'static str, title: &'static str, count: usize, collapsed: bool, top: bool, p: &Palette, cx: &mut Context<HistoryView>) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("section-{key}")))
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(4.))
         .h(px(m::FILE_SECTION))
+        .when(top, |d| d.h(px(m::FILE_SECTION + 1.)).mx(px(-m::PANEL_PADDING)).px(px(m::PANEL_PADDING)).border_b_1().border_color(p.separator))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.collapsed_files.remove(key) {
