@@ -87,16 +87,28 @@ impl Updater {
     /// Updater.check: asks GitHub for the newest release. The task's value
     /// is whether the check worked.
     pub fn check(this: &Entity<Self>, cx: &mut App) -> Task<bool> {
-        let start = this.update(cx, |u, cx| {
+        let (busy, start) = this.update(cx, |u, cx| {
             if u.checking || !u.can_update() {
-                return None;
+                return (u.checking, None);
             }
             u.checking = true;
             cx.notify();
-            u.current.clone()
+            (false, u.current.clone())
         });
-        let Some(current) = start else { return Task::ready(false) };
         let this = this.clone();
+        if busy {
+            // A check is already running (the automatic one): its answer.
+            return cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                    let (checking, ok) = this.read_with(cx, |u, _| (u.checking, u.error.is_none()));
+                    if !checking {
+                        return ok;
+                    }
+                }
+            });
+        }
+        let Some(current) = start else { return Task::ready(false) };
         cx.spawn(async move |cx| {
             let c = current.clone();
             let answer = cx.background_executor().spawn(async move { fetch(&c) }).await;
