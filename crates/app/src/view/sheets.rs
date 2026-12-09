@@ -1484,8 +1484,9 @@ impl HistoryView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(crate::theme::metrics::TOOLBAR))
+                // macOS 26 and later center a sheet in its window (measured
+                // on git-cowork), no longer hanging from the toolbar.
+                .items_center()
                 .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),

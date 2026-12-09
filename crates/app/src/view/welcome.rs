@@ -799,8 +799,7 @@ impl WelcomeView {
             .size_full()
             .flex()
             .justify_center()
-            .items_start()
-            .pt(px(60.))
+            .items_center()
             .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
             // A window of its own (from a repository window): the sheet is the window.
             .child(card)

@@ -636,8 +636,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),
@@ -704,8 +703,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),
@@ -779,8 +777,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),
@@ -880,8 +877,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),
