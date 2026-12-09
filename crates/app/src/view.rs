@@ -138,6 +138,7 @@ pub struct HistoryView {
     divider_frame: DividerFrame,
     /// Saves dragged widths once the divider rests.
     _save_widths: Option<Task<()>>,
+    _save_log_height: Option<Task<()>>,
     /// Width the inspector got in the last layout (for ViewThatFits-like choices).
     inspector_w: f32,
     /// What's running, for the status bar ("Fetch…").
@@ -632,6 +633,7 @@ impl HistoryView {
             col_anchor: None,
             divider_frame: DividerFrame::default(),
             _save_widths: None,
+            _save_log_height: None,
             sidebar_visible: true,
             inspector_w: layout::INSPECTOR_IDEAL,
             busy_label: None,
@@ -1774,11 +1776,12 @@ impl Render for HistoryView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .on_drag_move::<log_panel::DraggedLogDivider>(cx.listener(|this, e: &DragMoveEvent<log_panel::DraggedLogDivider>, _, cx| this.drag_log_divider(e.bounds, f32::from(e.event.position.y), cx)))
                             .child(
                                 div()
                                     .flex()
                                     .flex_1()
-                                    .min_h_0()
+                                    .min_h(px(git_cowork_core::command_log_height::PANELS_MINIMUM))
                                     .when(self.sidebar_visible, |d| {
                                         d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, sidebar_w, window, cx))).child(divider("divider-sidebar", Panel::Sidebar, &p))
                                     })
@@ -1786,7 +1789,7 @@ impl Render for HistoryView {
                                     .child(divider("divider-inspector", Panel::Inspector, &p))
                                     .child(div().w(px(inspector_w)).flex_none().h_full().child(inspector)),
                             )
-                            .when(self.show_log, |d| d.child(div().h(px(1.)).bg(p.separator)).child(self.log_panel(&p, cx)))
+                            .when(self.show_log, |d| d.child(log_panel::log_divider(&p)).child(self.log_panel(&p, cx)))
                             .child(self.statusbar(&p, cx)),
                     ),
             )

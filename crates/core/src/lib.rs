@@ -6,6 +6,7 @@ pub mod cowork;
 pub mod dirs;
 pub mod branch;
 pub mod commit_text;
+pub mod command_log_height;
 pub mod branch_changes;
 pub mod branch_double_click;
 pub mod task_start;
