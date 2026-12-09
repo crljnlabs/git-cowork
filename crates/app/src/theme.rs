@@ -189,7 +189,7 @@ impl Palette {
     /// The selected segment of a segmented Picker: white in light mode, a
     /// light grey in dark (#807f7f on git-cowork's Path | Tree).
     pub fn segment_on(&self) -> Rgba {
-        if self.dark { white(0.47, 1.0) } else { self.content }
+        if self.dark { white(0.43, 1.0) } else { self.content }
     }
 
     pub fn light() -> Self {
