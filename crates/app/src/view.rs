@@ -70,6 +70,8 @@ pub struct HistoryView {
     badge_list: Option<usize>,
     badge_pending: Option<(usize, Task<()>)>,
     collapsed: HashSet<&'static str>,
+    /// Sidebar folders and remotes the user collapsed, by SidebarBuilder id.
+    collapsed_groups: HashSet<String>,
     scroll: UniformListScrollHandle,
     force_dark: Option<bool>,
     graph_width: f32,
@@ -601,6 +603,7 @@ impl HistoryView {
             badge_list: None,
             badge_pending: None,
             collapsed: HashSet::from(["stashes", "tags", "team"]),
+            collapsed_groups: HashSet::new(),
             scroll,
             force_dark,
             graph_width,
@@ -2259,7 +2262,7 @@ impl HistoryView {
         let filtering = !query.is_empty();
         let host = self.host.as_ref().map(|h| h.read(cx).sidebar());
         let (rows, matches) =
-            if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&self.collapsed, &mine, host.as_ref()), 0) };
+            if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&self.collapsed, &self.collapsed_groups, &mine, host.as_ref()), 0) };
         let count_label = if !filtering {
             trf("Viewing %lld", &[&self.repo.sidebar_total()])
         } else if matches == 1 {
@@ -2436,11 +2439,20 @@ impl HistoryView {
                         })
                         .into_any_element()
                 }
-                SidebarRow::Folder { name, depth, remote } => {
+                SidebarRow::Folder { name, depth, remote, id, collapsed } => {
                     // SidebarBuilder: a remote gets "network", its folders "folder".
                     let ic = if remote.is_some() { "globe" } else { "folder" };
+                    let chevron = if collapsed { "chevron-right" } else { "chevron-down" };
                     div()
-                    .id(SharedString::from(format!("side-folder-{name}-{depth}")))
+                    .id(SharedString::from(format!("side-{id}")))
+                    // SidebarGroupRow: a tap toggles it (SidebarView.toggleFolder).
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed_groups.remove(&id) {
+                            this.collapsed_groups.insert(id.clone());
+                        }
+                        cx.notify();
+                    }))
                     .when_some(remote, |d, r| {
                         d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             let items = this.sidebar_remote_menu(r.clone());
@@ -2453,7 +2465,7 @@ impl HistoryView {
                     .h(px(m::ROW))
                     .pl(px(side::CONTENT + depth as f32 * side::INDENT))
                     .pr(px(side::CONTENT))
-                    .child(side_chevron(Some(icon("chevron-down", 12., p.secondary))))
+                    .child(side_chevron(Some(icon(chevron, 12., p.secondary))))
                     .child(side_icon(icon(ic, 14., p.secondary)))
                     .child(text(name, 13., p.text))
                     .into_any_element()
