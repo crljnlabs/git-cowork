@@ -23,13 +23,16 @@ pub struct RefLabel {
 
 /// One badge in the branch column: a local branch and its remote twin on the
 /// same commit share a badge, like in the Mac app.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Badge {
     pub name: String,
     pub local: bool,
     pub remote: bool,
     pub tag: bool,
     pub head: bool,
+    /// Checked out in a linked worktree, not the main one
+    /// (GraphBadge.inWorktree).
+    pub worktree: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -366,6 +369,7 @@ impl Repo {
         tags.sort_by(|a, b| natural_cmp(b, a));
 
         let mut worktrees = parse_worktrees(&worktree_out);
+        mark_worktree_badges(&mut commits, &worktrees);
         // RepoModel.name: the main checkout's folder, in a linked worktree too.
         let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
         // RepoModel.refreshWorktreeInfo: the other worktrees' changes, ahead
@@ -681,10 +685,19 @@ fn parse_refs(decor: &str, remotes: &[String]) -> Vec<RefLabel> {
     out
 }
 
+/// HistoryTable.worktreeBranches: a local branch checked out in a linked
+/// worktree (not the main one) gets the worktree icon on its badge.
+fn mark_worktree_badges(commits: &mut [Commit], worktrees: &[Worktree]) {
+    let linked: HashSet<&str> = worktrees.iter().filter(|w| !w.is_main && !w.is_bare).filter_map(|w| w.branch.as_deref()).collect();
+    for b in commits.iter_mut().flat_map(|c| c.badges.iter_mut()) {
+        b.worktree = b.local && linked.contains(b.name.as_str());
+    }
+}
+
 fn badges(refs: &[RefLabel], head: &str, remotes: &[String]) -> Vec<Badge> {
     let mut out: Vec<Badge> = Vec::new();
     for r in refs.iter().filter(|r| r.kind == RefKind::Local) {
-        out.push(Badge { name: r.name.clone(), local: true, remote: false, tag: false, head: r.name == head });
+        out.push(Badge { name: r.name.clone(), local: true, head: r.name == head, ..Default::default() });
     }
     for r in refs.iter().filter(|r| r.kind == RefKind::Remote) {
         let short = remotes
@@ -695,11 +708,11 @@ fn badges(refs: &[RefLabel], head: &str, remotes: &[String]) -> Vec<Badge> {
         if let Some(b) = out.iter_mut().find(|b| b.local && b.name == short) {
             b.remote = true;
         } else {
-            out.push(Badge { name: r.name.clone(), local: false, remote: true, tag: false, head: false });
+            out.push(Badge { name: r.name.clone(), remote: true, ..Default::default() });
         }
     }
     for r in refs.iter().filter(|r| r.kind == RefKind::Tag) {
-        out.push(Badge { name: r.name.clone(), local: false, remote: false, tag: true, head: false });
+        out.push(Badge { name: r.name.clone(), tag: true, ..Default::default() });
     }
     // The checked-out branch first.
     out.sort_by_key(|b| !b.head);
@@ -845,10 +858,33 @@ mod natural_tests {
 
 #[cfg(test)]
 mod worktree_label_tests {
-    use super::Worktree;
+    use super::{mark_worktree_badges, Badge, Commit, Worktree};
 
     fn wt(path: &str, branch: Option<&str>, main: bool) -> Worktree {
         Worktree { path: path.into(), branch: branch.map(str::to_string), head: Some("abcdef1234".into()), is_main: main, ..Default::default() }
+    }
+
+    #[test]
+    fn badges_of_linked_worktrees_get_the_worktree_icon() {
+        let badge = |name: &str, local: bool| Badge { name: name.into(), local, remote: !local, ..Default::default() };
+        let mut commits = vec![Commit {
+            id: "abc".into(),
+            parents: vec![],
+            author: String::new(),
+            email: String::new(),
+            time: 0,
+            stamp: String::new(),
+            short_date: String::new(),
+            subject: String::new(),
+            body: String::new(),
+            refs: vec![],
+            badges: vec![badge("main", true), badge("feature", true), badge("origin/fix", false), badge("other", true)],
+        }];
+        // The main worktree's branch has no icon; a remote badge never does.
+        let worktrees = [wt("/w/app", Some("main"), true), wt("/w/app-feature", Some("feature"), false), wt("/w/app-fix", Some("origin/fix"), false), wt("/w/app-detached", None, false)];
+        mark_worktree_badges(&mut commits, &worktrees);
+        let marked: Vec<bool> = commits[0].badges.iter().map(|b| b.worktree).collect();
+        assert_eq!(marked, [false, true, false, false]);
     }
 
     #[test]

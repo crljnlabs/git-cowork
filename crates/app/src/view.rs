@@ -3739,7 +3739,7 @@ impl HistoryView {
 /// ring outside.
 /// Room the badge takes besides its name: padding, icons and their gaps.
 fn badge_chrome(b: &Badge) -> f32 {
-    let icons = [b.tag, b.head, b.local, b.remote].iter().filter(|x| **x).count() as f32;
+    let icons = [b.tag, b.head, b.worktree, b.local, b.remote].iter().filter(|x| **x).count() as f32;
     12. + icons * 14. + if b.head { 3. } else { 0. }
 }
 
@@ -3793,6 +3793,8 @@ fn badge_view(b: &Badge, lane_c: Rgba, p: &Palette) -> AnyElement {
                 .child(b.name.clone()),
         )
         .when(b.head, |d| d.child(icon("check", 10., trailing)))
+        // GraphBadge.trailingIcons: the sidebar's Worktrees icon.
+        .when(b.worktree, |d| d.child(icon("layers", 10., trailing)))
         .when(b.local, |d| d.child(icon("laptop", 10., trailing)))
         .when(b.remote, |d| d.child(icon("cloud", 10., trailing)));
     if b.head {
