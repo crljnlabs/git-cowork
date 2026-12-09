@@ -199,7 +199,7 @@ scripts/package-mac.sh "$version"
 
 # ---- 5. wait for the workflow, add the .dmg
 
-say "Waiting for the Packages workflow of $tag"
+say "Looking for the Packages workflow of $tag"
 run=""
 for _ in $(seq 60); do
   run="$(gh run list -R "$REPO" --workflow packages.yml --branch "$tag" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
@@ -207,6 +207,7 @@ for _ in $(seq 60); do
   sleep 5
 done
 [ -n "$run" ] || fail "no Packages run for $tag on GitHub after 5 minutes"
+say "Waiting for it to finish (about 20 minutes): https://github.com/$REPO/actions/runs/$run"
 gh run watch "$run" -R "$REPO" --exit-status --interval 30 >/dev/null \
   || fail "the Packages workflow failed: https://github.com/$REPO/actions/runs/$run (fix it, then release a new version)"
 gh release view "$tag" -R "$REPO" >/dev/null 2>&1 || fail "the workflow finished but there is no release $tag"
