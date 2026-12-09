@@ -36,4 +36,5 @@ pub mod status;
 pub mod tab_reorder;
 pub mod workspace;
 pub mod worktree_checkout;
+pub mod worktree_removal;
 pub mod undo;
