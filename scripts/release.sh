@@ -165,7 +165,7 @@ if [ $dry = 1 ]; then
     git --no-pager diff --stat
     git restore -- Cargo.lock "${CRATES[@]}"
   fi
-  tag_exists "$tag" && say "The tag $tag is there already: it would be kept" || say "Would tag $tag and push it"
+  if tag_exists "$tag"; then say "The tag $tag is there already: it would be kept"; else say "Would tag $tag and push it"; fi
   say "Would build $dmg, add it to the release $tag and write $tap/Casks/$CASK.rb:"
   cask_text "<sha256 of the .dmg>"
   exit 0
