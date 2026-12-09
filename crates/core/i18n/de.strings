@@ -45,7 +45,6 @@
 "Automatic" = "Automatisch";
 "Automatic: %@" = "Automatisch: %@";
 "Command names, as you would type them in a terminal. Empty: the first one installed." = "Befehlsnamen, wie du sie in einem Terminal eingeben würdest. Leer: der erste installierte.";
-"git-cowork updates with your package manager, for example from the AUR." = "git-cowork wird über deinen Paketmanager aktualisiert, zum Beispiel aus dem AUR.";
 "git-cowork Settings" = "git-cowork-Einstellungen";
 "Settings…" = "Einstellungen …";
 "Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service)." = "Wird für HTTPS-Remotes auf diesen Servern verwendet, und für SSH-Remotes, sobald du einen SSH-Schlüssel erstellst, nur von git-cowork. Git im Terminal und andere Server behalten deine eigene Einrichtung. Tokens und Schlüssel-Passphrasen liegen im Schlüsselbund deiner Arbeitsumgebung (Secret Service).";
@@ -167,3 +166,10 @@
 "Purple" = "Lila";
 "Cyan" = "Cyan";
 "Orange" = "Orange";
+"Update with Homebrew in Terminal:" = "Aktualisiere mit Homebrew im Terminal:";
+"Update in Terminal:" = "Aktualisiere im Terminal:";
+"Update in PowerShell:" = "Aktualisiere in PowerShell:";
+"Download the new version from the release page." = "Lade die neue Version von der Versionsseite herunter.";
+"Open Release Page" = "Versionsseite öffnen";
+"Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork-linux folder." = "Mit cargo gebaute Versionen aktualisieren sich nicht selbst. Nutze git pull und cargo build in deinem git-cowork-linux-Ordner.";
+"Once a day, git-cowork asks GitHub for the newest release. Nothing about you or your repositories is sent. When there's a new version, the status bar shows how to install it." = "Einmal am Tag fragt git-cowork bei GitHub nach der neuesten Version. Dabei wird nichts über dich oder deine Repositories gesendet. Gibt es eine neue Version, zeigt die Statusleiste, wie du sie installierst.";

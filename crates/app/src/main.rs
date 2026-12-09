@@ -142,6 +142,7 @@ fn main() {
         view::welcome::bind_welcome_keys(cx);
         view::settings_window::bind_settings_keys(cx);
         view::tabs::bind_tab_keys(cx);
+        view::updater::Updater::start_automatic_checks(cx);
 
         // GitCoworkApp.openFromCommandLine: the tabs open at the last quit
         // (Settings › Reopen repositories), then the folder from the command

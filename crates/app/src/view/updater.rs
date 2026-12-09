@@ -1,0 +1,367 @@
+//! Updater.swift and UpdateBadge.swift: asks GitHub once a day for a newer
+//! release. The status bar then shows "Update to 0.2.0", whose panel
+//! gives the command that installs it (update_check::update_way); Check for
+//! Updates… in the repository menu asks at once. Only the check talks to
+//! the network: one unauthenticated request to api.github.com, nothing
+//! about you or your repositories.
+
+use git_cowork_core::i18n::{tr, trf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use git_cowork_core::host::Request;
+use git_cowork_core::semantic_version::SemanticVersion;
+use git_cowork_core::update_check::{self, GitHubRelease, Install, Shell, System, UpdateWay};
+
+use super::changes::primary_button;
+use super::parts::{AlertButton, Role};
+use super::{HistoryView, help, icon, text};
+use crate::theme::{self, Palette, metrics as m};
+
+pub struct Updater {
+    /// This copy's version (GIT_COWORK_DEBUG_VERSION pretends another).
+    pub current: Option<SemanticVersion>,
+    pub way: UpdateWay,
+    /// A newer release, once found.
+    pub available: Option<GitHubRelease>,
+    pub checking: bool,
+    pub error: Option<String>,
+    started: bool,
+    _loop: Option<Task<()>>,
+}
+
+/// The one updater of the app; every window's status bar shows it.
+struct Shared(Entity<Updater>);
+impl Global for Shared {}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+impl Updater {
+    pub fn shared(cx: &mut App) -> Entity<Updater> {
+        if let Some(s) = cx.try_global::<Shared>() {
+            return s.0.clone();
+        }
+        let current = env("GIT_COWORK_DEBUG_VERSION").or_else(|| Some(env!("CARGO_PKG_VERSION").into())).and_then(|v| SemanticVersion::new(&v));
+        let e = cx.new(|_| Updater { current, way: way(), available: None, checking: false, error: None, started: false, _loop: None });
+        cx.set_global(Shared(e.clone()));
+        e
+    }
+
+    /// Updater.canUpdate: not for builds made with cargo.
+    pub fn can_update(&self) -> bool {
+        self.current.is_some() && self.way != UpdateWay::Development
+    }
+
+    /// Updater.startAutomaticChecks: 15 s after launch, then every hour it
+    /// checks if the last check is a day old and the setting is on.
+    pub fn start_automatic_checks(cx: &mut App) {
+        // Throwaway runs (snapshots, tests) stay off the network.
+        if std::env::var_os("GIT_COWORK_NO_RECENT").is_some() {
+            return;
+        }
+        let this = Self::shared(cx);
+        let go = this.update(cx, |u, _| !std::mem::replace(&mut u.started, true) && u.can_update());
+        if !go {
+            return;
+        }
+        let task = cx.spawn({
+            let this = this.clone();
+            async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(15)).await;
+                loop {
+                    if git_cowork_core::settings::current().check_updates && now().saturating_sub(last_check()) > 24 * 3600 {
+                        let check = cx.update(|cx| Updater::check(&this, cx));
+                        check.await;
+                    }
+                    cx.background_executor().timer(Duration::from_secs(3600)).await;
+                }
+            }
+        });
+        this.update(cx, |u, _| u._loop = Some(task));
+    }
+
+    /// Updater.check: asks GitHub for the newest release. The task's value
+    /// is whether the check worked.
+    pub fn check(this: &Entity<Self>, cx: &mut App) -> Task<bool> {
+        let (busy, start) = this.update(cx, |u, cx| {
+            if u.checking || !u.can_update() {
+                return (u.checking, None);
+            }
+            u.checking = true;
+            cx.notify();
+            (false, u.current.clone())
+        });
+        let this = this.clone();
+        if busy {
+            // A check is already running (the automatic one): its answer.
+            return cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                    let (checking, ok) = this.read_with(cx, |u, _| (u.checking, u.error.is_none()));
+                    if !checking {
+                        return ok;
+                    }
+                }
+            });
+        }
+        let Some(current) = start else { return Task::ready(false) };
+        cx.spawn(async move |cx| {
+            let c = current.clone();
+            let answer = cx.background_executor().spawn(async move { fetch(&c) }).await;
+            this.update(cx, |u, cx| {
+                u.checking = false;
+                cx.notify();
+                match answer {
+                    Ok(release) => {
+                        remember_check();
+                        u.error = None;
+                        u.available = release.filter(|r| r.version > current);
+                        true
+                    }
+                    Err(e) => {
+                        u.error = Some(e);
+                        false
+                    }
+                }
+            })
+        })
+    }
+}
+
+/// GitHub's list of releases (the newest ten), and the newest this system
+/// can install. install.sh asks the same list.
+fn fetch(current: &SemanticVersion) -> Result<Option<GitHubRelease>, String> {
+    // Same variable install.sh reads, so one setting points both at a test server.
+    let api = env("GIT_COWORK_API_BASE").unwrap_or_else(|| format!("https://api.github.com/repos/{}", update_check::REPOSITORY));
+    let mut request = Request::get(format!("{api}/releases?per_page=10"));
+    request.headers.push(("Accept".into(), "application/vnd.github+json".into()));
+    request.headers.push(("User-Agent".into(), format!("git-cowork-linux/{current}")));
+    request.timeout_secs = 20;
+    let answer = crate::net::send(&request)?;
+    let list = (answer.status == 200).then(|| GitHubRelease::parse_list(&answer.body)).flatten();
+    let list = list.ok_or_else(|| tr("Couldn't read the newest release from GitHub.").to_string())?;
+    Ok(update_check::newest(&list, System::current()).cloned())
+}
+
+/// How this copy updates, from where it runs. GIT_COWORK_DEBUG_UPDATE_WAY
+/// (homebrew, terminal, powershell, download) shows another way's panel.
+fn way() -> UpdateWay {
+    let exe = std::env::current_exe().ok();
+    // On Linux current_exe is already the real file; on macOS the link a
+    // copy might be started through is resolved here.
+    let exe = if cfg!(windows) { exe } else { exe.map(|e| e.canonicalize().unwrap_or(e)) };
+    let exe = exe.map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let home = git_cowork_core::dirs::home().map(|h| h.to_string_lossy().into_owned());
+    let local = env("LOCALAPPDATA");
+    let mut install = Install {
+        system: System::current(),
+        exe: &exe,
+        home: home.as_deref(),
+        local_app_data: local.as_deref(),
+        appimage: std::env::var_os("APPIMAGE").is_some(),
+        homebrew: ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].iter().any(|b| std::path::Path::new(b).exists()),
+    };
+    let fake = |system, exe| Install { system, exe, home: Some("/home/me"), local_app_data: Some("C:/Users/me/AppData/Local"), appimage: false, homebrew: true };
+    match env("GIT_COWORK_DEBUG_UPDATE_WAY").as_deref() {
+        Some("homebrew") => install = fake(System::MacOS, "/Applications/git-cowork-linux.app/Contents/MacOS/git-cowork"),
+        Some("terminal") => install = fake(System::Linux, "/home/me/.local/lib/git-cowork/git-cowork"),
+        Some("powershell") => install = fake(System::Windows, "C:/Users/me/AppData/Local/Programs/git-cowork/lib/git-cowork/git-cowork.exe"),
+        Some("download") => install = fake(System::Linux, "/usr/lib/git-cowork/git-cowork"),
+        _ => {}
+    }
+    update_check::update_way(&install)
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn check_file() -> Option<std::path::PathBuf> {
+    Some(git_cowork_core::dirs::state()?.join("last-update-check"))
+}
+
+/// Prefs.Key.lastUpdateCheck, in seconds since 1970.
+fn last_check() -> u64 {
+    check_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.trim().parse().ok()).unwrap_or(0)
+}
+
+fn remember_check() {
+    if let Some(f) = check_file() {
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(f, format!("{}\n", now()));
+    }
+}
+
+/// What the panel and the alert say above the command.
+fn command_intro(shell: Shell) -> &'static str {
+    match shell {
+        Shell::Homebrew => tr("Update with Homebrew in Terminal:"),
+        Shell::Terminal => tr("Update in Terminal:"),
+        Shell::PowerShell => tr("Update in PowerShell:"),
+    }
+}
+
+impl HistoryView {
+    /// UpdateBadge: "Update to 0.2.0" in the status bar while a newer
+    /// release is there. Opens the panel above it.
+    pub(super) fn update_badge(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let version = Updater::shared(cx).read(cx).available.as_ref()?.version.clone();
+        Some(
+            div()
+                .id("update-badge")
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .tooltip(help::help(tr("A new version of git-cowork is available"), p.dark))
+                .child(icon("circle-arrow-down", 12., p.accent))
+                .child(text(trf("Update to %@", &[&version]), 11., p.accent))
+                .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                    // Its bottom right corner just above the status bar.
+                    let h = window.viewport_size().height;
+                    this.update_panel_at = Some(point(e.position().x + px(60.), h - px(m::STATUSBAR + 4.)));
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// UpdatePanel: the version and the way to install it.
+    pub(super) fn update_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.update_panel_at?;
+        let u = Updater::shared(cx).read(cx);
+        let r = u.available.clone()?;
+        let current = u.current.as_ref().map(ToString::to_string).unwrap_or_else(|| "?".into());
+        let way = u.way.clone();
+        let error = u.error.clone();
+        let mut card = div()
+            .id("update-card")
+            .w(px(340.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(m::PANEL_PADDING + 4.))
+            .rounded(px(10.))
+            .bg(p.menu)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .font_family(theme::FONT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(text(trf("git-cowork %@ is available", &[&r.version]), 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(trf("You have %@.", &[&current]), 12., p.secondary));
+        // No notes, unlike the Mac: a release's text (packages.yml) is how
+        // to install on every system, which only confuses next to the one
+        // command for this copy. "Release Notes" opens the page.
+        // ActionButtonStyle.primary.
+        let button = |id: &'static str, label: &'static str| primary_button(id, label, None, p.accent, p);
+        let action = match &way {
+            UpdateWay::Command(shell, command) => {
+                card = card.child(text(command_intro(*shell), 12., p.secondary)).child(
+                    div()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .bg(p.panel_header)
+                        .child(text(command.clone(), 11., p.text).font_family(theme::MONO).whitespace_normal()),
+                );
+                let command = command.clone();
+                Some(button("update-copy", tr("Copy Command")).on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(command.clone())))))
+            }
+            UpdateWay::Download => {
+                card = card.child(text(tr("Download the new version from the release page."), 12., p.secondary).whitespace_normal());
+                r.page.clone().map(|page| {
+                    button("update-page", tr("Open Release Page")).on_click(move |_, _, _| {
+                        let _ = crate::external::open(&page);
+                    })
+                })
+            }
+            UpdateWay::Development => None,
+        };
+        if let Some(e) = error {
+            card = card.child(text(e, 11., p.deleted).whitespace_normal());
+        }
+        let notes_link = r.page.clone().filter(|_| way != UpdateWay::Download).map(|page| {
+            div()
+                .id("update-release-notes")
+                .cursor_pointer()
+                .child(text(tr("Release Notes"), 11., p.accent))
+                .on_click(move |_, _, _| {
+                    let _ = crate::external::open(&page);
+                })
+        });
+        card = card.child(div().flex().items_center().children(notes_link).child(div().flex_1()).children(action));
+        Some(
+            div()
+                .id("update-backdrop")
+                .occlude()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.update_panel_at = None;
+                    cx.notify();
+                }))
+                .child(deferred(anchored().anchor(Anchor::BottomRight).position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1))
+                .into_any_element(),
+        )
+    }
+
+    /// Updater.checkFromMenu: checks now and says what it found.
+    pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let updater = Updater::shared(cx);
+        if !updater.read(cx).can_update() {
+            self.inform(
+                tr("Updates aren't available for this build").into(),
+                tr("Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork-linux folder.").into(),
+                cx,
+            );
+            return;
+        }
+        let check = Updater::check(&updater, cx);
+        cx.spawn(async move |this, cx| {
+            let ok = check.await;
+            this.update(cx, |this, cx| this.show_update_check(ok, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn show_update_check(&mut self, ok: bool, cx: &mut Context<Self>) {
+        let u = Updater::shared(cx).read(cx);
+        let current = u.current.as_ref().map(ToString::to_string).unwrap_or_else(|| "?".into());
+        if !ok {
+            let error = u.error.clone().unwrap_or_default();
+            self.inform(tr("Couldn't check for updates").into(), error, cx);
+            return;
+        }
+        let Some(r) = u.available.clone() else {
+            self.inform(tr("You're up to date").into(), trf("git-cowork %@ is the newest version.", &[&current]), cx);
+            return;
+        };
+        let title = trf("git-cowork %@ is available", &[&r.version]);
+        match u.way.clone() {
+            UpdateWay::Command(shell, command) => {
+                let message = format!("{}\n\n{}\n{command}", trf("You have %@.", &[&current]), command_intro(shell));
+                let copy = AlertButton::new(tr("Copy Command"), Role::Primary, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(command)));
+                self.alert(title, message, None, vec![AlertButton::cancel(tr("Later")), copy], cx);
+            }
+            _ => {
+                let message = format!("{}\n\n{}", trf("You have %@.", &[&current]), tr("Download the new version from the release page."));
+                let mut buttons = vec![AlertButton::cancel(tr("Later"))];
+                if let Some(page) = r.page {
+                    buttons.push(AlertButton::new(tr("Open Release Page"), Role::Primary, move |_, _, _| {
+                        let _ = crate::external::open(&page);
+                    }));
+                }
+                self.alert(title, message, None, buttons, cx);
+            }
+        }
+    }
+}

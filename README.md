@@ -43,8 +43,20 @@ irm https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.ps
 
 Each release also has the files themselves: a `.deb`, an `.rpm`, an AppImage,
 the Windows setup `.exe` and a `.zip`, the macOS `.dmg`, each with a `.sha256`.
-On Arch, `packaging/aur/PKGBUILD` builds the newest commit. There is no
-release yet; see [Release](#release).
+On Arch, `packaging/aur/PKGBUILD` builds the newest commit.
+
+On a Mac (Apple silicon) also with Homebrew. The same line updates, and
+`--force` replaces a `git-cowork-linux.app` that was installed another way:
+
+```bash
+brew install --cask --force crljnlabs/tap/git-cowork-linux
+```
+
+Once a day git-cowork asks GitHub for a newer release (Settings › Updates
+turns it off; nothing about you or your repositories is sent). Then the
+status bar shows "Update to X": its panel has the line that updates this
+copy to copy (the Homebrew line, `install.sh` or `install.ps1`), or for a
+`.deb`, `.rpm`, AppImage or `.zip` the link to the release.
 
 `git cowork open [PATH]` starts the app; `git cowork` alone is a command line
 tool for the same tasks and reviews (`git cowork list`, `git cowork inbox`).
@@ -83,13 +95,29 @@ can also be started from Actions.
 
 ### Release
 
-1. Set the version in `crates/app/Cargo.toml` and `crates/cli/Cargo.toml`
-   (Settings shows it; the workflow refuses a tag that differs) and merge.
-2. Tag it: `git tag -s v0.1.0 && git push origin v0.1.0`. The
-   `Packages` workflow builds and tests the Linux and Windows files, tries
-   `install.sh` and `install.ps1` on them, and makes the release.
-3. On a Mac with the Developer ID certificate: `scripts/package-mac.sh 0.1.0
-   --upload` adds the notarized `.dmg` to it.
+On a Mac with the Developer ID certificate, in a clean checkout of `main`:
+
+```bash
+scripts/release.sh            # asks for the version; Enter raises the last number
+scripts/release.sh --dry-run  # shows what it would do, changes nothing
+```
+
+It does, in order:
+
+1. Sets the version in the crates and `Cargo.lock`, commits "Release vX.Y.Z"
+   and pushes it to `main` (Settings shows the version; the workflow refuses
+   a tag that differs).
+2. Tags `vX.Y.Z` and pushes the tag. The `Packages` workflow builds and tests
+   the Linux and Windows files, tries `install.sh` and `install.ps1` on them,
+   and makes the release.
+3. Builds the notarized `.dmg` (`scripts/package-mac.sh`) and, once the
+   workflow is done, adds it to the release.
+4. Writes `Casks/git-cowork-linux.rb` in the Homebrew tap
+   ([crljnlabs/homebrew-tap](https://github.com/crljnlabs/homebrew-tap)) with
+   the new version and the `.dmg`'s checksum, and pushes it. The tap folder is
+   asked once and remembered, like Anydeck's.
+
+After a failure, run it again with the same version: what is done is kept.
 
 The Windows installer isn't signed: a browser download gets one SmartScreen
 warning ("More info" › "Run anyway"). With `install.ps1` there should be
