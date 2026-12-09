@@ -318,7 +318,9 @@ pub fn window_buttons(left: bool, p: &Palette, window: &Window, cx: &App) -> Opt
 /// click maximizes it (on macOS: what System Settings › Desktop & Dock asks,
 /// as WindowDragArea in RepoTabBar.swift), the right button opens the window
 /// menu (Linux). A control that took the press calls `prevent_default` to
-/// keep it.
+/// keep it. On macOS this only works in a window that leaves the title row
+/// to the app (`app_owns_titlebar_drag`, see `tabs::window_options`):
+/// otherwise AppKit moves the window from a tab too.
 pub fn title_bar<E: InteractiveElement + StatefulInteractiveElement + IntoElement>(bar: E, window: &Window) -> E {
     if client(window).is_none() && traffic_lights(window).is_none() {
         return bar;

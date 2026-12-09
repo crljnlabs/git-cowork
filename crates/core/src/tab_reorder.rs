@@ -10,6 +10,16 @@ pub fn target(from: usize, leading_edge: f64, stride: f64, count: usize) -> usiz
     ((leading_edge / stride).round().max(0.) as usize).min(count - 1)
 }
 
+/// RepoTabStrip.leadingEdge: the dragged tab's leading edge with the pointer
+/// at `x`, grabbed `grab` right of that edge, kept inside the row of `count`
+/// tabs. Pointer and grab are measured from the same origin, so it doesn't
+/// matter where the row starts in the window.
+pub fn leading_edge(x: f64, grab: f64, stride: f64, count: usize) -> f64 {
+    (x - grab)
+        .max(0.)
+        .min(count.saturating_sub(1) as f64 * stride)
+}
+
 /// How many slots the tab at `index` steps aside (-1, 0 or +1) while the tab
 /// from `from` hovers over `to`.
 pub fn shift(index: usize, from: usize, to: usize) -> i32 {
@@ -57,6 +67,40 @@ mod tests {
         assert_eq!(target(1, -500., 100., 3), 0);
         assert_eq!(target(1, 900., 100., 3), 2);
         assert_eq!(target(0, 50., 0., 3), 0);
+    }
+
+    #[test]
+    fn dragged_tab_stays_in_the_row() {
+        assert_eq!(leading_edge(250., 30., 100., 4), 220.);
+        assert_eq!(leading_edge(10., 30., 100., 4), 0.);
+        assert_eq!(leading_edge(900., 30., 100., 4), 300.);
+        assert_eq!(leading_edge(50., 0., 100., 1), 0.);
+        assert_eq!(leading_edge(50., 0., 0., 3), 0.);
+    }
+
+    #[test]
+    fn drag_lands_in_the_slot_it_covers_most() {
+        let (stride, count) = (100., 4);
+        // Grabbed `into` right of its leading edge, then moved by `dx`; the
+        // row starts 81 into the window, as after the traffic lights.
+        let land = |from: usize, into: f64, dx: f64| {
+            let press = 81. + from as f64 * stride + into;
+            let grab = press - from as f64 * stride;
+            target(
+                from,
+                leading_edge(press + dx, grab, stride, count),
+                stride,
+                count,
+            )
+        };
+        assert_eq!(land(0, 30., 40.), 0);
+        assert_eq!(land(0, 30., 60.), 1);
+        assert_eq!(land(0, 90., 160.), 2);
+        assert_eq!(land(0, 5., 1000.), 3);
+        assert_eq!(land(3, 50., -140.), 2);
+        assert_eq!(land(3, 50., -160.), 1);
+        assert_eq!(land(2, 10., -1000.), 0);
+        assert_eq!(land(1, 60., 0.), 1);
     }
 
     #[test]
