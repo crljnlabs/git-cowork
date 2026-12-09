@@ -3094,11 +3094,14 @@ impl HistoryView {
         let connector = badge.as_ref().map(|_| alpha(lane_c, if dimmed { 0.5 } else { 0.9 }));
         // Commit node: author color inside a ring of the lane color; merge
         // commits get a small lane-colored dot. Painted here, not as divs, so
-        // node and HEAD ring share exact (unrounded) centers. Lines and nodes
-        // keep full color on dimmed rows too; only text and band dim.
+        // node and HEAD ring share exact (unrounded) centers. Lines keep full
+        // color on dimmed rows; nodes blend toward the background
+        // (GraphDrawing.faded: controlBackgroundColor), so lines don't show
+        // through, and their initials drop to 0.8.
         let merge = commit.parents.len() > 1;
-        let ring_c = lane_c;
-        let author_c = theme::person(&commit.email);
+        let faded = |c: Rgba| if dimmed { blend(c, p.content, 1. - g::DIMMED) } else { c };
+        let ring_c = faded(lane_c);
+        let author_c = faded(theme::person(&commit.email));
 
         let paint = canvas(
             |_, _, _| (),
@@ -3225,7 +3228,7 @@ impl HistoryView {
                 .text_size(px(g::INITIALS))
                 .line_height(px(d))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::readable_text(author_c))
+                .text_color(alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1. }))
                 .child(git::initials(&commit.author))
         });
 
