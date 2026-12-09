@@ -2244,7 +2244,7 @@ fn segment_button(id: &'static str, title: &'static str, on: bool, p: &Palette) 
         .items_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
+        .when(on, |d| d.bg(p.segment_on()).border_1().border_color(p.separator))
         .child(text(title, 11., p.text))
 }
 

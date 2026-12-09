@@ -62,7 +62,7 @@ impl HistoryView {
                     .items_center()
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
+                    .when(on, |d| d.bg(p.segment_on()).border_1().border_color(p.separator))
                     .child(text(label, 11., p.text))
                     .on_click(move |_, _, cx| set_file_view(|s| s.file_view = mode, cx)),
             );
