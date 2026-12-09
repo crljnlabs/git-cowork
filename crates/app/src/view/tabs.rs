@@ -97,8 +97,18 @@ struct Tab {
 static NEXT_TAB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Tab {
-    fn new(content: Content, workspace: Option<Entity<super::workspace::WorkspaceState>>, subs: Vec<Subscription>) -> Self {
-        Tab { id: NEXT_TAB.fetch_add(1, std::sync::atomic::Ordering::Relaxed), content, workspace, group: None, _subs: subs }
+    fn new(
+        content: Content,
+        workspace: Option<Entity<super::workspace::WorkspaceState>>,
+        subs: Vec<Subscription>,
+    ) -> Self {
+        Tab {
+            id: NEXT_TAB.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            content,
+            workspace,
+            group: None,
+            _subs: subs,
+        }
     }
 
     /// What the session keeps of this tab; None for a welcome tab.
@@ -211,7 +221,15 @@ pub struct TabsView {
 impl TabsView {
     /// The repository from the command line, among `others` (the saved tabs
     /// to reopen, in order; the repository's own folder among them is its place).
-    pub fn with_repo(repo: Repo, others: Vec<TabTarget>, groups: Vec<tab_groups::Saved>, force_dark: Option<bool>, start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn with_repo(
+        repo: Repo,
+        others: Vec<TabTarget>,
+        groups: Vec<tab_groups::Saved>,
+        force_dark: Option<bool>,
+        start: Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
         let here = TabTarget::path(git_cowork_core::session::real(&repo.path));
@@ -245,7 +263,13 @@ impl TabsView {
     }
 
     /// The last session's tabs; the selected one loads now, the others when picked.
-    pub fn restore(session: git_cowork_core::session::Session, groups: Vec<tab_groups::Saved>, force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn restore(
+        session: git_cowork_core::session::Session,
+        groups: Vec<tab_groups::Saved>,
+        force_dark: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
         let mut active = 0;
@@ -268,11 +292,19 @@ impl TabsView {
 
     /// The last session's groups, for the tabs reopened from it (by what they show).
     fn restore_groups(&mut self, saved: &[tab_groups::Saved], cx: &App) {
-        let real = |t: &TabTarget| TabTarget { path: t.path.as_deref().map(git_cowork_core::session::real), workspace: t.workspace.clone() };
+        let real = |t: &TabTarget| TabTarget {
+            path: t.path.as_deref().map(git_cowork_core::session::real),
+            workspace: t.workspace.clone(),
+        };
         let (groups, members) = tab_groups::restored(saved);
         for tab in &mut self.tabs {
-            let Some(target) = tab.target(cx).map(|t| real(&t)) else { continue };
-            tab.group = members.iter().find(|(t, _)| real(t) == target).map(|(_, g)| g.clone());
+            let Some(target) = tab.target(cx).map(|t| real(&t)) else {
+                continue;
+            };
+            tab.group = members
+                .iter()
+                .find(|(t, _)| real(t) == target)
+                .map(|(_, g)| g.clone());
         }
         self.groups = groups;
         self.tidy_groups();
@@ -342,7 +374,15 @@ impl TabsView {
             groups.extend(tab_groups::saved(&targets, &row, &tabs.groups));
         };
         add(self, cx, true);
-        let others: Vec<Entity<TabsView>> = cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).filter(|e| e.entity_id() != me).collect()).unwrap_or_default();
+        let others: Vec<Entity<TabsView>> = cx
+            .try_global::<OpenWindows>()
+            .map(|o| {
+                o.0.iter()
+                    .filter_map(|w| w.upgrade())
+                    .filter(|e| e.entity_id() != me)
+                    .collect()
+            })
+            .unwrap_or_default();
         for other in others {
             add(other.read(cx), cx, false);
         }
@@ -710,7 +750,16 @@ impl TabsView {
             self.select(ix, window, cx);
             return;
         }
-        let tab = self.repo_tab(repo, Start { select_wip: true, ..Default::default() }, None, window, cx);
+        let tab = self.repo_tab(
+            repo,
+            Start {
+                select_wip: true,
+                ..Default::default()
+            },
+            None,
+            window,
+            cx,
+        );
         let at = (self.active + 1).min(self.tabs.len());
         self.insert_tab(at, tab);
         self.select(at, window, cx);
@@ -841,7 +890,10 @@ impl TabsView {
         let force_dark = self.force_dark;
         match self.tabs[ix].target(cx) {
             Some(t) => {
-                let session = git_cowork_core::session::Session { tabs: vec![t.clone()], selected: Some(t) };
+                let session = git_cowork_core::session::Session {
+                    tabs: vec![t.clone()],
+                    selected: Some(t),
+                };
                 // It leaves its group: groups stay in their window.
                 cx.defer(move |cx| open_session_window(session, vec![], force_dark, size, cx));
             }
@@ -918,13 +970,16 @@ impl TabsView {
         if group.title.is_empty() {
             LABEL_HEIGHT
         } else {
-            (super::text_width(&group.title, 11., FontWeight::SEMIBOLD, window) + 16.).min(LABEL_MAX)
+            (super::text_width(&group.title, 11., FontWeight::SEMIBOLD, window) + 16.)
+                .min(LABEL_MAX)
         }
     }
 
     /// RepoTabBar.leadingEdge: the dragged tab's left edge, kept inside the row.
     fn leading_edge(d: &TabDrag) -> f32 {
-        (d.x - d.grab).max(0.).min(d.slots.last().copied().unwrap_or(0.))
+        (d.x - d.grab)
+            .max(0.)
+            .min(d.slots.last().copied().unwrap_or(0.))
     }
 
     /// RepoTabBar.dragChanged: the slot it hovers over, and the group it
@@ -934,16 +989,35 @@ impl TabsView {
         let mut d = match &self.drag {
             Some(d) if d.from == from => d.clone(),
             _ => {
-                let Some((ix, x0)) = self.press.filter(|(ix, _)| *ix == from) else { return };
-                let (Some(&slot), Some(tab)) = (self.slots.get(ix), self.tabs.get(ix)) else { return };
+                let Some((ix, x0)) = self.press.filter(|(ix, _)| *ix == from) else {
+                    return;
+                };
+                let (Some(&slot), Some(tab)) = (self.slots.get(ix), self.tabs.get(ix)) else {
+                    return;
+                };
                 let now = std::time::Instant::now();
-                TabDrag { from, grab: x0 - ROW_INSET - slot, slots: self.slots.clone(), x, to: from, group: tab.group.clone(), prev_to: from, changed: now }
+                TabDrag {
+                    from,
+                    grab: x0 - ROW_INSET - slot,
+                    slots: self.slots.clone(),
+                    x,
+                    to: from,
+                    group: tab.group.clone(),
+                    prev_to: from,
+                    changed: now,
+                }
             }
         };
         d.x = x;
         let slots: Vec<f64> = d.slots.iter().map(|&s| s as f64).collect();
         let buffer = (self.stride - SPACING) as f64 / 4.;
-        let (to, group) = tab_groups::drop(&self.group_row(), from, (d.x - d.grab) as f64, &slots, buffer);
+        let (to, group) = tab_groups::drop(
+            &self.group_row(),
+            from,
+            (d.x - d.grab) as f64,
+            &slots,
+            buffer,
+        );
         if to != d.to {
             d.prev_to = d.to;
             d.to = to;
@@ -965,7 +1039,9 @@ impl TabsView {
 
     /// RepoTabs.drop: the tab at `from` now sits at `to`, in `group`.
     fn drop_tab(&mut self, from: usize, to: usize, group: Option<String>, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(from) else { return };
+        let Some(tab) = self.tabs.get_mut(from) else {
+            return;
+        };
         tab.group = group;
         self.move_tab(from, to, cx);
         self.groups_changed(cx);
@@ -978,7 +1054,13 @@ impl TabsView {
     }
 
     /// Add Tab to New Group: a group of just this tab, with its editor open to name it.
-    fn add_to_new_group(&mut self, ix: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_to_new_group(
+        &mut self,
+        ix: usize,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.get(ix).is_none_or(|t| t.group.is_some()) {
             return;
         }
@@ -989,9 +1071,19 @@ impl TabsView {
             used.extend(other.read(cx).groups.iter().map(|g| g.color));
         }
         static NEXT_GROUP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-        let id = format!("{nanos:x}-{:x}", NEXT_GROUP.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        self.groups.push(Group { id: id.clone(), title: String::new(), color: tab_groups::next_color(&used) });
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let id = format!(
+            "{nanos:x}-{:x}",
+            NEXT_GROUP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.groups.push(Group {
+            id: id.clone(),
+            title: String::new(),
+            color: tab_groups::next_color(&used),
+        });
         self.tabs[ix].group = Some(id.clone());
         self.menu = None;
         self.groups_changed(cx);
@@ -1009,7 +1101,9 @@ impl TabsView {
     }
 
     fn rename_group(&mut self, id: &str, title: String, cx: &mut Context<Self>) {
-        let Some(g) = self.groups.iter_mut().find(|g| g.id == id) else { return };
+        let Some(g) = self.groups.iter_mut().find(|g| g.id == id) else {
+            return;
+        };
         if g.title != title {
             g.title = title;
             self.groups_changed(cx);
@@ -1017,14 +1111,20 @@ impl TabsView {
     }
 
     fn recolor_group(&mut self, id: &str, color: tab_groups::Color, cx: &mut Context<Self>) {
-        let Some(g) = self.groups.iter_mut().find(|g| g.id == id) else { return };
+        let Some(g) = self.groups.iter_mut().find(|g| g.id == id) else {
+            return;
+        };
         g.color = color;
         self.groups_changed(cx);
     }
 
     /// Ungroup: the tabs stay where they are, in no group.
     fn ungroup(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        for t in self.tabs.iter_mut().filter(|t| t.group.as_deref() == Some(id)) {
+        for t in self
+            .tabs
+            .iter_mut()
+            .filter(|t| t.group.as_deref() == Some(id))
+        {
             t.group = None;
         }
         self.editor = None;
@@ -1035,7 +1135,9 @@ impl TabsView {
     /// Close Group: closes the group's tabs.
     fn close_group(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
-        let ixs: Vec<usize> = (0..self.tabs.len()).filter(|&ix| self.tabs[ix].group.as_deref() == Some(id)).collect();
+        let ixs: Vec<usize> = (0..self.tabs.len())
+            .filter(|&ix| self.tabs[ix].group.as_deref() == Some(id))
+            .collect();
         // From the right, so the indexes still to close stay.
         for ix in ixs.into_iter().rev() {
             self.close(ix, window, cx);
@@ -1043,34 +1145,72 @@ impl TabsView {
     }
 
     /// The group editor under the label (or the tab) at `at`.
-    fn open_editor(&mut self, id: String, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(group) = self.groups.iter().find(|g| g.id == id) else { return };
+    fn open_editor(
+        &mut self,
+        id: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.groups.iter().find(|g| g.id == id) else {
+            return;
+        };
         let title = group.title.clone();
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Name this group")).default_value(title));
-        let gid = id.clone();
-        let sub = cx.subscribe_in(&name, window, move |this, input, e: &InputEvent, window, cx| match e {
-            InputEvent::Change => {
-                let title = input.read(cx).value().to_string();
-                this.rename_group(&gid, title, cx);
-            }
-            InputEvent::PressEnter { .. } => {
-                this.editor = None;
-                this.focus_active(window, cx);
-                cx.notify();
-            }
-            _ => {}
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("Name this group"))
+                .default_value(title)
         });
+        let gid = id.clone();
+        let sub = cx.subscribe_in(
+            &name,
+            window,
+            move |this, input, e: &InputEvent, window, cx| match e {
+                InputEvent::Change => {
+                    let title = input.read(cx).value().to_string();
+                    this.rename_group(&gid, title, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.editor = None;
+                    this.focus_active(window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         name.update(cx, |s, cx| s.focus(window, cx));
         self.menu = None;
-        self.editor = Some(GroupEditor { id, at: point(at.x - px(12.), at.y + px(14.)), name, _sub: sub });
+        self.editor = Some(GroupEditor {
+            id,
+            at: point(at.x - px(12.), at.y + px(14.)),
+            name,
+            _sub: sub,
+        });
         cx.notify();
     }
 
-    fn strip(&self, p: &Palette, tab_w: f32, labels: &[(String, f32)], window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn strip(
+        &self,
+        p: &Palette,
+        tab_w: f32,
+        labels: &[(String, f32)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (fill, hover_fill, selected_fill, border) = if p.dark {
-            (theme::white(1., 0.04), theme::white(1., 0.07), theme::white(1., 0.10), theme::white(1., 0.16))
+            (
+                theme::white(1., 0.04),
+                theme::white(1., 0.07),
+                theme::white(1., 0.10),
+                theme::white(1., 0.16),
+            )
         } else {
-            (theme::white(0., 0.04), theme::white(0., 0.07), theme::white(0., 0.10), theme::white(0., 0.155))
+            (
+                theme::white(0., 0.04),
+                theme::white(0., 0.07),
+                theme::white(0., 0.10),
+                theme::white(0., 0.155),
+            )
         };
         // How far the others have stepped aside: eased from the last slot to this one.
         let eased = self.drag.as_ref().map(|d| {
@@ -1089,26 +1229,41 @@ impl TabsView {
             .gap(px(SPACING))
             .h_full()
             .px(px(ROW_INSET))
-            .on_drag_move::<DraggedTab>(cx.listener(|this, e: &DragMoveEvent<DraggedTab>, _, cx| {
-                let from = e.drag(cx).from;
-                this.drag_moved(from, f32::from(e.event.position.x), cx)
-            }));
+            .on_drag_move::<DraggedTab>(cx.listener(
+                |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
+                    let from = e.drag(cx).from;
+                    this.drag_moved(from, f32::from(e.event.position.x), cx)
+                },
+            ));
         let items = tab_groups::items(&row_groups);
         for (k, item) in items.iter().enumerate() {
             let ix = match item {
                 tab_groups::Item::Tab(ix) => *ix,
                 tab_groups::Item::Label(id) => {
                     // A label always comes right before its group's first tab.
-                    let (Some(group), Some(tab_groups::Item::Tab(first))) = (self.groups.iter().find(|g| g.id == *id), items.get(k + 1)) else { continue };
-                    let w = labels.iter().find(|(g, _)| g == id).map_or(LABEL_HEIGHT, |(_, w)| *w);
+                    let (Some(group), Some(tab_groups::Item::Tab(first))) =
+                        (self.groups.iter().find(|g| g.id == *id), items.get(k + 1))
+                    else {
+                        continue;
+                    };
+                    let w = labels
+                        .iter()
+                        .find(|(g, _)| g == id)
+                        .map_or(LABEL_HEIGHT, |(_, w)| *w);
                     let el = self.group_label(group, w, hover_fill, p, cx);
                     let alone = row_groups.iter().filter(|g| g.as_ref() == Some(id)).count() == 1;
                     row = match (&self.drag, eased) {
                         // It goes along with its group's only tab.
-                        (Some(d), _) if d.from == *first && alone => row.child(el.relative().left(px(Self::leading_edge(d) - d.slots[d.from]))),
+                        (Some(d), _) if d.from == *first && alone => row.child(
+                            el.relative()
+                                .left(px(Self::leading_edge(d) - d.slots[d.from])),
+                        ),
                         (Some(d), Some(e)) => {
                             use git_cowork_core::tab_groups::label_shift;
-                            let (a, b) = (label_shift(*first, d.from, d.prev_to) as f32, label_shift(*first, d.from, d.to) as f32);
+                            let (a, b) = (
+                                label_shift(*first, d.from, d.prev_to) as f32,
+                                label_shift(*first, d.from, d.to) as f32,
+                            );
                             row.child(el.relative().left(px((a + (b - a) * e) * self.stride)))
                         }
                         _ => row.child(el),
@@ -1125,107 +1280,180 @@ impl TabsView {
                 Some(d) if d.from == ix => d.group.as_deref(),
                 _ => tab.group.as_deref(),
             };
-            let group_color = group_id.and_then(|id| self.groups.iter().find(|g| g.id == id)).map(|g| theme::tab_group(g.color));
-            let drag = DraggedTab { from: ix, label: name.clone().into() };
+            let group_color = group_id
+                .and_then(|id| self.groups.iter().find(|g| g.id == id))
+                .map(|g| theme::tab_group(g.color));
+            let drag = DraggedTab {
+                from: ix,
+                label: name.clone().into(),
+            };
             let title = match &detail {
                 Some(d) => format!("{name} · {d}"),
                 None => name.clone(),
             };
             // A grouped tab is tinted with its group's color (RepoTab.fill).
             let (tab_fill, tab_border) = match group_color {
-                Some(c) => (alpha(c, if selected { 0.26 } else if hovered { 0.20 } else { 0.14 }), alpha(c, 0.6)),
-                None => (if selected { selected_fill } else if hovered { hover_fill } else { fill }, border),
+                Some(c) => (
+                    alpha(
+                        c,
+                        if selected {
+                            0.26
+                        } else if hovered {
+                            0.20
+                        } else {
+                            0.14
+                        },
+                    ),
+                    alpha(c, 0.6),
+                ),
+                None => (
+                    if selected {
+                        selected_fill
+                    } else if hovered {
+                        hover_fill
+                    } else {
+                        fill
+                    },
+                    border,
+                ),
             };
             let el = div()
-                    .id(("tab", ix))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(4.))
-                    .w(px(tab_w))
-                    .h(px(TAB_HEIGHT))
-                    .pl(px(8.))
-                    .pr(px(4.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if selected { tab_border } else { alpha(tab_border, 0.) })
-                    .bg(tab_fill)
-                    .cursor_pointer()
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        let next = if *h { Some(ix) } else if this.hovered == Some(ix) { None } else { this.hovered };
-                        if next != this.hovered {
-                            this.hovered = next;
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                .id(("tab", ix))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .w(px(tab_w))
+                .h(px(TAB_HEIGHT))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if selected {
+                    tab_border
+                } else {
+                    alpha(tab_border, 0.)
+                })
+                .bg(tab_fill)
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    let next = if *h {
+                        Some(ix)
+                    } else if this.hovered == Some(ix) {
+                        None
+                    } else {
+                        this.hovered
+                    };
+                    if next != this.hovered {
+                        this.hovered = next;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         // A tab drag, not a window move (frame::title_bar).
                         window.prevent_default();
                         this.press = Some((ix, f32::from(ev.position.x)));
                         this.select(ix, window, cx)
-                    }))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(ix, window, cx)))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            this.editor = None;
-                            this.menu = Some((ix, ev.position));
-                            cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.close(ix, window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        this.editor = None;
+                        this.menu = Some((ix, ev.position));
+                        cx.notify();
+                    }),
+                )
+                .tooltip(super::help::help(title, p.dark))
+                .on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| d.clone()))
+                .child(div().w(px(16.)).flex().justify_center().child(icon(
+                    ic,
+                    12.,
+                    if selected { p.accent } else { p.secondary },
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(4.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(
+                            text(name, 13., if selected { p.text } else { p.secondary })
+                                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .flex_shrink_0()
+                                .max_w_full()
+                                .truncate(),
+                        )
+                        .when_some(detail, |d, s| {
+                            d.child(text(s, 11., p.tertiary).min_w_0().truncate())
                         }),
-                    )
-                    .tooltip(super::help::help(title, p.dark))
-                    .on_drag(drag, |d: &DraggedTab, _, _, cx| cx.new(|_| d.clone()))
-                    .child(div().w(px(16.)).flex().justify_center().child(icon(ic, 12., if selected { p.accent } else { p.secondary })))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(4.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(
-                                text(name, 13., if selected { p.text } else { p.secondary })
-                                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                    .flex_shrink_0()
-                                    .max_w_full()
-                                    .truncate(),
-                            )
-                            .when_some(detail, |d, s| d.child(text(s, 11., p.tertiary).min_w_0().truncate())),
-                    )
-                    .child(
-                        div()
-                            .id(("tab-close", ix))
-                            .flex_none()
-                            .size(px(16.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .when(!(selected || hovered), |d| d.invisible())
-                            .hover(|s| s.bg(if p.dark { theme::white(1., 0.10) } else { theme::white(0., 0.10) }))
-                            .tooltip(super::help::help(tr("Close Tab"), p.dark))
-                            .child(icon("x", 11., p.text))
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                )
+                .child(
+                    div()
+                        .id(("tab-close", ix))
+                        .flex_none()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .when(!(selected || hovered), |d| d.invisible())
+                        .hover(|s| {
+                            s.bg(if p.dark {
+                                theme::white(1., 0.10)
+                            } else {
+                                theme::white(0., 0.10)
+                            })
+                        })
+                        .tooltip(super::help::help(tr("Close Tab"), p.dark))
+                        .child(icon("x", 11., p.text))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close(ix, window, cx);
-                            })),
+                            }),
+                        ),
+                )
+                // The group's color along the bottom edge, as under a Chrome tab group.
+                .when_some(group_color, |d, c| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(px(6.))
+                            .right(px(6.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(c),
                     )
-                    // The group's color along the bottom edge, as under a Chrome tab group.
-                    .when_some(group_color, |d, c| d.child(div().absolute().bottom_0().left(px(6.)).right(px(6.)).h(px(2.)).rounded_full().bg(c)));
+                });
             match (&self.drag, eased) {
                 // Its slot stays empty; the tab itself is drawn last, above the others.
                 (Some(d), _) if d.from == ix => {
                     row = row.child(div().flex_none().w(px(tab_w)).h(px(TAB_HEIGHT)));
-                    lifted = Some(el.absolute().top(px((STRIP - TAB_HEIGHT) / 2.)).left(px(ROW_INSET + Self::leading_edge(d))).shadow(vec![BoxShadow {
-                        color: hsla(0., 0., 0., 0.18),
-                        offset: point(px(0.), px(1.)),
-                        blur_radius: px(4.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }]));
+                    lifted = Some(
+                        el.absolute()
+                            .top(px((STRIP - TAB_HEIGHT) / 2.))
+                            .left(px(ROW_INSET + Self::leading_edge(d)))
+                            .shadow(vec![BoxShadow {
+                                color: hsla(0., 0., 0., 0.18),
+                                offset: point(px(0.), px(1.)),
+                                blur_radius: px(4.),
+                                spread_radius: px(0.),
+                                inset: false,
+                            }]),
+                    );
                 }
                 (Some(d), Some(e)) => {
                     use git_cowork_core::tab_reorder::shift;
@@ -1255,10 +1483,21 @@ impl TabsView {
 
     /// TabGroupLabel: the group's name on its color, or just the color while
     /// it has no name. A click opens the group's editor.
-    fn group_label(&self, group: &Group, width: f32, hover_fill: Rgba, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn group_label(
+        &self,
+        group: &Group,
+        width: f32,
+        hover_fill: Rgba,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let color = theme::tab_group(group.color);
         let id = group.id.clone();
-        let help = if group.title.is_empty() { tr("Edit Group").to_string() } else { group.title.clone() };
+        let help = if group.title.is_empty() {
+            tr("Edit Group").to_string()
+        } else {
+            group.title.clone()
+        };
         let el = div()
             .id(SharedString::from(format!("group-label-{}", group.id)))
             .flex_none()
@@ -1280,9 +1519,15 @@ impl TabsView {
                 }),
             );
         if group.title.is_empty() {
-            el.hover(move |s| s.bg(hover_fill)).child(div().size(px(LABEL_DOT)).rounded(px(3.)).bg(color))
+            el.hover(move |s| s.bg(hover_fill))
+                .child(div().size(px(LABEL_DOT)).rounded(px(3.)).bg(color))
         } else {
-            el.bg(color).px(px(8.)).child(text(group.title.clone(), 11., theme::tab_group_text(group.color)).font_weight(FontWeight::SEMIBOLD).min_w_0().truncate())
+            el.bg(color).px(px(8.)).child(
+                text(group.title.clone(), 11., theme::tab_group_text(group.color))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .min_w_0()
+                    .truncate(),
+            )
         }
     }
 
@@ -1305,21 +1550,26 @@ impl TabsView {
                 .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
                 .child(div().text_size(px(13.)).child(title))
         };
-        let swatches = tab_groups::Color::ALL.into_iter().enumerate().map(|(i, c)| {
-            let gid = group.id.clone();
-            div()
-                .id(("group-color", i))
-                .size(px(18.))
-                .rounded_full()
-                .bg(theme::tab_group(c))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .tooltip(super::help::help(color_title(c), p.dark))
-                .when(group.color == c, |d| d.child(icon("check", 10., theme::tab_group_text(c))))
-                .on_click(cx.listener(move |this, _, _, cx| this.recolor_group(&gid, c, cx)))
-        });
+        let swatches = tab_groups::Color::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let gid = group.id.clone();
+                div()
+                    .id(("group-color", i))
+                    .size(px(18.))
+                    .rounded_full()
+                    .bg(theme::tab_group(c))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .tooltip(super::help::help(color_title(c), p.dark))
+                    .when(group.color == c, |d| {
+                        d.child(icon("check", 10., theme::tab_group_text(c)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.recolor_group(&gid, c, cx)))
+            });
         let (ungroup_id, close_id) = (group.id.clone(), group.id.clone());
         let card = div()
             .flex()
@@ -1341,8 +1591,16 @@ impl TabsView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(row_item("group-ungroup", tr("Ungroup")).on_click(cx.listener(move |this, _, window, cx| this.ungroup(&ungroup_id, window, cx))))
-                    .child(row_item("group-close", tr("Close Group")).on_click(cx.listener(move |this, _, window, cx| this.close_group(&close_id, window, cx)))),
+                    .child(
+                        row_item("group-ungroup", tr("Ungroup")).on_click(cx.listener(
+                            move |this, _, window, cx| this.ungroup(&ungroup_id, window, cx),
+                        )),
+                    )
+                    .child(
+                        row_item("group-close", tr("Close Group")).on_click(cx.listener(
+                            move |this, _, window, cx| this.close_group(&close_id, window, cx),
+                        )),
+                    ),
             );
         let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.editor = None;
@@ -1357,14 +1615,26 @@ impl TabsView {
                 .top_0()
                 .left_0()
                 .size_full()
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| close(this, window, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| close(this, window, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| close(this, window, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| close(this, window, cx)),
+                )
                 .child(deferred(anchored().position(e.at).child(card)))
                 .into_any_element(),
         )
     }
 
-    fn tab_menu(&self, ix: usize, at: Point<Pixels>, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_menu(
+        &self,
+        ix: usize,
+        at: Point<Pixels>,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let accent = p.accent;
         let item = |id: &'static str, title: &'static str, enabled: bool| {
             div()
@@ -1394,20 +1664,44 @@ impl TabsView {
             .shadow_lg()
             .font_family(theme::FONT)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(item("tab-menu-right", tr("New Tab to the Right"), true).on_click(cx.listener(move |this, _, window, cx| {
-                this.select(ix, window, cx);
-                this.new_tab(window, cx);
-            })))
+            .child(
+                item("tab-menu-right", tr("New Tab to the Right"), true).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.select(ix, window, cx);
+                        this.new_tab(window, cx);
+                    },
+                )),
+            )
             .child(if grouped {
-                item("tab-menu-group", tr("Remove from Group"), true).on_click(cx.listener(move |this, _, _, cx| this.remove_from_group(ix, cx)))
+                item("tab-menu-group", tr("Remove from Group"), true)
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_from_group(ix, cx)))
             } else {
-                item("tab-menu-group", tr("Add Tab to New Group"), true).on_click(cx.listener(move |this, _, window, cx| this.add_to_new_group(ix, at, window, cx)))
+                item("tab-menu-group", tr("Add Tab to New Group"), true).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.add_to_new_group(ix, at, window, cx)
+                    }),
+                )
             })
             .child(separator())
-            .child(item("tab-menu-close", tr("Close Tab"), true).on_click(cx.listener(move |this, _, window, cx| this.close(ix, window, cx))))
-            .child(item("tab-menu-others", tr("Close Other Tabs"), others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)))))
+            .child(
+                item("tab-menu-close", tr("Close Tab"), true)
+                    .on_click(cx.listener(move |this, _, window, cx| this.close(ix, window, cx))),
+            )
+            .child(
+                item("tab-menu-others", tr("Close Other Tabs"), others).when(others, |d| {
+                    d.on_click(
+                        cx.listener(move |this, _, window, cx| this.close_others(ix, window, cx)),
+                    )
+                }),
+            )
             .child(separator())
-            .child(item("tab-menu-window", tr("Move Tab to New Window"), others).when(others, |d| d.on_click(cx.listener(move |this, _, window, cx| this.move_to_new_window(ix, window, cx)))));
+            .child(
+                item("tab-menu-window", tr("Move Tab to New Window"), others).when(others, |d| {
+                    d.on_click(cx.listener(move |this, _, window, cx| {
+                        this.move_to_new_window(ix, window, cx)
+                    }))
+                }),
+            );
         div()
             .id("tab-menu-backdrop")
             .occlude()
@@ -1451,22 +1745,47 @@ impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.retire_gone_choosers(window, cx);
         let p = self.palette(window);
-        super::help::menu_shown(window, cx.entity_id(), self.menu.is_some() || self.editor.is_some());
+        super::help::menu_shown(
+            window,
+            cx.entity_id(),
+            self.menu.is_some() || self.editor.is_some(),
+        );
         // Only the shown tab's menus and sheets hide help tags.
         let shown = match self.tabs.get(self.active).map(|t| &t.content) {
             Some(Content::Welcome(v)) => Some(v.entity_id()),
             Some(Content::Repo(v)) => Some(v.entity_id()),
             _ => None,
         };
-        super::help::keep_only(window, &[Some(cx.entity_id()), shown].into_iter().flatten().collect::<Vec<_>>());
+        super::help::keep_only(
+            window,
+            &[Some(cx.entity_id()), shown]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+        );
         // Without the frame and the window buttons, where the desktop leaves them to us.
-        let width = f32::from(window.viewport_size().width) - super::frame::horizontal_inset(window) - super::frame::buttons_width(window, cx);
+        let width = f32::from(window.viewport_size().width)
+            - super::frame::horizontal_inset(window)
+            - super::frame::buttons_width(window, cx);
         // Each group's label takes its room before the group's first tab.
-        let labels: Vec<(String, f32)> = self.groups.iter().map(|g| (g.id.clone(), Self::label_width(g, window))).collect();
+        let labels: Vec<(String, f32)> = self
+            .groups
+            .iter()
+            .map(|g| (g.id.clone(), Self::label_width(g, window)))
+            .collect();
         let tab_w = self.tab_width(width, &labels);
         self.stride = tab_w + SPACING;
-        let label_width = |id: &str| labels.iter().find(|(g, _)| g == id).map_or(0., |(_, w)| *w as f64);
-        self.slots = tab_groups::slots(&self.group_row(), tab_w as f64, SPACING as f64, label_width).into_iter().map(|x| x as f32).collect();
+        let label_width = |id: &str| {
+            labels
+                .iter()
+                .find(|(g, _)| g == id)
+                .map_or(0., |(_, w)| *w as f64)
+        };
+        self.slots =
+            tab_groups::slots(&self.group_row(), tab_w as f64, SPACING as f64, label_width)
+                .into_iter()
+                .map(|x| x as f32)
+                .collect();
         // Let go where nothing takes the drop: GPUI ended the drag without telling.
         if self.drag.is_some() && !cx.has_active_drag() {
             self.drag = None;
@@ -1507,7 +1826,13 @@ impl Render for TabsView {
                 .h(px(STRIP))
                 .bg(p.toolbar)
                 .children(super::frame::window_buttons(true, &p, window, cx))
-                .child(div().flex_1().min_w_0().h_full().child(self.strip(&p, tab_w, &labels, window, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.strip(&p, tab_w, &labels, window, cx)),
+                )
                 .children(super::frame::window_buttons(false, &p, window, cx)),
             window,
         );
@@ -1553,7 +1878,17 @@ impl Render for TabsView {
             .bg(p.toolbar)
             .child(strip)
             .child(div().flex_1().min_h_0().child(content))
-            .children(clone.map(|v| div().id("clone-sheet").occlude().absolute().top_0().left_0().size_full().bg(alpha(theme::rgb(0., 0., 0.), 0.15)).child(v)))
+            .children(clone.map(|v| {
+                div()
+                    .id("clone-sheet")
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
+                    .child(v)
+            }))
             .children(scan)
             .children(menu)
             .children(editor);
@@ -1600,18 +1935,36 @@ fn window_options(
 }
 
 /// A window with one tab showing `repo`.
-pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, groups: Vec<tab_groups::Saved>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+pub fn open_repo_window(
+    repo: Repo,
+    others: Vec<TabTarget>,
+    groups: Vec<tab_groups::Saved>,
+    force_dark: Option<bool>,
+    start: Start,
+    window_size: (f32, f32),
+    cx: &mut App,
+) {
     let title = format!("{} — git-cowork", repo.name);
     let options = window_options(title, window_size, cx);
-    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, others, groups, force_dark, start, window, cx))) {
+    if let Err(e) = open_window(options, cx, move |window, cx| {
+        cx.new(|cx| TabsView::with_repo(repo, others, groups, force_dark, start, window, cx))
+    }) {
         eprintln!("could not open a window: {e}");
     }
 }
 
 /// A window with the last session's tabs (Settings › Reopen repositories at launch).
-pub fn open_session_window(session: git_cowork_core::session::Session, groups: Vec<tab_groups::Saved>, force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
+pub fn open_session_window(
+    session: git_cowork_core::session::Session,
+    groups: Vec<tab_groups::Saved>,
+    force_dark: Option<bool>,
+    window_size: (f32, f32),
+    cx: &mut App,
+) {
     let options = window_options("git-cowork", window_size, cx);
-    if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::restore(session, groups, force_dark, window, cx))) {
+    if let Err(e) = open_window(options, cx, move |window, cx| {
+        cx.new(|cx| TabsView::restore(session, groups, force_dark, window, cx))
+    }) {
         eprintln!("could not open a window: {e}");
     }
 }
