@@ -1,9 +1,8 @@
-//! WorktreeCheckout (git-cowork PR #57): where checking out a local branch
-//! goes when the repository has more than one worktree. Git allows a branch
-//! in one worktree at a time, so a branch once checked out in a linked
-//! worktree stays there: checking it out from the main worktree used to open
-//! that worktree every time. A linked worktree is meant for its own branch,
-//! so switching branches in one asks first.
+//! WorktreeCheckout (git-cowork PR #61, replacing the questions of #57):
+//! where checking out a local branch goes when the repository has more than
+//! one worktree. Git allows a branch in one worktree at a time. A linked
+//! worktree keeps its own branch: checking out a branch never moves one, and
+//! never asks. The main worktree is where branches are switched.
 
 use std::path::{Path, PathBuf};
 
@@ -13,16 +12,12 @@ use crate::git::Worktree;
 pub enum WorktreeCheckout {
     /// Check it out in this worktree.
     Here,
-    /// The main worktree has it checked out and this tab shows a linked one:
-    /// go back to the main worktree (that leaves this one).
-    OpenMain(PathBuf),
-    /// A linked worktree has it checked out. Ask: check it out here, and that
-    /// worktree lets go of it (`switch --detach`: same commit, files and
-    /// changes untouched), or open that worktree.
-    AskTakeOrOpen(PathBuf),
-    /// This tab shows a linked worktree and no worktree has the branch. Ask:
-    /// check it out in the main worktree (and go there), or here.
-    AskMainOrHere { main: PathBuf },
+    /// Another worktree, the main one or a linked one, has it checked out:
+    /// go there. That worktree stays as it is.
+    Open(PathBuf),
+    /// This tab shows a linked worktree and no worktree has the branch: check
+    /// it out in the main worktree and go there. This one keeps its branch.
+    InMain(PathBuf),
 }
 
 /// `branch`: the local branch to check out (for a remote branch, the local
@@ -30,17 +25,15 @@ pub enum WorktreeCheckout {
 /// `worktrees`: all of the repository's (`git worktree list`).
 pub fn resolve(branch: &str, here: &Path, worktrees: &[Worktree]) -> WorktreeCheckout {
     let current = worktrees.iter().find(|w| w.path == here);
-    // Already checked out here: nothing to ask.
+    // Already checked out here: nothing to switch.
     if current.is_some_and(|w| w.branch.as_deref() == Some(branch)) {
         return WorktreeCheckout::Here;
     }
     if let Some(holder) = worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && w.path != here) {
-        // Taking it from the main worktree into a linked one is how a branch
-        // gets stuck in a worktree by accident: go there instead.
-        return if holder.is_main { WorktreeCheckout::OpenMain(holder.path.clone()) } else { WorktreeCheckout::AskTakeOrOpen(holder.path.clone()) };
+        return WorktreeCheckout::Open(holder.path.clone());
     }
     match (current, worktrees.iter().find(|w| w.is_main && !w.is_bare)) {
-        (Some(c), Some(main)) if !c.is_main => WorktreeCheckout::AskMainOrHere { main: main.path.clone() },
+        (Some(c), Some(main)) if !c.is_main => WorktreeCheckout::InMain(main.path.clone()),
         _ => WorktreeCheckout::Here,
     }
 }
@@ -78,27 +71,26 @@ mod tests {
         assert_eq!(resolve("feature", p("/repo"), &[main_wt(), linked()]), WorktreeCheckout::Here);
     }
 
-    /// The bug: development, checked out once in a linked worktree, stayed
-    /// there, and checking it out from the main worktree only opened that
-    /// worktree again.
+    /// A linked worktree keeps its branch: checking that branch out from
+    /// elsewhere opens the worktree, without asking.
     #[test]
-    fn branch_held_by_a_linked_worktree_can_be_taken_back() {
+    fn branch_held_by_a_linked_worktree_opens_it() {
         let l = linked();
-        assert_eq!(resolve("development", p("/repo"), &[main_wt(), l.clone()]), WorktreeCheckout::AskTakeOrOpen(l.path.clone()));
+        assert_eq!(resolve("development", p("/repo"), &[main_wt(), l.clone()]), WorktreeCheckout::Open(l.path.clone()));
         let other = wt("/repo-wt/other", Some("other"), false, false);
-        assert_eq!(resolve("development", &other.path.clone(), &[main_wt(), l.clone(), other]), WorktreeCheckout::AskTakeOrOpen(l.path));
+        assert_eq!(resolve("development", &other.path.clone(), &[main_wt(), l.clone(), other]), WorktreeCheckout::Open(l.path));
     }
 
-    /// In a linked worktree, picking another branch is how one lands there by
-    /// accident: ask whether the main worktree was meant.
+    /// In a linked worktree, another branch goes to the main worktree, so
+    /// the linked one stays where it was.
     #[test]
-    fn switching_in_a_linked_worktree_asks() {
-        assert_eq!(resolve("feature", &linked().path, &[main_wt(), linked()]), WorktreeCheckout::AskMainOrHere { main: "/repo".into() });
+    fn switching_in_a_linked_worktree_goes_to_the_main_one() {
+        assert_eq!(resolve("feature", &linked().path, &[main_wt(), linked()]), WorktreeCheckout::InMain("/repo".into()));
     }
 
     #[test]
     fn branch_of_the_main_worktree_from_a_linked_one_goes_there() {
-        assert_eq!(resolve("main", &linked().path, &[main_wt(), linked()]), WorktreeCheckout::OpenMain("/repo".into()));
+        assert_eq!(resolve("main", &linked().path, &[main_wt(), linked()]), WorktreeCheckout::Open("/repo".into()));
     }
 
     #[test]
@@ -116,8 +108,8 @@ mod tests {
 
     /// A linked worktree on a detached HEAD still is a linked worktree.
     #[test]
-    fn detached_linked_worktree_asks() {
+    fn detached_linked_worktree_goes_to_the_main_one() {
         let detached = wt("/repo-wt/detached", None, false, false);
-        assert_eq!(resolve("feature", &detached.path.clone(), &[main_wt(), detached]), WorktreeCheckout::AskMainOrHere { main: "/repo".into() });
+        assert_eq!(resolve("feature", &detached.path.clone(), &[main_wt(), detached]), WorktreeCheckout::InMain("/repo".into()));
     }
 }
