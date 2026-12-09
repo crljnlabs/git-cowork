@@ -1696,7 +1696,7 @@ impl Render for HistoryView {
             (_, true) => (self.diff_pane(&p, cx), self.cowork_inspector(window, &p, cx)),
             (CenterMode::History, false) => (self.table(&p, cx).into_any_element(), self.inspector(&p, window, cx)),
             (CenterMode::Board, false) => (self.board_view(center_w, &p, cx), self.cowork_inspector(window, &p, cx)),
-            (CenterMode::Reviews, false) => (self.reviews_view(&p, cx), self.cowork_inspector(window, &p, cx)),
+            (CenterMode::Reviews, false) => (self.reviews_view(&p, window, cx), self.cowork_inspector(window, &p, cx)),
         };
         div()
             .id("history-root")
