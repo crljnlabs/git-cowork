@@ -14,7 +14,7 @@
 # 5. Waits for the workflow, then adds the .dmg to the release.
 # 6. Writes Casks/git-cowork-linux.rb in the Homebrew tap with the version
 #    and the .dmg's checksum, commits and pushes it. From then on:
-#    brew install --cask crljnlabs/tap/git-cowork-linux (updates: brew upgrade)
+#    brew install --cask --force crljnlabs/tap/git-cowork-linux (the same line updates)
 #
 # --dry-run: checks everything and shows the version change and the cask,
 # changes nothing.
@@ -234,4 +234,4 @@ else
   git -C "$tap" push -q
   say "Updated the cask in $(tap_repo "$tap")"
 fi
-say "Released $version: brew install --cask crljnlabs/tap/$CASK  (updates: brew upgrade)"
+say "Released $version: brew install --cask --force crljnlabs/tap/$CASK  (the same line updates)"

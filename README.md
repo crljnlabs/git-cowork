@@ -45,11 +45,18 @@ Each release also has the files themselves: a `.deb`, an `.rpm`, an AppImage,
 the Windows setup `.exe` and a `.zip`, the macOS `.dmg`, each with a `.sha256`.
 On Arch, `packaging/aur/PKGBUILD` builds the newest commit.
 
-On a Mac (Apple silicon) also with Homebrew:
+On a Mac (Apple silicon) also with Homebrew. The same line updates, and
+`--force` replaces a `git-cowork-linux.app` that was installed another way:
 
 ```bash
-brew install --cask crljnlabs/tap/git-cowork-linux
+brew install --cask --force crljnlabs/tap/git-cowork-linux
 ```
+
+Once a day git-cowork asks GitHub for a newer release (Settings › Updates
+turns it off; nothing about you or your repositories is sent). Then the
+status bar shows "Update to X": its panel has the line that updates this
+copy to copy (the Homebrew line, `install.sh` or `install.ps1`), or for a
+`.deb`, `.rpm`, AppImage or `.zip` the link to the release.
 
 `git cowork open [PATH]` starts the app; `git cowork` alone is a command line
 tool for the same tasks and reviews (`git cowork list`, `git cowork inbox`).
