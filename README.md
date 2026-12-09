@@ -142,6 +142,8 @@ It does, in order:
    asked once and remembered, like Anydeck's.
 
 After a failure, run it again with the same version: what is done is kept.
+Give `--stable` or `--prerelease` again: the release made the first time is a
+pre-release until the end, so Enter would take that.
 
 The Windows installer isn't signed: a browser download gets one SmartScreen
 warning ("More info" › "Run anyway"). With `install.ps1` there should be

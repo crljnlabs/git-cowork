@@ -130,7 +130,10 @@ tag="v$version"
 # Pre-release or not: GitHub marks a pre-release as not ready yet, and only a
 # normal release is shown as "Latest". Enter keeps what the newest one is.
 if [ -z "$pre" ]; then
-  last_pre="$(gh release list -R "$REPO" --limit 1 --json isPrerelease --jq '.[0].isPrerelease // true')"
+  # Not jq's "// true": that turns false into true as well. No release yet
+  # counts as a pre-release.
+  last_pre="$(gh release list -R "$REPO" --limit 1 --json isPrerelease --jq '.[0].isPrerelease')"
+  [ "$last_pre" = false ] || last_pre=true
   if [ -t 0 ]; then
     if [ "$last_pre" = true ]; then hint="Y/n"; else hint="y/N"; fi
     read -r -p "Pre-release (not marked as finished, not \"Latest\")? [$hint]: " answer || { echo; fail "cancelled"; }
