@@ -673,7 +673,8 @@ impl HistoryView {
             .gap(px(8.))
             .h(px(m::PANEL_HEADER + 1.))
             .px(px(m::PANEL_PADDING))
-            .bg(p.toolbar)
+            // DiffPane: .background(.bar).
+            .bg(p.bar)
             .border_b_1()
             .border_color(p.separator)
             .child(div().id("diff-status").child(icon(ic, 12., col)).tooltip(super::help::help(file.status.label().to_string(), p.dark)))
@@ -735,8 +736,9 @@ impl HistoryView {
                 .tooltip(super::help::help(tr("Hunk: one column. Split: old and new side by side."), p.dark))
                 .flex()
                 .flex_none()
-                .p(px(2.))
-                .rounded(px(7.))
+                // Picker(.segmented) at .controlSize(.small), like Path | Tree.
+                .p(px(1.))
+                .rounded(px(5.))
                 .bg(p.control)
                 .child(segment_button("diff-hunk", tr("Hunk"), !split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(false, cx))))
                 .child(segment_button("diff-split", tr("Split"), split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(true, cx)))),
@@ -969,16 +971,21 @@ impl HistoryView {
         });
         let mut list = div().id("file-lists").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
 
+        let mut first = true;
         let mut section = |key: &'static str, title: &'static str, files: Vec<FileChange>, trailing: Vec<AnyElement>, list: Stateful<Div>| {
             let collapsed = self.collapsed_files.contains(key);
+            let top = std::mem::take(&mut first);
             let mut list = list.child(
                 div()
                     .id(SharedString::from(format!("section-{key}")))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(4.))
-                    .min_h(px(m::CHIP))
-                    .py(px(4.))
+                    .h(px(m::FILE_SECTION))
+                    // The List's header at the top floats, with a hairline
+                    // under it across the panel (as on git-cowork).
+                    .when(top, |d| d.h(px(m::FILE_SECTION + 1.)).mx(px(-m::PANEL_PADDING)).px(px(m::PANEL_PADDING)).border_b_1().border_color(p.separator))
                     .child(
                         div()
                             .id(SharedString::from(format!("toggle-{key}")))
@@ -1019,14 +1026,16 @@ impl HistoryView {
     }
 
     /// FileRow: status icon, grey folder + file name, a hover button.
+    /// Outside the plain Lists (ReviewPanel.changeRow) it is rowHeight high.
     pub(super) fn file_row(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        self.file_row_at(f, target, open, editable, 0, true, p, cx)
+        self.file_row_at(f, target, open, editable, 0, true, m::ROW, p, cx)
     }
 
     /// FileRow at a tree `depth`; without `show_directory` only the name
     /// (tree mode). `editable` rows have the hover button and the file menu.
+    /// `height`: m::FILE_ROW in the plain Lists, m::ROW elsewhere.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn file_row_at(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, depth: usize, show_directory: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn file_row_at(&self, f: FileChange, target: DiffTarget, open: bool, editable: bool, depth: usize, show_directory: bool, height: f32, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let (ic, col) = p.status(f.status);
         let id = SharedString::from(format!("file-{:?}-{}", f.area, f.path));
         let hovered = editable && self.hovered_file.as_ref() == Some(&id);
@@ -1046,7 +1055,7 @@ impl HistoryView {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(m::ROW))
+            .h(px(height))
             .mx(px(-6.))
             .px(px(6.))
             .pl(px(6. + depth as f32 * 14.))
@@ -1310,7 +1319,7 @@ impl HistoryView {
 
     /// WorktreePanel: another worktree's "// WIP" row. Its files (click for
     /// the diff) and buttons to switch to it; staging happens over there.
-    pub(super) fn worktree_panel(&self, wt: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn worktree_panel(&self, wt: usize, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(w) = self.repo.worktrees.get(wt) else { return div().into_any_element() };
         let path = w.path.clone();
         let status = self.wt_status.get(&path);
@@ -1341,20 +1350,39 @@ impl HistoryView {
         let here = path.clone();
         let new_window = path.clone();
         let more = path.clone();
+        // WorktreePanel's ViewThatFits: "Open Worktree in New Tab" and
+        // "Open Here" when both fit before the More button, then "Open in
+        // New Tab", then "New Tab" alone.
+        let (new_tab, show_here) = {
+            let w = |t: &str, weight| super::text_width(t, 11., weight, window);
+            let primary = |t: &str| 10. + 11. + 4. + w(t, FontWeight::SEMIBOLD) + 10.;
+            let here_w = 8. + 10. + w(tr("Open Here"), FontWeight::MEDIUM) + 10.;
+            let room = self.inspector_w - 2. * m::PANEL_PADDING - 8. - 22. - 1.;
+            if primary(tr("Open Worktree in New Tab")) + here_w <= room {
+                (tr("Open Worktree in New Tab"), true)
+            } else if primary(tr("Open in New Tab")) + here_w <= room {
+                (tr("Open in New Tab"), true)
+            } else {
+                (tr("New Tab"), false)
+            }
+        };
         let info = div()
             .flex()
             .flex_col()
             .flex_none()
             .gap(px(m::SECTION_GAP))
             .p(px(m::PANEL_PADDING))
+            // No background of its own on git-cowork: the panel's shows.
+            .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
-            .child(text(tr("Changes in another worktree. Open it to stage and commit them."), 11., p.secondary))
+            .child(text(tr("Changes in another worktree. Open it to stage and commit them."), 11., p.secondary).line_height(px(14.)))
             .child(
                 div()
                     .id("wt-panel-path")
                     .min_w_0()
-                    .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).text_ellipsis_start())
+                    // lineLimit(1), truncationMode(.head).
+                    .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).line_height(px(14.)).overflow_hidden().whitespace_nowrap().text_ellipsis_start())
                     .tooltip(super::help::help(path.display().to_string(), p.dark)),
             )
             .child(
@@ -1363,16 +1391,20 @@ impl HistoryView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        primary_button("wt-new-tab", tr("Open in New Tab"), Some("copy-plus"), p.accent, p)
+                        primary_button("wt-new-tab", new_tab, Some("copy-plus"), p.accent, p)
                             .tooltip(super::help::help(tr("Switch to this worktree in a tab of its own (double-click the row)"), p.dark))
                             .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(new_window.clone(), cx)))),
                     )
-                    .child(
-                        neutral_button("wt-open-here", tr("Open Here"), p)
-                            .tooltip(super::help::help(tr("Show this worktree in this tab instead"), p.dark))
-                            .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
-                    )
-                    .child(div().flex_1())
+                    .when(show_here, |d| {
+                        d.child(
+                            neutral_button("wt-open-here", tr("Open Here"), p)
+                                .tooltip(super::help::help(tr("Show this worktree in this tab instead"), p.dark))
+                                .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
+                        )
+                    })
+                    // Spacer(minLength: 0) inside ViewThatFits, which sizes
+                    // the row to fit: the More menu follows the buttons.
+                    .child(div())
                     // WorktreePanel: the "More" menu (ellipsis.circle).
                     .child(chrome_button("wt-more", "circle-ellipsis", true, p).on_mouse_down(
                         MouseButton::Left,
@@ -1391,6 +1423,7 @@ impl HistoryView {
             Some(st) => {
                 let mut list = div().id("wt-files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
                 let unstaged = st.unstaged_and_untracked();
+                let mut first = true;
                 for (key, title, files) in [
                     ("wt-conflicts", tr("Conflicted files"), st.conflicted.clone()),
                     ("wt-unstaged", tr("Unstaged files"), unstaged),
@@ -1400,7 +1433,7 @@ impl HistoryView {
                         continue;
                     }
                     let collapsed = self.collapsed_files.contains(key);
-                    list = list.child(section_header(key, title, files.len(), collapsed, p, cx));
+                    list = list.child(section_header(key, title, files.len(), collapsed, std::mem::take(&mut first), p, cx));
                     if !collapsed {
                         list = list.children(self.file_rows(&files, key, false, |f| DiffTarget::Worktree { path: path.clone(), file: f.clone() }, p, cx));
                     }
@@ -1639,7 +1672,10 @@ impl HistoryView {
                 .items_center()
                 .gap(px(8.))
                 .px(px(m::PANEL_PADDING))
-                .py(px(8.))
+                // Space.m above and below; the Divider overlays the bottom
+                // padding there, so the border takes 1 of it here.
+                .pt(px(8.))
+                .pb(px(7.))
                 .bg(alpha(p.accent, 0.12))
                 .border_b_1()
                 .border_color(p.separator)
@@ -1660,14 +1696,18 @@ impl HistoryView {
 }
 
 /// SectionHeader: chevron, "Unstaged files", count; click to collapse.
-fn section_header(key: &'static str, title: &'static str, count: usize, collapsed: bool, p: &Palette, cx: &mut Context<HistoryView>) -> impl IntoElement {
+/// `top`: the List's first header floats with a hairline under it across
+/// the panel, as in the Changes panel.
+#[allow(clippy::too_many_arguments)]
+fn section_header(key: &'static str, title: &'static str, count: usize, collapsed: bool, top: bool, p: &Palette, cx: &mut Context<HistoryView>) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("section-{key}")))
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(4.))
-        .min_h(px(m::CHIP))
-        .py(px(4.))
+        .h(px(m::FILE_SECTION))
+        .when(top, |d| d.h(px(m::FILE_SECTION + 1.)).mx(px(-m::PANEL_PADDING)).px(px(m::PANEL_PADDING)).border_b_1().border_color(p.separator))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.collapsed_files.remove(key) {
@@ -2199,17 +2239,19 @@ fn chrome_button(id: &'static str, ic: &'static str, enabled: bool, p: &Palette)
 }
 
 /// One segment of a clickable segmented control.
+/// A segment of a small segmented Picker: 16 high in a 1 pt inset, 11 pt
+/// titles in the primary color (measured on git-cowork).
 fn segment_button(id: &'static str, title: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(8.))
-        .h(px(20.))
+        .px(px(7.))
+        .h(px(16.))
         .flex()
         .items_center()
-        .rounded(px(5.))
+        .rounded(px(4.))
         .cursor_pointer()
-        .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
-        .child(text(title, 12., if on { p.text } else { p.secondary }))
+        .when(on, |d| d.bg(p.segment_on()).border_1().border_color(p.separator))
+        .child(text(title, 11., p.text))
 }
 
 pub(super) fn empty_state(ic: &'static str, title: &'static str, message: Option<&'static str>, p: &Palette) -> Div {

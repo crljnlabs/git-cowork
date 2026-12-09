@@ -70,6 +70,8 @@ pub struct HistoryView {
     badge_list: Option<usize>,
     badge_pending: Option<(usize, Task<()>)>,
     collapsed: HashSet<&'static str>,
+    /// Sidebar folders and remotes the user collapsed, by SidebarBuilder id.
+    collapsed_groups: HashSet<String>,
     scroll: UniformListScrollHandle,
     force_dark: Option<bool>,
     graph_width: f32,
@@ -573,8 +575,13 @@ impl HistoryView {
             other
         } else if start.select_stash {
             stash_row
-        } else {
+        } else if start.select_commit.is_some() {
             None
+        } else {
+            // RepoModel.selection starts at .workingCopy: the working
+            // copy's row when there are changes (HistoryTable.headRow),
+            // else HEAD's commit.
+            rows.wip_row()
         }.or_else(|| head_commit.and_then(|i| rows.row_of_commit(i)));
         cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
@@ -596,6 +603,7 @@ impl HistoryView {
             badge_list: None,
             badge_pending: None,
             collapsed: HashSet::from(["stashes", "tags", "team"]),
+            collapsed_groups: HashSet::new(),
             scroll,
             force_dark,
             graph_width,
@@ -984,10 +992,14 @@ impl HistoryView {
         if let Some(h) = self.host.clone() {
             host::HostStatus::look_up(&h, id.clone(), cx);
         }
+        let key = SelKey::Commit(id.clone());
         self.details_task = Some(cx.spawn(async move |this, cx| {
             let d = cx.background_executor().spawn(async move { git::details(&path, &id, parent.as_deref()) }).await;
             this.update(cx, |this, cx| {
-                if this.selected == Some(ix) {
+                // By what is selected, not by row: a filter typed meanwhile
+                // moves the row, or hides it and keeps the selection
+                // (`kept`), whose details still show (CommitPanel).
+                if this.sel_key().as_ref() == Some(&key) {
                     this.details = Some(d);
                     cx.notify();
                 }
@@ -1117,8 +1129,52 @@ fn icon(name: &str, size: f32, color: Rgba) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).flex_none().size(px(size)).text_color(color)
 }
 
+/// SidebarStyle and the sidebar List around it, measured on git-cowork:
+/// row content 20 pt from the sidebar's edges (the List's cell padding plus
+/// SidebarStyle.rowInsets), the band 4 pt outside it (bandInset) and 1 pt
+/// inside the row's top and bottom, the first row 10 pt below the filter.
+mod side {
+    pub const CONTENT: f32 = 20.;
+    pub const BAND: f32 = 16.;
+    pub const BAND_Y: f32 = 1.;
+    pub const BAND_H: f32 = crate::theme::metrics::ROW - 2. * BAND_Y;
+    pub const RADIUS: f32 = 6.;
+    pub const TOP: f32 = 10.;
+    /// SidebarRowLayout: HStack(spacing: Space.s), a chevron column
+    /// (chevronWidth), an icon column (iconWidth), one indent per level.
+    pub const GAP: f32 = 4.;
+    pub const CHEVRON: f32 = 10.;
+    pub const ICON: f32 = 16.;
+    pub const INDENT: f32 = CHEVRON + GAP;
+    /// Where a row's text starts at depth 0 (SidebarNoteRow lines up there).
+    pub const TEXT: f32 = CONTENT + CHEVRON + GAP + ICON + GAP;
+
+    /// A banded row's padding before its icon column: inside the band, past
+    /// the indent and the empty chevron column.
+    pub fn lead(depth: usize) -> f32 {
+        CONTENT - BAND + depth as f32 * INDENT + CHEVRON + GAP
+    }
+}
+
+/// SidebarIcon: a symbol centered in the icon column.
+fn side_icon(el: impl IntoElement) -> Div {
+    div().w(px(side::ICON)).flex_none().flex().justify_center().child(el)
+}
+
+/// SidebarRowLayout's leading column: a chevron, the current worktree's dot,
+/// or nothing.
+fn side_chevron<E: IntoElement>(el: Option<E>) -> Div {
+    div().w(px(side::CHEVRON)).flex_none().flex().justify_center().children(el)
+}
+
 /// Fetch, Pull, Push, Branch, Worktree, Stash, Pop, Terminal, Editor.
 const TOOLBAR_ACTIONS: usize = 9;
+/// Toolbar row padding and gaps, measured on git-cowork: its sidebar
+/// toggle's icon 8 pt from the left edge (4 + HoverFillStyle's 4), the
+/// search field 2 pt from the right one.
+const TOOLBAR_LEFT: f32 = 4.;
+const TOOLBAR_RIGHT: f32 = 2.;
+const TOOLBAR_GAP: f32 = 6.;
 
 /// The toolbar actions' widths when last shown, and how many trailing ones
 /// are in the » menu now.
@@ -1126,6 +1182,10 @@ const TOOLBAR_ACTIONS: usize = 9;
 struct ToolbarFit {
     widths: [f32; TOOLBAR_ACTIONS],
     hidden: usize,
+    /// Room before the actions, which NSToolbar centers in the window
+    /// (ActionButtons is the principal item) as far as the navigation and
+    /// the search field leave room.
+    lead: f32,
 }
 
 impl ToolbarFit {
@@ -1639,7 +1699,7 @@ impl Render for HistoryView {
             (_, true) => (self.diff_pane(&p, cx), self.cowork_inspector(window, &p, cx)),
             (CenterMode::History, false) => (self.table(&p, cx).into_any_element(), self.inspector(&p, window, cx)),
             (CenterMode::Board, false) => (self.board_view(center_w, &p, cx), self.cowork_inspector(window, &p, cx)),
-            (CenterMode::Reviews, false) => (self.reviews_view(&p, cx), self.cowork_inspector(window, &p, cx)),
+            (CenterMode::Reviews, false) => (self.reviews_view(&p, window, cx), self.cowork_inspector(window, &p, cx)),
         };
         div()
             .id("history-root")
@@ -1868,7 +1928,9 @@ impl HistoryView {
                 .justify_center()
                 .gap(px(2.))
                 .min_w(px(min + 8.))
-                .h(px(44.))
+                // HoverFillStyle.chrome: 2 above and below an 18 pt icon,
+                // Space.xs and a 10 pt label (ChromeControls).
+                .h(px(36.))
                 .px(px(4.))
                 .rounded(px(6.))
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
@@ -1894,15 +1956,15 @@ impl HistoryView {
                             )
                         }),
                 )
-                .child(text(label, 10., if enabled { p.secondary } else { p.tertiary }).whitespace_nowrap())
+                .child(text(label, 10., if enabled { p.secondary } else { p.tertiary }).line_height(px(12.)).whitespace_nowrap())
         };
         let chevron = |id: &'static str, enabled: bool| {
             div()
                 .id(id)
                 .flex()
                 .items_start()
-                .pt(px(7.))
-                .h(px(44.))
+                .pt(px(5.))
+                .h(px(36.))
                 .px(px(2.))
                 .rounded(px(5.))
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
@@ -1928,11 +1990,14 @@ impl HistoryView {
         let main_path = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
 
         // Navigation (RepoToolbar): the column toggles, pickers and modes.
+        // RepoToolbar's navigation item: HStack(spacing: Space.xs), the
+        // sidebar toggle Space.m before the pickers, the mode switch Space.l
+        // after them.
         let left = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(px(2.))
             .when(self.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some()), |d| {
                 // Leading edge, before the sidebar's (RepoToolbar).
                 d.child(
@@ -1950,7 +2015,9 @@ impl HistoryView {
             .child(
                 div()
                     .id("toggle-sidebar")
-                    .p(px(5.))
+                    .px(px(4.))
+                    .py(px(5.))
+                    .mr(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
@@ -1969,7 +2036,8 @@ impl HistoryView {
                 // ✕ in a linked worktree: back to the main one, in this tab
                 // (StackedPicker close, lined up with the value).
                 let main = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).filter(|m| *m != self.repo.path);
-                d.child(icon("chevron-right", 12., p.tertiary)).child(
+                // CrumbSeparator: chevron.right in Theme.Glyph.dropdown (8).
+                d.child(icon("chevron-right", 9., p.tertiary)).child(
                     div()
                         .flex()
                         .items_end()
@@ -1998,7 +2066,7 @@ impl HistoryView {
                         }))),
                 )
             })
-            .child(icon("chevron-right", 12., p.tertiary))
+            .child(icon("chevron-right", 9., p.tertiary))
             .child(picker(tr("branch"), self.branch_title()).tooltip(tip(tr("Switch branch").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.branch_menu();
                 this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
@@ -2007,7 +2075,7 @@ impl HistoryView {
                 div()
                     .flex()
                     .items_center()
-                    .ml(px(8.))
+                    .ml(px(12.))
                     .p(px(2.))
                     .rounded(px(8.))
                     .bg(p.control)
@@ -2061,7 +2129,7 @@ impl HistoryView {
                 .items_center()
                 .justify_center()
                 .w(px(ToolbarFit::MORE))
-                .h(px(44.))
+                .h(px(36.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
@@ -2071,10 +2139,12 @@ impl HistoryView {
                     this.open_menu(below(ev), items, cx);
                 }))
         });
+        let lead = fit.borrow().lead;
         let actions = div()
             .flex()
             .flex_none()
             .items_center()
+            .ml(px(lead))
             // ActionButtons: HStack(spacing: Theme.Space.s).
             .gap(px(ToolbarFit::GAP))
             .children(items.into_iter().take(shown))
@@ -2088,33 +2158,46 @@ impl HistoryView {
                     }
                 }
             });
-        let right_edge = f32::from(window.viewport_size().width) - 10.;
+        let width = f32::from(window.viewport_size().width);
+        let right_edge = width - TOOLBAR_RIGHT;
+        // NSToolbar (RepoToolbar): the navigation, the actions (principal,
+        // centered when there is room), the bell (primaryAction) right after
+        // them, flexible space, the search field at the trailing edge.
         div()
             .flex()
             .flex_none()
             .items_center()
             .h(px(m::TOOLBAR))
-            .px(px(10.))
-            .gap(px(6.))
+            .pl(px(TOOLBAR_LEFT))
+            .pr(px(TOOLBAR_RIGHT))
+            .pb(px(m::TOOLBAR_BOTTOM))
+            .gap(px(TOOLBAR_GAP))
             .bg(p.toolbar)
             .border_b_1()
             .border_color(p.separator)
             .child(left)
-            .child(div().flex_1())
             .child(actions)
-            .child(div().flex_1())
             .child(self.inbox_bell(p, cx))
+            .child(div().flex_1())
             .child(self.search_field(p, cx))
             // Room for the actions from what doesn't depend on how many
             // are shown: the navigation's end, the bell, the narrowest
-            // search field and the row's five gaps.
+            // search field and the row's four gaps. Then how far right
+            // of the navigation they can sit to be centered.
             .on_children_prepainted(move |bounds, window, cx| {
-                let [left, _, _, _, bell, _] = bounds.as_slice() else { return };
-                let room = right_edge - f32::from(left.right()) - 5. * 6. - f32::from(bell.size.width) - search::SEARCH_MIN;
+                let [left, actions, bell, _, _] = bounds.as_slice() else { return };
+                let fixed = f32::from(left.right()) + 4. * TOOLBAR_GAP + f32::from(bell.size.width);
+                let room = right_edge - fixed - search::SEARCH_MIN;
                 let mut f = fit.borrow_mut();
                 let hidden = f.hidden_for(room);
-                if hidden != f.hidden {
+                // The margin (lead) isn't part of the bounds.
+                let shown_w = f32::from(actions.size.width);
+                let centered = (width - shown_w) / 2. - f32::from(left.right()) - TOOLBAR_GAP;
+                let spare = right_edge - fixed - shown_w - search::SEARCH_WIDTH;
+                let lead = if hidden == f.hidden { centered.min(spare).max(0.).round() } else { 0. };
+                if hidden != f.hidden || (lead - f.lead).abs() >= 1. {
                     f.hidden = hidden;
+                    f.lead = lead;
                     window.defer(cx, |window, _| window.refresh());
                 }
             })
@@ -2179,7 +2262,7 @@ impl HistoryView {
         let filtering = !query.is_empty();
         let host = self.host.as_ref().map(|h| h.read(cx).sidebar());
         let (rows, matches) =
-            if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&self.collapsed, &mine, host.as_ref()), 0) };
+            if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&self.collapsed, &self.collapsed_groups, &mine, host.as_ref()), 0) };
         let count_label = if !filtering {
             trf("Viewing %lld", &[&self.repo.sidebar_total()])
         } else if matches == 1 {
@@ -2193,8 +2276,11 @@ impl HistoryView {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(m::PANEL_HEADER))
-            .px(px(10.))
+            // PanelBar: panelPadding, one hairline underneath.
+            .h(px(m::PANEL_HEADER + 1.))
+            .px(px(m::PANEL_PADDING))
+            .border_b_1()
+            .border_color(p.separator)
             .child(
                 div()
                     .flex()
@@ -2276,10 +2362,9 @@ impl HistoryView {
             }
             lines.join("\n")
         };
-        let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pb(px(8.));
+        let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pt(px(side::TOP)).pb(px(8.));
         let mut first = true;
         for row in rows {
-            let indent = |depth: usize| px(12. + 16. * (depth as f32 + 1.0));
             let el: AnyElement = match row {
                 SidebarRow::Section { key, title, icon: ic, count, collapsed, highlight } => {
                     let top = !first;
@@ -2288,10 +2373,13 @@ impl HistoryView {
                         .id(SharedString::from(key))
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .when(top, |d| d.border_t_1().border_color(p.separator).mt(px(4.)))
+                        .relative()
+                        .gap(px(side::GAP))
+                        .h(px(m::ROW))
+                        .px(px(side::CONTENT))
+                        // SidebarSectionHeader: a Divider over its top edge,
+                        // as wide as the bands.
+                        .when(top, |d| d.child(div().absolute().top_0().left(px(side::BAND)).right(px(side::BAND)).h(px(1.)).bg(p.separator)))
                         // Filter results can't collapse (expanded: nil).
                         .when(!filtering, |d| {
                             d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
@@ -2301,12 +2389,8 @@ impl HistoryView {
                                 cx.notify();
                             }))
                         })
-                        .child(if filtering {
-                            div().w(px(11.)).into_any_element()
-                        } else {
-                            icon(if collapsed { "chevron-right" } else { "chevron-down" }, 11., p.secondary).into_any_element()
-                        })
-                        .child(icon(ic, 14., p.secondary))
+                        .child(side_chevron((!filtering).then(|| icon(if collapsed { "chevron-right" } else { "chevron-down" }, 12., p.secondary))))
+                        .child(side_icon(icon(ic, 14., p.secondary)))
                         // SidebarSectionHeader: Theme.Font.caption (11 semibold), secondary.
                         .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).flex_1())
                         .when_some(match key {
@@ -2355,8 +2439,20 @@ impl HistoryView {
                         })
                         .into_any_element()
                 }
-                SidebarRow::Folder { name, depth, remote } => div()
-                    .id(SharedString::from(format!("side-folder-{name}-{depth}")))
+                SidebarRow::Folder { name, depth, remote, id, collapsed } => {
+                    // SidebarBuilder: a remote gets "network", its folders "folder".
+                    let ic = if remote.is_some() { "globe" } else { "folder" };
+                    let chevron = if collapsed { "chevron-right" } else { "chevron-down" };
+                    div()
+                    .id(SharedString::from(format!("side-{id}")))
+                    // SidebarGroupRow: a tap toggles it (SidebarView.toggleFolder).
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed_groups.remove(&id) {
+                            this.collapsed_groups.insert(id.clone());
+                        }
+                        cx.notify();
+                    }))
                     .when_some(remote, |d, r| {
                         d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             let items = this.sidebar_remote_menu(r.clone());
@@ -2365,14 +2461,15 @@ impl HistoryView {
                     })
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(side::GAP))
                     .h(px(m::ROW))
-                    .pl(indent(depth))
-                    .pr(px(12.))
-                    .child(icon("chevron-down", 10., p.tertiary))
-                    .child(icon("folder", 14., p.secondary))
+                    .pl(px(side::CONTENT + depth as f32 * side::INDENT))
+                    .pr(px(side::CONTENT))
+                    .child(side_chevron(Some(icon(chevron, 12., p.secondary))))
+                    .child(side_icon(icon(ic, 14., p.secondary)))
                     .child(text(name, 13., p.text))
-                    .into_any_element(),
+                    .into_any_element()
+                }
                 SidebarRow::Branch { name, full, depth, current, remote, ahead: _ } => {
                     let ci = ci_icon(ci_of.get(&full).copied());
                     // SidebarRefRow: ahead/behind and a deleted upstream from
@@ -2409,18 +2506,20 @@ impl HistoryView {
                     }))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(m::ROW))
-                    .mx(px(6.))
-                    .pl(indent(depth) - px(6.) + px(16.))
-                    .pr(px(6.))
-                    .rounded(px(5.))
+                    .gap(px(side::GAP))
+                    .h(px(side::BAND_H))
+                    .my(px(side::BAND_Y))
+                    .mx(px(side::BAND))
+                    .pl(px(side::lead(depth)))
+                    .pr(px(side::CONTENT - side::BAND))
+                    .rounded(px(side::RADIUS))
                     .when(current, |d| d.bg(p.selection))
                     .when(!current, |d| d.hover(|s| s.bg(p.hover)))
                     .tooltip(help::help(row_help, p.dark))
-                    .child(icon(if current { "check" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary }))
+                    // SidebarRefRow: the icon in the accent color, the name semibold.
+                    .child(side_icon(icon(if current { "check" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary })))
                     .child(
-                        text(name, 13., if current { p.readable_tint(p.accent) } else { p.text })
+                        text(name, 13., p.text)
                             .when(current, |t| t.font_weight(FontWeight::SEMIBOLD))
                             .flex_1()
                             .min_w_0()
@@ -2471,9 +2570,9 @@ impl HistoryView {
                         }
                         w
                     };
-                    let room = sidebar_w - 12. - 14. - 6. - 5. - 6. - 13. - 6. - 6. - trailing - 4.;
+                    let room = sidebar_w - 2. * side::CONTENT - side::CHEVRON - side::ICON - 3. * side::GAP - trailing;
                     let folder = folder.filter(|f| {
-                        text_width(&branch, 13., if current { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, window) + 6. + 12. + 4. + text_width(f, 11., FontWeight::NORMAL, window) <= room
+                        text_width(&branch, 13., if current { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, window) + 8. + 12. + 4. + text_width(f, 11., FontWeight::NORMAL, window) <= room
                     });
                     let counts = ahead_behind(SharedString::from(format!("side-wt-ab-{shown_path}")), ahead, behind, push_pull_help(ahead, behind));
                     div()
@@ -2503,24 +2602,26 @@ impl HistoryView {
                     }))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(m::ROW))
-                    .mx(px(6.))
-                    .pl(px(14.))
-                    .pr(px(6.))
-                    .rounded(px(5.))
+                    .gap(px(side::GAP))
+                    .h(px(side::BAND_H))
+                    .my(px(side::BAND_Y))
+                    .mx(px(side::BAND))
+                    .px(px(side::CONTENT - side::BAND))
+                    .rounded(px(side::RADIUS))
                     .when(current, |d| d.bg(p.selection))
                     .tooltip(help::help(row_help, p.dark))
-                    .child(div().size(px(5.)).rounded_full().when(current, |d| d.bg(p.accent)))
-                    .child(icon(if wt.is_some_and(|w| w.branch.is_none()) { "circle-dot" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary }))
+                    // SidebarWorktreeRow: the current one's dot in the chevron column.
+                    .child(side_chevron(current.then(|| div().size(px(6.)).rounded_full().bg(p.accent))))
+                    .child(side_icon(icon(if wt.is_some_and(|w| w.branch.is_none()) { "circle-dot" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary })))
                     .child(
-                        text(branch, 13., if current { p.readable_tint(p.accent) } else { p.text })
+                        text(branch, 13., p.text)
                             .when(current, |t| t.font_weight(FontWeight::SEMIBOLD))
                             .min_w_0()
                             .truncate(),
                     )
                     .when_some(folder, |d, f| {
-                        d.child(div().flex().flex_none().items_center().gap(px(4.)).child(icon("folder", 12., p.secondary)).child(text(f, 11., p.secondary)))
+                        // HStack(spacing: Space.m) after the branch.
+                        d.child(div().flex().flex_none().items_center().ml(px(8. - side::GAP)).gap(px(4.)).child(icon("folder", 12., p.secondary)).child(text(f, 11., p.secondary)))
                     })
                     .child(div().flex_1())
                     .when(removing, |d| {
@@ -2582,12 +2683,13 @@ impl HistoryView {
                         .id(SharedString::from(format!("side-stash-{index}")))
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .h(px(m::ROW))
-                        .mx(px(6.))
-                        .pl(px(22.))
-                        .pr(px(6.))
-                        .rounded(px(5.))
+                        .gap(px(side::GAP))
+                        .h(px(side::BAND_H))
+                        .my(px(side::BAND_Y))
+                        .mx(px(side::BAND))
+                        .pl(px(side::lead(0)))
+                        .pr(px(side::CONTENT - side::BAND))
+                        .rounded(px(side::RADIUS))
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
                         .when_some(row, |d, r| {
@@ -2601,7 +2703,7 @@ impl HistoryView {
                             this.open_menu(ev.position, items, cx);
                         }))
                         .tooltip(help::help(stash_help, p.dark))
-                        .child(icon("archive", 13., p.secondary))
+                        .child(side_icon(icon("archive", 13., p.secondary)))
                         .child(text(label, 13., p.text).flex_1().min_w_0().truncate())
                         .into_any_element()
                 }
@@ -2616,12 +2718,13 @@ impl HistoryView {
                     })
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(m::ROW))
-                    .mx(px(6.))
-                    .pl(px(22.))
-                    .pr(px(6.))
-                    .rounded(px(5.))
+                    .gap(px(side::GAP))
+                    .h(px(side::BAND_H))
+                    .my(px(side::BAND_Y))
+                    .mx(px(side::BAND))
+                    .pl(px(side::lead(0)))
+                    .pr(px(side::CONTENT - side::BAND))
+                    .rounded(px(side::RADIUS))
                     .hover(|s| s.bg(p.hover))
                     .cursor_pointer()
                     .on_click(cx.listener({
@@ -2636,7 +2739,7 @@ impl HistoryView {
                             }
                         }
                     }))
-                    .child(icon("tag", 13., p.secondary))
+                    .child(side_icon(icon("tag", 13., p.secondary)))
                     .child(text(name, 13., p.text).flex_1().min_w_0().truncate())
                     .into_any_element(),
                 // SidebarNoteRow: its text is also its help.
@@ -2646,16 +2749,17 @@ impl HistoryView {
                     .flex()
                     .items_center()
                     .h(px(m::ROW))
-                    .pl(px(40.))
-                    .child(text(s, 12., p.tertiary))
+                    .pl(px(side::TEXT))
+                    // SidebarNoteRow: Theme.Font.small, tertiary.
+                    .child(text(s, 11., p.tertiary))
                     .into_any_element(),
                 SidebarRow::Message(s) => div()
                     .flex()
                     .items_center()
                     .min_h(px(m::ROW))
-                    .pl(px(40.))
-                    .pr(px(12.))
-                    .child(text(s, 12., p.tertiary))
+                    .pl(px(side::TEXT))
+                    .pr(px(side::CONTENT))
+                    .child(text(s, 11., p.tertiary))
                     .into_any_element(),
                 // SidebarPullRow: [CI or pull icon] #12 Title ……… Draft. A click
                 // shows the head commit, a double click opens it on the host.
@@ -2678,12 +2782,13 @@ impl HistoryView {
                         })
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .h(px(m::ROW))
-                        .mx(px(6.))
-                        .pl(px(22.))
-                        .pr(px(6.))
-                        .rounded(px(5.))
+                        .gap(px(side::GAP))
+                        .h(px(side::BAND_H))
+                        .my(px(side::BAND_Y))
+                        .mx(px(side::BAND))
+                        .pl(px(side::lead(0)))
+                        .pr(px(side::CONTENT - side::BAND))
+                        .rounded(px(side::RADIUS))
                         .cursor_pointer()
                         .hover(|s| s.bg(p.hover))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -2696,7 +2801,7 @@ impl HistoryView {
                             }
                         }))
                         .tooltip(help::help(help, p.dark))
-                        .child(lead)
+                        .child(side_icon(lead))
                         .child(text(format!("#{}", pull.number), 11., p.secondary).font_family(theme::MONO).flex_none())
                         .child(text(pull.title.clone(), 13., p.text).flex_1().min_w_0().truncate())
                         .when(pull.is_draft, |d| d.child(text(tr("Draft"), 11., p.tertiary).flex_none()))
@@ -2706,11 +2811,12 @@ impl HistoryView {
                     .id(SharedString::from(format!("side-link-{key}")))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(m::ROW))
-                    .mx(px(6.))
-                    .pl(px(22.))
-                    .rounded(px(5.))
+                    .gap(px(side::GAP))
+                    .h(px(side::BAND_H))
+                    .my(px(side::BAND_Y))
+                    .mx(px(side::BAND))
+                    .pl(px(side::lead(0)))
+                    .rounded(px(side::RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
                     .on_click(cx.listener(move |this, _, window, cx| match key {
@@ -2720,7 +2826,7 @@ impl HistoryView {
                         "reviews" => this.set_center(CenterMode::Reviews, window, cx),
                         _ => this.set_center(CenterMode::Board, window, cx),
                     }))
-                    .child(icon(ic, 13., p.tertiary))
+                    .child(side_icon(icon(ic, 13., p.tertiary)))
                     .child(text(title, 13., p.secondary))
                     .into_any_element(),
                 // SidebarPersonRow: [avatar] Name @handle ……… you.
@@ -2729,12 +2835,13 @@ impl HistoryView {
                     .tooltip(help::help(format!("{} <{}>", member.name, member.email), p.dark))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .h(px(m::ROW))
-                    .mx(px(6.))
-                    .pl(px(22.))
-                    .pr(px(6.))
-                    .rounded(px(5.))
+                    .gap(px(side::GAP))
+                    .h(px(side::BAND_H))
+                    .my(px(side::BAND_Y))
+                    .mx(px(side::BAND))
+                    .pl(px(side::lead(0)))
+                    .pr(px(side::CONTENT - side::BAND))
+                    .rounded(px(side::RADIUS))
                     .child(cowork_parts::avatar(Some(&member), 16., &p))
                     .child(text(cowork::display_name(&member), 13., p.text).flex_none().max_w(px(150.)).truncate())
                     .when(!member.handle.is_empty(), |d| d.child(text(format!("@{}", member.handle), 11., p.secondary).min_w_0().truncate()))
@@ -2750,12 +2857,13 @@ impl HistoryView {
                         .id(SharedString::from(format!("side-task-{}", t.id)))
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .h(px(m::ROW))
-                        .mx(px(6.))
-                        .pl(px(22.))
-                        .pr(px(6.))
-                        .rounded(px(5.))
+                        .gap(px(side::GAP))
+                        .h(px(side::BAND_H))
+                        .my(px(side::BAND_Y))
+                        .mx(px(side::BAND))
+                        .pl(px(side::lead(0)))
+                        .pr(px(side::CONTENT - side::BAND))
+                        .rounded(px(side::RADIUS))
                         .cursor_pointer()
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
@@ -2768,7 +2876,7 @@ impl HistoryView {
                                 this.open_menu(ev.position, items, cx);
                             })
                         })
-                        .child(icon(ic, 13., c))
+                        .child(side_icon(icon(ic, 13., c)))
                         .child(text(t.id.clone(), 11., p.secondary).font_family(theme::MONO).flex_none())
                         .child(text(t.title.clone(), 13., p.text).flex_1().min_w_0().truncate())
                         .into_any_element()
@@ -2784,12 +2892,13 @@ impl HistoryView {
                         .id(SharedString::from(format!("side-review-{}", r.id)))
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .h(px(m::ROW))
-                        .mx(px(6.))
-                        .pl(px(22.))
-                        .pr(px(6.))
-                        .rounded(px(5.))
+                        .gap(px(side::GAP))
+                        .h(px(side::BAND_H))
+                        .my(px(side::BAND_Y))
+                        .mx(px(side::BAND))
+                        .pl(px(side::lead(0)))
+                        .pr(px(side::CONTENT - side::BAND))
+                        .rounded(px(side::RADIUS))
                         .cursor_pointer()
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
@@ -2810,7 +2919,7 @@ impl HistoryView {
                                 this.open_menu(ev.position, items, cx);
                             })
                         })
-                        .child(icon(ic, 13., if waiting { p.accent } else { c }))
+                        .child(side_icon(icon(ic, 13., if waiting { p.accent } else { c })))
                         .child(text(r.branch.clone(), 13., p.text).when(waiting, |t| t.font_weight(FontWeight::SEMIBOLD)).flex_1().min_w_0().truncate())
                         .child(if waiting {
                             cowork_parts::avatar(requester.as_ref(), 16., &p).into_any_element()
@@ -2997,11 +3106,14 @@ impl HistoryView {
         let connector = badge.as_ref().map(|_| alpha(lane_c, if dimmed { 0.5 } else { 0.9 }));
         // Commit node: author color inside a ring of the lane color; merge
         // commits get a small lane-colored dot. Painted here, not as divs, so
-        // node and HEAD ring share exact (unrounded) centers. Lines and nodes
-        // keep full color on dimmed rows too; only text and band dim.
+        // node and HEAD ring share exact (unrounded) centers. Lines keep full
+        // color on dimmed rows; nodes blend toward the background
+        // (GraphDrawing.faded: controlBackgroundColor), so lines don't show
+        // through, and their initials drop to 0.8.
         let merge = commit.parents.len() > 1;
-        let ring_c = lane_c;
-        let author_c = theme::person(&commit.email);
+        let faded = |c: Rgba| if dimmed { blend(c, p.content, 1. - g::DIMMED) } else { c };
+        let ring_c = faded(lane_c);
+        let author_c = faded(theme::person(&commit.email));
 
         let paint = canvas(
             |_, _, _| (),
@@ -3128,7 +3240,7 @@ impl HistoryView {
                 .text_size(px(g::INITIALS))
                 .line_height(px(d))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::readable_text(author_c))
+                .text_color(alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1. }))
                 .child(git::initials(&commit.author))
         });
 
@@ -3517,7 +3629,7 @@ impl HistoryView {
         let ix = match row {
             Some(HistoryRow::Commit(i)) => i,
             Some(HistoryRow::Wip) => return self.changes_panel(p, window, cx),
-            Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p, cx),
+            Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p, window, cx),
             Some(HistoryRow::Stash(i)) => return self.stash_panel(i, p, cx),
             None => {
                 // InspectorColumn: EmptyState fills the column (centered).
@@ -3594,21 +3706,35 @@ impl HistoryView {
         let author = parts::author_block(&c.author, &c.email, &c.stamp, committed, self.parent_links(&c.parents.clone(), p, cx), p);
         let co_authors = (!co_authors.is_empty()).then(|| parts::co_author_list(&co_authors, p));
 
-        let chips = div().flex().flex_wrap().gap(px(4.)).children(c.badges.iter().enumerate().map(|(i, b)| {
-            let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
+        // CommitPanel: a RefBadge per ref (refsByCommit, the local branch
+        // and its remote apart), on the lane's tint: its symbol, the name
+        // in the primary color, semibold only for HEAD (Components.swift).
+        let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
+        let head_branch = self.repo.head_branch.clone();
+        let is_head = |r: &git::RefLabel| r.kind == RefKind::Local && r.name == head_branch;
+        // RepoModel's refsByCommit order: HEAD, then local, remote, tag, by name.
+        let mut refs: Vec<&git::RefLabel> = c.refs.iter().collect();
+        refs.sort_by_key(|r| (!is_head(r), match r.kind { RefKind::Local => 0, RefKind::Remote => 1, RefKind::Tag => 2 }, r.name.clone()));
+        let chips = div().flex().flex_wrap().gap(px(4.)).children(refs.into_iter().enumerate().map(|(i, r)| {
+            let head = is_head(r);
+            let symbol = match r.kind {
+                RefKind::Local if head => "check",
+                RefKind::Local => "git-branch",
+                RefKind::Remote => "cloud",
+                RefKind::Tag => "tag",
+            };
             div()
                 .id(("commit-ref", i))
-                .tooltip(help::help(b.name.clone(), p.dark))
+                .tooltip(help::help(r.name.clone(), p.dark))
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .h(px(m::CHIP))
-                .px(px(7.))
+                .px(px(6.))
+                .py(px(2.))
                 .rounded(px(4.))
                 .bg(alpha(tint, 0.15))
-                .when(b.head, |d| d.child(icon("check", 11., p.readable_tint(tint))))
-                .when(b.tag, |d| d.child(icon("tag", 11., p.readable_tint(tint))))
-                .child(text(b.name.clone(), 11., p.readable_tint(tint)).font_weight(FontWeight::SEMIBOLD))
+                .child(icon(symbol, 10., p.text))
+                .child(text(r.name.clone(), 11., p.text).line_height(px(14.)).when(head, |t| t.font_weight(FontWeight::SEMIBOLD)))
         }));
 
         let links = self.commit_links(&c.id.clone(), &c.refs.clone(), p, cx);
@@ -3651,7 +3777,7 @@ impl HistoryView {
             .gap(px(16.))
             .h(px(m::STATUSBAR))
             .px(px(12.))
-            .bg(p.content)
+            .bg(p.bar)
             .child(self.activity(p))
             .child(div().flex_1())
             .border_t_1()
@@ -3819,7 +3945,7 @@ mod toolbar_fit_tests {
 
     #[test]
     fn hides_trailing_actions_that_dont_fit() {
-        let fit = ToolbarFit { widths: [40.; 9], hidden: 0 };
+        let fit = ToolbarFit { widths: [40.; 9], hidden: 0, lead: 0. };
         // All nine: 9 × 40 + 8 gaps of 4.
         assert_eq!(fit.hidden_for(392.), 0);
         // One short: eight (348) and the » button with its gap (28).

@@ -62,7 +62,9 @@ pub enum SidebarRow {
     /// `highlight`: the count is shown as an accent badge (reviews waiting for me).
     Section { key: &'static str, title: &'static str, icon: &'static str, count: usize, collapsed: bool, highlight: bool },
     /// A folder of branch names; `remote` is set on a remote's own row.
-    Folder { name: String, depth: usize, remote: Option<String> },
+    /// `id` is SidebarBuilder's ("folder:local/feature", "remote:origin",
+    /// "folder:remote:origin/claude"); a `collapsed` one hides its rows.
+    Folder { name: String, depth: usize, remote: Option<String>, id: String, collapsed: bool },
     /// `full` is the ref's short name: "feature/x" or "origin/feature/x".
     Branch { name: String, full: String, depth: usize, current: bool, remote: bool, ahead: usize },
     Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize, path: PathBuf },
@@ -424,8 +426,9 @@ impl Repo {
         details(&self.path, id, parent)
     }
 
-    /// The sidebar as flat rows. `collapsed` holds section keys.
-    pub fn sidebar(&self, collapsed: &HashSet<&'static str>, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> Vec<SidebarRow> {
+    /// The sidebar as flat rows. `collapsed` holds section keys, `folders`
+    /// the ids of collapsed folders and remotes (SidebarBuilder.collapsed).
+    pub fn sidebar(&self, collapsed: &HashSet<&'static str>, folders: &HashSet<String>, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> Vec<SidebarRow> {
         let mut out = Vec::new();
 
         let section = |out: &mut Vec<SidebarRow>, key, title, icon, count: usize| {
@@ -435,7 +438,7 @@ impl Repo {
         };
 
         if section(&mut out, "local", tr("Local"), "laptop", self.locals.len()) {
-            tree(&mut out, &self.locals, 0, |name| SidebarRow::Branch {
+            tree(&mut out, &self.locals, 0, "local", folders, |name| SidebarRow::Branch {
                 name: name.leaf.clone(),
                 full: name.full.clone(),
                 depth: name.depth,
@@ -446,11 +449,16 @@ impl Repo {
         }
         if section(&mut out, "remote", tr("Remote"), "cloud", self.remotes.len()) {
             for remote in &self.remote_names {
-                out.push(SidebarRow::Folder { name: remote.clone(), depth: 0, remote: Some(remote.clone()) });
+                let id = format!("remote:{remote}");
+                let closed = folders.contains(&id);
+                out.push(SidebarRow::Folder { name: remote.clone(), depth: 0, remote: Some(remote.clone()), id: id.clone(), collapsed: closed });
+                if closed {
+                    continue;
+                }
                 let prefix = format!("{remote}/");
                 let names: Vec<String> =
                     self.remotes.iter().filter_map(|r| r.strip_prefix(&prefix).map(str::to_string)).collect();
-                tree(&mut out, &names, 1, |name| SidebarRow::Branch {
+                tree(&mut out, &names, 1, &id, folders, |name| SidebarRow::Branch {
                     name: name.leaf.clone(),
                     full: format!("{prefix}{}", name.full),
                     depth: name.depth,
@@ -626,8 +634,10 @@ pub struct TreeName {
     pub depth: usize,
 }
 
-/// Groups `a/b/c` names into folders, one level per path segment.
-fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, leaf: impl Fn(&TreeName) -> SidebarRow) {
+/// Groups `a/b/c` names into folders, one level per path segment. A folder's
+/// id is "folder:" + `id_prefix` + its path (SidebarNode.build); the rows of
+/// one in `collapsed` are left out.
+fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, id_prefix: &str, collapsed: &HashSet<String>, leaf: impl Fn(&TreeName) -> SidebarRow) {
     // Folders first (sorted), then plain names, like the Mac sidebar.
     let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut plain: Vec<String> = Vec::new();
@@ -637,16 +647,25 @@ fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, leaf: impl Fn(
             None => plain.push(n.clone()),
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         out: &mut Vec<SidebarRow>,
         folders: BTreeMap<String, Vec<String>>,
         plain: Vec<String>,
         prefix: &str,
+        id_path: &str,
+        collapsed: &HashSet<String>,
         depth: usize,
         leaf: &dyn Fn(&TreeName) -> SidebarRow,
     ) {
         for (dir, rest) in folders {
-            out.push(SidebarRow::Folder { name: dir.clone(), depth, remote: None });
+            let path = format!("{id_path}/{dir}");
+            let id = format!("folder:{path}");
+            let closed = collapsed.contains(&id);
+            out.push(SidebarRow::Folder { name: dir.clone(), depth, remote: None, id, collapsed: closed });
+            if closed {
+                continue;
+            }
             let mut sub_f: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut sub_p = Vec::new();
             for r in rest {
@@ -655,7 +674,7 @@ fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, leaf: impl Fn(
                     None => sub_p.push(r),
                 }
             }
-            walk(out, sub_f, sub_p, &format!("{prefix}{dir}/"), depth + 1, leaf);
+            walk(out, sub_f, sub_p, &format!("{prefix}{dir}/"), &path, collapsed, depth + 1, leaf);
         }
         let mut plain = plain;
         plain.sort();
@@ -663,7 +682,7 @@ fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, leaf: impl Fn(
             out.push(leaf(&TreeName { full: format!("{prefix}{p}"), leaf: p, depth }));
         }
     }
-    walk(out, folders, plain, "", base, &leaf);
+    walk(out, folders, plain, "", id_prefix, collapsed, base, &leaf);
 }
 
 fn parse_refs(decor: &str, remotes: &[String]) -> Vec<RefLabel> {
@@ -898,5 +917,38 @@ mod worktree_label_tests {
         assert_eq!(wt("/w/scratch", Some("feature/cache"), false).folder_label("app").as_deref(), Some("scratch"));
         assert_eq!(wt("/w/scratch", None, false).folder_label("app").as_deref(), Some("scratch"));
         assert_eq!(wt("/w/scratch", None, false).branch_label(), "detached abcdef1");
+    }
+}
+
+#[cfg(test)]
+mod sidebar_tree_tests {
+    use super::{tree, SidebarRow};
+    use std::collections::HashSet;
+
+    fn rows(names: &[&str], collapsed: &[&str]) -> Vec<String> {
+        let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        let collapsed: HashSet<String> = collapsed.iter().map(|s| s.to_string()).collect();
+        let mut out = Vec::new();
+        tree(&mut out, &names, 0, "local", &collapsed, |n| SidebarRow::Note(if n.depth == 0 { "top" } else { "nested" }));
+        out.iter()
+            .map(|r| match r {
+                SidebarRow::Folder { id, collapsed, .. } => format!("{id}{}", if *collapsed { " (closed)" } else { "" }),
+                SidebarRow::Note(s) => s.to_string(),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    /// SidebarNode.build's ids: "folder:" + prefix + path.
+    #[test]
+    fn folders_have_the_mac_ids() {
+        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &[]), ["folder:local/feature", "folder:local/feature/a", "nested", "nested", "top"]);
+    }
+
+    /// SidebarBuilder.flatten: a collapsed folder keeps its row, not its children.
+    #[test]
+    fn a_collapsed_folder_hides_its_rows() {
+        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature"]), ["folder:local/feature (closed)", "top"]);
+        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature/a"]), ["folder:local/feature", "folder:local/feature/a (closed)", "nested", "top"]);
     }
 }

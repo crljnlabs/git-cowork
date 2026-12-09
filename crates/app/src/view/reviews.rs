@@ -145,10 +145,10 @@ impl HistoryView {
 
     // ------------------------------------------------------------ list
 
-    pub(super) fn reviews_view(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn reviews_view(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         self.settle_review_filter(cx);
         let items = self.reviews(self.review_filter, cx);
-        let header = self.reviews_header(p, cx);
+        let header = self.reviews_header(p, window, cx);
         let body = if !self.cowork.loaded {
             div().flex_1().into_any_element()
         } else if items.is_empty() {
@@ -169,23 +169,36 @@ impl HistoryView {
         div().flex().flex_col().flex_1().min_w_0().h_full().overflow_hidden().bg(p.content).child(header).child(body).into_any_element()
     }
 
-    fn reviews_header(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let mut seg = div().flex().flex_none().p(px(2.)).rounded(px(7.)).bg(p.control);
-        for f in ReviewFilter::ALL {
-            let n = if f == ReviewFilter::Closed { 0 } else { self.reviews(f, cx).len() };
+    fn reviews_header(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Div {
+        // ReviewsView: Picker(.segmented) at .controlSize(.small). AppKit
+        // gives every segment the widest title's width (87 pt each on the
+        // demo repository) and draws a short line between two unselected ones.
+        let titles: Vec<(ReviewFilter, String)> = ReviewFilter::ALL
+            .into_iter()
+            .map(|f| {
+                let n = if f == ReviewFilter::Closed { 0 } else { self.reviews(f, cx).len() };
+                (f, if n > 0 { format!("{} {n}", f.title()) } else { f.title().to_string() })
+            })
+            .collect();
+        let width = titles.iter().map(|(_, t)| super::text_width(t, 11., FontWeight::NORMAL, window)).fold(0., f32::max) + 14.;
+        let mut seg = div().flex().flex_none().p(px(1.)).rounded(px(5.)).bg(p.control);
+        for (i, (f, title)) in titles.into_iter().enumerate() {
             let on = f == self.review_filter;
-            let title = if n > 0 { format!("{} {n}", f.title()) } else { f.title().to_string() };
+            let line = i > 0 && !on && ReviewFilter::ALL[i - 1] != self.review_filter;
             seg = seg.child(
                 div()
                     .id(f.id())
-                    .px(px(10.))
-                    .h(px(20.))
+                    .relative()
+                    .w(px(width))
+                    .h(px(16.))
                     .flex()
                     .items_center()
-                    .rounded(px(5.))
+                    .justify_center()
+                    .rounded(px(4.))
                     .cursor_pointer()
-                    .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
-                    .child(text(title, 12., if on { p.text } else { p.secondary }))
+                    .when(on, |d| d.bg(p.segment_on()).border_1().border_color(p.separator))
+                    .when(line, |d| d.child(div().absolute().left(px(-0.5)).top(px(3.)).w(px(1.)).h(px(10.)).bg(p.separator)))
+                    .child(text(title, 11., p.text))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.review_filter = f;
                         this.review_filter_settled = true;
@@ -201,7 +214,8 @@ impl HistoryView {
             .gap(px(8.))
             .h(px(m::PANEL_HEADER + 1.))
             .px(px(m::PANEL_PADDING))
-            .bg(p.panel_header)
+            // PanelBar has no background of its own: ReviewsView's textBackgroundColor.
+            .bg(p.content)
             .border_b_1()
             .border_color(p.separator)
             .child(text(tr("Reviews"), 13., p.text).font_weight(FontWeight::SEMIBOLD))

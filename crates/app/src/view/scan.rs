@@ -269,8 +269,7 @@ impl Render for ScanSheet {
             .size_full()
             .flex()
             .justify_center()
-            .items_start()
-            .pt(px(60.))
+            .items_center()
             .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
             .key_context("ScanSheet")
             .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {

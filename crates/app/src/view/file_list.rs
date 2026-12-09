@@ -35,7 +35,8 @@ impl HistoryView {
             .rounded(px(5.))
             .cursor_pointer()
             .hover(|d| d.bg(p.hover))
-            .child(icon("arrow-up-down", 12., p.secondary))
+            // A borderless Menu label: the primary color, as on git-cowork.
+            .child(icon("arrow-up-down", 14., p.text))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -47,20 +48,22 @@ impl HistoryView {
                     this.open_menu(ev.position, items, cx);
                 }),
             );
-        let mut seg = div().flex().flex_none().p(px(2.)).rounded(px(7.)).bg(p.control);
+        // Picker(.segmented) at .controlSize(.small), as measured on
+        // git-cowork: 18 high, 11 pt titles in the primary color.
+        let mut seg = div().flex().flex_none().p(px(1.)).rounded(px(5.)).bg(p.control);
         for (i, (label, mode)) in [(tr("Path"), FileViewMode::Path), (tr("Tree"), FileViewMode::Tree)].into_iter().enumerate() {
             let on = s.file_view == mode;
             seg = seg.child(
                 div()
                     .id(("file-view", i))
-                    .px(px(8.))
-                    .h(px(20.))
+                    .px(px(7.))
+                    .h(px(16.))
                     .flex()
                     .items_center()
-                    .rounded(px(5.))
+                    .rounded(px(4.))
                     .cursor_pointer()
-                    .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
-                    .child(text(label, 12., if on { p.text } else { p.secondary }))
+                    .when(on, |d| d.bg(p.segment_on()).border_1().border_color(p.separator))
+                    .child(text(label, 11., p.text))
                     .on_click(move |_, _, cx| set_file_view(|s| s.file_view = mode, cx)),
             );
         }
@@ -68,10 +71,11 @@ impl HistoryView {
     }
 
     /// How wide `file_view_controls` draws: the 20 pt sort button, 8 apart
-    /// from the segment (2 inset, each item 8 + title + 8).
+    /// from the segment (1 inset, each item 7 + title + 7, the selected
+    /// one's border).
     pub(super) fn file_view_controls_width(&self, window: &Window) -> f32 {
-        let item = |t: &str| 16. + super::text_width(t, 12., FontWeight::NORMAL, window);
-        20. + 8. + 4. + item(tr("Path")) + item(tr("Tree")) + 2.
+        let item = |t: &str| 14. + super::text_width(t, 11., FontWeight::NORMAL, window);
+        20. + 8. + 2. + item(tr("Path")) + item(tr("Tree")) + 2.
     }
 
     /// The rows for `files` in the chosen mode. `editable` (the Changes panel)
@@ -94,7 +98,7 @@ impl HistoryView {
                 FileListItem::File(f, depth) => {
                     let t = target(&f);
                     let is_open = open.as_ref() == Some(&t);
-                    self.file_row_at(f, t, is_open, editable, depth, s.file_view == FileViewMode::Path, p, cx)
+                    self.file_row_at(f, t, is_open, editable, depth, s.file_view == FileViewMode::Path, m::FILE_ROW, p, cx)
                 }
             })
             .collect()
@@ -114,7 +118,7 @@ impl HistoryView {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(m::ROW))
+            .h(px(m::FILE_ROW))
             .mx(px(-6.))
             .px(px(6.))
             .pl(px(6. + folder.depth as f32 * INDENT + 3.))

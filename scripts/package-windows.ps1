@@ -36,7 +36,7 @@ Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$tree\bin", "$tree\lib\git-cowork", "$tree\doc" | Out-Null
 Copy-Item target\release\git-cowork-cli.exe "$tree\bin\git-cowork.exe"
 Copy-Item target\release\git-cowork.exe "$tree\lib\git-cowork\git-cowork.exe"
-Copy-Item LICENSE, THIRD-PARTY.md, crates\app\assets\fonts\Inter-LICENSE.txt "$tree\doc\"
+Copy-Item LICENSE, THIRD-PARTY.md, crates\app\assets\fonts\Inter-LICENSE.txt, crates\app\assets\fonts\JetBrainsMono-LICENSE.txt "$tree\doc\"
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $out = (Resolve-Path $OutDir).Path

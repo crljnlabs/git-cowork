@@ -549,6 +549,9 @@ impl SettingsView {
         .child(note(
             if cfg!(windows) {
                 tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager.")
+            } else if cfg!(target_os = "macos") {
+                // The Mac app's own words (AccountsSettings.swift): tokens are in the login Keychain there too.
+                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Keychain.")
             } else {
                 tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service).")
             },
@@ -633,8 +636,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),
@@ -701,8 +703,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),
@@ -776,8 +777,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),
@@ -877,8 +877,7 @@ impl SettingsView {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(px(60.))
+                .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
                 .child(card)
                 .into_any_element(),

@@ -8,6 +8,8 @@ use std::time::Duration;
 
 /// The search field's narrowest (a full toolbar shrinks it to this first).
 pub(super) const SEARCH_MIN: f32 = 140.;
+/// NSSearchToolbarItem's width when there is room (measured on git-cowork).
+pub(super) const SEARCH_WIDTH: f32 = 325.;
 
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -143,11 +145,12 @@ impl HistoryView {
             .gap(px(6.))
             // NSSearchToolbarItem: narrower when the toolbar is full, down
             // to the magnifier, never past the window's edge.
-            .w(px(240.))
+            .w(px(SEARCH_WIDTH))
             .min_w(px(SEARCH_MIN))
             .flex_shrink(1.)
             .overflow_hidden()
-            .h(px(28.))
+            // Theme.Metrics.buttonHeight, as measured on git-cowork's.
+            .h(px(22.))
             .px(px(8.))
             .ml(px(6.))
             .rounded(px(7.))

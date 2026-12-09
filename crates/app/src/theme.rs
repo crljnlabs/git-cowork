@@ -12,7 +12,17 @@ pub mod metrics {
     pub const PANEL_PADDING: f32 = 12.0;
     pub const ROW: f32 = 26.0;
     pub const CHIP: f32 = 20.0;
-    pub const TOOLBAR: f32 = 52.0;
+    /// A file row in git-cowork's plain Lists (changes, commit, stash):
+    /// minHeight rowHeight plus the List's own insets, measured 34.
+    pub const FILE_ROW: f32 = 34.0;
+    /// A section header there ("Unstaged files 4  Discard All …"): its
+    /// Space.s padding inside the List's group row, measured 37.
+    pub const FILE_SECTION: f32 = 37.0;
+    /// Measured on git-cowork (NSToolbar, expanded): its bottom line 71 pt
+    /// down, under a 28 pt title row; the controls centered 46.5 pt down.
+    pub const TOOLBAR: f32 = 44.0;
+    /// Room under the toolbar's controls, which sit above its middle.
+    pub const TOOLBAR_BOTTOM: f32 = 6.0;
     /// The tab strip above the toolbar (view::tabs::STRIP).
     pub const TABBAR: f32 = 28.0;
     pub const STATUSBAR: f32 = 26.0; // Theme.Metrics.rowHeight
@@ -34,10 +44,11 @@ pub mod graph {
     pub const INITIALS: f32 = 7.5;
     pub const MIN_WIDTH: f32 = 60.0;
     pub const MAX_WIDTH: f32 = 360.0;
-    pub const BADGE_COLUMN: f32 = 150.0;
+    /// HistoryColumn.width of the refs and date columns.
+    pub const BADGE_COLUMN: f32 = 180.0;
     /// Left inset of the first badge (Theme.Metrics.panelPadding).
     pub const BADGE_LEAD: f32 = 12.0;
-    pub const DATE_COLUMN: f32 = 84.0;
+    pub const DATE_COLUMN: f32 = 92.0;
     /// HistoryColumn.width of the optional author and SHA columns.
     pub const AUTHOR_COLUMN: f32 = 140.0;
     pub const SHA_COLUMN: f32 = 76.0;
@@ -150,6 +161,9 @@ pub struct Palette {
     /// Inspector header and file-list header bars.
     pub panel_header: Rgba,
     pub content: Rgba,
+    /// SwiftUI's .bar material (DiffPane's header, StatusBar), sampled from
+    /// git-cowork: white over content in light, #353332 in dark.
+    pub bar: Rgba,
     pub sidebar: Rgba,
     pub text: Rgba,
     pub secondary: Rgba,
@@ -172,6 +186,12 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// The selected segment of a segmented Picker: white in light mode, a
+    /// light grey in dark (#807f7f on git-cowork's Path | Tree).
+    pub fn segment_on(&self) -> Rgba {
+        if self.dark { white(0.43, 1.0) } else { self.content }
+    }
+
     pub fn light() -> Self {
         let accent = rgb(0.0, 0.478, 1.0);
         Palette {
@@ -180,6 +200,7 @@ impl Palette {
             toolbar: white(0.941, 1.0),
             panel_header: white(0.965, 1.0),
             content: white(1.0, 1.0),
+            bar: white(1.0, 1.0),
             sidebar: white(0.93, 1.0),
             text: white(0.0, 0.85),
             secondary: white(0.0, 0.50),
@@ -208,6 +229,8 @@ impl Palette {
             toolbar: white(0.175, 1.0),
             panel_header: white(0.15, 1.0),
             content: white(0.118, 1.0),
+            // Renders as #353332 here, as content's 0.118 renders as #282828.
+            bar: white(0.155, 1.0),
             sidebar: white(0.20, 1.0),
             text: white(1.0, 0.86),
             secondary: white(1.0, 0.55),
