@@ -3617,7 +3617,7 @@ impl HistoryView {
         let ix = match row {
             Some(HistoryRow::Commit(i)) => i,
             Some(HistoryRow::Wip) => return self.changes_panel(p, window, cx),
-            Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p, cx),
+            Some(HistoryRow::OtherWip(w)) => return self.worktree_panel(w, p, window, cx),
             Some(HistoryRow::Stash(i)) => return self.stash_panel(i, p, cx),
             None => {
                 // InspectorColumn: EmptyState fills the column (centered).

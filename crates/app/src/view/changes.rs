@@ -1317,7 +1317,7 @@ impl HistoryView {
 
     /// WorktreePanel: another worktree's "// WIP" row. Its files (click for
     /// the diff) and buttons to switch to it; staging happens over there.
-    pub(super) fn worktree_panel(&self, wt: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn worktree_panel(&self, wt: usize, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(w) = self.repo.worktrees.get(wt) else { return div().into_any_element() };
         let path = w.path.clone();
         let status = self.wt_status.get(&path);
@@ -1348,20 +1348,39 @@ impl HistoryView {
         let here = path.clone();
         let new_window = path.clone();
         let more = path.clone();
+        // WorktreePanel's ViewThatFits: "Open Worktree in New Tab" and
+        // "Open Here" when both fit before the More button, then "Open in
+        // New Tab", then "New Tab" alone.
+        let (new_tab, show_here) = {
+            let w = |t: &str, weight| super::text_width(t, 11., weight, window);
+            let primary = |t: &str| 10. + 11. + 4. + w(t, FontWeight::SEMIBOLD) + 10.;
+            let here_w = 8. + 10. + w(tr("Open Here"), FontWeight::MEDIUM) + 10.;
+            let room = self.inspector_w - 2. * m::PANEL_PADDING - 8. - 22. - 1.;
+            if primary(tr("Open Worktree in New Tab")) + here_w <= room {
+                (tr("Open Worktree in New Tab"), true)
+            } else if primary(tr("Open in New Tab")) + here_w <= room {
+                (tr("Open in New Tab"), true)
+            } else {
+                (tr("New Tab"), false)
+            }
+        };
         let info = div()
             .flex()
             .flex_col()
             .flex_none()
             .gap(px(m::SECTION_GAP))
             .p(px(m::PANEL_PADDING))
+            // No background of its own on git-cowork: the panel's shows.
+            .bg(p.panel_header)
             .border_b_1()
             .border_color(p.separator)
-            .child(text(tr("Changes in another worktree. Open it to stage and commit them."), 11., p.secondary))
+            .child(text(tr("Changes in another worktree. Open it to stage and commit them."), 11., p.secondary).line_height(px(14.)))
             .child(
                 div()
                     .id("wt-panel-path")
                     .min_w_0()
-                    .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).text_ellipsis_start())
+                    // lineLimit(1), truncationMode(.head).
+                    .child(text(path.display().to_string(), 11., p.secondary).font_family(theme::MONO).line_height(px(14.)).overflow_hidden().whitespace_nowrap().text_ellipsis_start())
                     .tooltip(super::help::help(path.display().to_string(), p.dark)),
             )
             .child(
@@ -1370,16 +1389,20 @@ impl HistoryView {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        primary_button("wt-new-tab", tr("Open in New Tab"), Some("copy-plus"), p.accent, p)
+                        primary_button("wt-new-tab", new_tab, Some("copy-plus"), p.accent, p)
                             .tooltip(super::help::help(tr("Switch to this worktree in a tab of its own (double-click the row)"), p.dark))
                             .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(new_window.clone(), cx)))),
                     )
-                    .child(
-                        neutral_button("wt-open-here", tr("Open Here"), p)
-                            .tooltip(super::help::help(tr("Show this worktree in this tab instead"), p.dark))
-                            .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
-                    )
-                    .child(div().flex_1())
+                    .when(show_here, |d| {
+                        d.child(
+                            neutral_button("wt-open-here", tr("Open Here"), p)
+                                .tooltip(super::help::help(tr("Show this worktree in this tab instead"), p.dark))
+                                .when(!self.busy, |d| d.on_click(cx.listener(move |this, _, _, cx| this.open_worktree_here(here.clone(), cx)))),
+                        )
+                    })
+                    // Spacer(minLength: 0) inside ViewThatFits, which sizes
+                    // the row to fit: the More menu follows the buttons.
+                    .child(div())
                     // WorktreePanel: the "More" menu (ellipsis.circle).
                     .child(chrome_button("wt-more", "circle-ellipsis", true, p).on_mouse_down(
                         MouseButton::Left,
