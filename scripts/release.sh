@@ -14,8 +14,7 @@
 # 5. Waits for the workflow, then adds the .dmg to the release.
 # 6. Writes Casks/git-cowork-linux.rb in the Homebrew tap with the version
 #    and the .dmg's checksum, commits and pushes it. From then on:
-#    brew trust crljnlabs/tap (once), brew install --cask crljnlabs/tap/git-cowork-linux
-#    (updates: brew upgrade)
+#    brew install --cask crljnlabs/tap/git-cowork-linux (updates: brew upgrade)
 #
 # --dry-run: checks everything and shows the version change and the cask,
 # changes nothing.
@@ -153,9 +152,10 @@ cask "$CASK" do
   desc "Git client with a task board and reviews stored in the repository"
   homepage "https://github.com/$REPO"
 
-  # Apple silicon only: there is no Intel build.
+  # Apple silicon only: there is no Intel build. macOS 14: build-mac-app.sh's
+  # LSMinimumSystemVersion.
   depends_on arch: :arm64
-  depends_on :macos
+  depends_on macos: ">= :sonoma"
 
   app "$CASK.app"
 
