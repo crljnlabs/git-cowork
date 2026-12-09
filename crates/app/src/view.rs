@@ -539,6 +539,13 @@ fn graph_width(rows: &HistoryRows) -> f32 {
     (g::INSET + rows.max_lanes.max(1) as f32 * g::LANE + g::INSET).clamp(g::MIN_WIDTH, g::MAX_WIDTH)
 }
 
+/// Subject of a commit off the current branch: the label color with its
+/// alpha set to `DIMMED`, not multiplied, like NSColor.withAlphaComponent
+/// in HistoryCell.primaryText.
+fn dimmed_text(p: &Palette) -> Rgba {
+    Rgba { a: g::DIMMED, ..p.text }
+}
+
 /// A selection that survives a rebuild of the rows.
 #[derive(Clone, PartialEq)]
 enum SelKey {
@@ -2985,14 +2992,13 @@ impl HistoryView {
         let expandable = badge.as_ref().is_some_and(|b| commit.badges.len() > 1 || badge_name_cut(b, self.badge_room(), cx));
         let expanded = self.badge_list == Some(ix);
         let connector = badge.as_ref().map(|_| alpha(lane_c, if dimmed { 0.5 } else { 0.9 }));
-        let fade = move |c: Rgba| if dimmed { blend(c, bg, 1.0 - g::DIMMED) } else { c };
-
         // Commit node: author color inside a ring of the lane color; merge
         // commits get a small lane-colored dot. Painted here, not as divs, so
-        // node and HEAD ring share exact (unrounded) centers.
+        // node and HEAD ring share exact (unrounded) centers. Lines and nodes
+        // keep full color on dimmed rows too; only text and band dim.
         let merge = commit.parents.len() > 1;
-        let ring_c = fade(lane_c);
-        let author_c = fade(theme::person(&commit.email));
+        let ring_c = lane_c;
+        let author_c = theme::person(&commit.email);
 
         let paint = canvas(
             |_, _, _| (),
@@ -3030,7 +3036,7 @@ impl HistoryView {
                     b.move_to(at(*x, 0.));
                     b.line_to(at(*x, g::ROW));
                     if let Ok(path) = b.build() {
-                        window.paint_path(path, fade(theme::lane(*c as usize)));
+                        window.paint_path(path, theme::lane(*c as usize));
                     }
                 }
                 let r = g::BEND;
@@ -3054,7 +3060,7 @@ impl HistoryView {
                         b.line_to(at(x2, y2));
                     }
                     if let Ok(path) = b.build() {
-                        window.paint_path(path, fade(theme::lane(line.color as usize)));
+                        window.paint_path(path, theme::lane(line.color as usize));
                     }
                 }
 
@@ -3119,21 +3125,22 @@ impl HistoryView {
                 .text_size(px(g::INITIALS))
                 .line_height(px(d))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1.0 }))
+                .text_color(theme::readable_text(author_c))
                 .child(git::initials(&commit.author))
         });
 
         let text_c = if let Some(c) = on_band {
             c
         } else if dimmed {
-            alpha(p.text, g::DIMMED)
+            dimmed_text(p)
         } else {
             p.text
         };
+        // HistoryCell.secondaryText: body, author, date and sha.
         let date_c = if let Some(c) = on_band {
             alpha(c, 0.78)
         } else if dimmed {
-            alpha(p.secondary, g::DIMMED)
+            p.tertiary
         } else {
             p.secondary
         };
@@ -3228,7 +3235,7 @@ impl HistoryView {
                                 .min_w_0()
                                 .pl(px(12.))
                                 .text_size(px(12.))
-                                .text_color(if selected { text_c } else { p.secondary })
+                                .text_color(date_c)
                                 .whitespace_nowrap()
                                 .truncate()
                                 .child(commit.body.clone()),
@@ -3384,7 +3391,7 @@ impl HistoryView {
         .left_0()
         .size_full();
 
-        let primary = on_band.unwrap_or(if dimmed { alpha(p.text, g::DIMMED) } else { p.text });
+        let primary = on_band.unwrap_or(if dimmed { dimmed_text(p) } else { p.text });
         let secondary = on_band.map(|c| alpha(c, 0.78)).unwrap_or(if dimmed { p.tertiary } else { p.secondary });
         let count_alpha = if dimmed { g::DIMMED + 0.2 } else { 1.0 };
         let count = |st: git_cowork_core::status::FileStatus, n: usize| {
@@ -3817,5 +3824,20 @@ mod toolbar_fit_tests {
         assert_eq!(fit.hidden_for(112.), 7);
         assert_eq!(fit.hidden_for(24.), 9);
         assert_eq!(fit.hidden_for(10.), 9);
+    }
+}
+
+#[cfg(test)]
+mod dimmed_text_tests {
+    use super::{dimmed_text, g};
+    use crate::theme::Palette;
+
+    #[test]
+    fn sets_the_alpha_instead_of_multiplying_it() {
+        for p in [Palette::light(), Palette::dark()] {
+            let c = dimmed_text(&p);
+            assert_eq!(c.a, g::DIMMED);
+            assert_eq!((c.r, c.g, c.b), (p.text.r, p.text.g, p.text.b));
+        }
     }
 }
