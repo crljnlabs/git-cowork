@@ -138,7 +138,10 @@ fn main() {
         // (Settings › Reopen repositories), then the folder from the command
         // line, which comes to the front.
         use git_cowork_core::session::{self, TabTarget};
-        let saved = if git_cowork_core::settings::current().reopen_repos { session::load() } else { Default::default() };
+        let reopen = git_cowork_core::settings::current().reopen_repos;
+        let saved = if reopen { session::load() } else { Default::default() };
+        // Their tab groups (TabGroups, git-cowork #58).
+        let groups = if reopen { git_cowork_core::tab_groups::load() } else { vec![] };
         let real = |t: &TabTarget| TabTarget { path: t.path.as_deref().map(session::real), workspace: t.workspace.clone() };
         let saved_tabs: Vec<TabTarget> = saved.tabs.iter().map(real).collect();
         let selected = saved.selected.as_ref().map(real);
@@ -150,8 +153,8 @@ fn main() {
         };
         let (open, front) = session::plan(&saved_tabs, selected.as_ref(), &command_line, &[], exists);
         match repo.take() {
-            Some(repo) => view::open_repo_window(repo, open, force_dark, start.clone(), window_size, cx),
-            None if !open.is_empty() => view::tabs::open_session_window(session::Session { tabs: open, selected: front }, force_dark, window_size, cx),
+            Some(repo) => view::open_repo_window(repo, open, groups, force_dark, start.clone(), window_size, cx),
+            None if !open.is_empty() => view::tabs::open_session_window(session::Session { tabs: open, selected: front }, groups, force_dark, window_size, cx),
             None => view::tabs::open_welcome_window(force_dark, window_size, cx),
         }
     });

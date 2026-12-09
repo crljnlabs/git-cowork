@@ -103,6 +103,31 @@ pub fn lane(i: usize) -> Rgba {
     LANES[i % LANES.len()]
 }
 
+/// Theme.tabGroup (git-cowork #58): the graph's lane colors, plus a grey.
+pub fn tab_group(c: git_cowork_core::tab_groups::Color) -> Rgba {
+    use git_cowork_core::tab_groups::Color::*;
+    match c {
+        Grey => rgb(0.56, 0.57, 0.60),
+        Blue => LANES[0],
+        Red => LANES[7],
+        Yellow => LANES[6],
+        Green => LANES[2],
+        Pink => LANES[1],
+        Purple => LANES[4],
+        Cyan => LANES[5],
+        Orange => LANES[3],
+    }
+}
+
+/// Theme.tabGroupText: white, dark on the light yellow.
+pub fn tab_group_text(c: git_cowork_core::tab_groups::Color) -> Rgba {
+    if c == git_cowork_core::tab_groups::Color::Yellow {
+        white(0., 0.8)
+    } else {
+        white(1., 1.)
+    }
+}
+
 pub fn person(email: &str) -> Rgba {
     lane(git_cowork_core::git::stable_hash(&email.to_lowercase()))
 }

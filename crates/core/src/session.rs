@@ -24,7 +24,7 @@ impl TabTarget {
     }
 
     /// "path", "path\t@workspace" or "\t@workspace".
-    fn parse(line: &str) -> Option<Self> {
+    pub(crate) fn parse(line: &str) -> Option<Self> {
         let (path, workspace) = match line.split_once("\t@") {
             Some((p, w)) => (p, Some(w.trim().to_string()).filter(|w| !w.is_empty())),
             None => (line, None),
@@ -34,7 +34,7 @@ impl TabTarget {
         (!t.is_empty()).then_some(t)
     }
 
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let mut out = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         if let Some(w) = &self.workspace {
             out.push_str(&format!("\t@{w}"));

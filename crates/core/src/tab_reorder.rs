@@ -10,6 +10,19 @@ pub fn target(from: usize, leading_edge: f64, stride: f64, count: usize) -> usiz
     ((leading_edge / stride).round().max(0.) as usize).min(count - 1)
 }
 
+/// TabReorder.target(from:leadingEdge:slots:): the same for a row whose
+/// slots aren't equally far apart (group labels sit between some): the slot
+/// whose leading x is nearest to `x`.
+pub fn target_in_slots(from: usize, leading_edge: f64, slots: &[f64]) -> usize {
+    (0..slots.len())
+        .min_by(|&a, &b| {
+            (slots[a] - leading_edge)
+                .abs()
+                .total_cmp(&(slots[b] - leading_edge).abs())
+        })
+        .unwrap_or(from)
+}
+
 /// RepoTabStrip.leadingEdge: the dragged tab's leading edge with the pointer
 /// at `x`, grabbed `grab` right of that edge, kept inside the row of `count`
 /// tabs. Pointer and grab are measured from the same origin, so it doesn't
@@ -101,6 +114,17 @@ mod tests {
         assert_eq!(land(3, 50., -160.), 1);
         assert_eq!(land(2, 10., -1000.), 0);
         assert_eq!(land(1, 60., 0.), 1);
+    }
+
+    /// TabGroupsTests.nearestSlotWhenSlotsDiffer
+    #[test]
+    fn nearest_slot_when_slots_differ() {
+        let slots = [0., 134., 236., 350.];
+        assert_eq!(target_in_slots(0, 60., &slots), 0);
+        assert_eq!(target_in_slots(0, 70., &slots), 1);
+        assert_eq!(target_in_slots(3, -500., &slots), 0);
+        assert_eq!(target_in_slots(0, 900., &slots), 3);
+        assert_eq!(target_in_slots(2, 10., &[]), 2);
     }
 
     #[test]

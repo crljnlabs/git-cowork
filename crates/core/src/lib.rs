@@ -33,6 +33,7 @@ pub mod session;
 pub mod shortcuts;
 pub mod stash;
 pub mod status;
+pub mod tab_groups;
 pub mod tab_reorder;
 pub mod workspace;
 pub mod worktree_checkout;
