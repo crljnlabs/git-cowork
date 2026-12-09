@@ -8,6 +8,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 [ "$(uname -s)" = Darwin ] || { echo "macOS only"; exit 1; }
+# Homebrew's rustup leaves cargo out of PATH (keg-only); rustup.rs puts it
+# in ~/.cargo/bin.
+if ! command -v cargo >/dev/null; then
+  for d in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+    if [ -x "$d/cargo" ]; then export PATH="$d:$PATH"; break; fi
+  done
+fi
+command -v cargo >/dev/null || { echo "cargo is missing: install Rust with rustup (brew install rustup, then rustup default stable)"; exit 1; }
 
 APP="dist/git-cowork-linux.app"
 echo "→ Building release binary"

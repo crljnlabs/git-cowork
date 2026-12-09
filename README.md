@@ -1,23 +1,43 @@
-# git-cowork-linux
+<p align="center">
+  <img src="packaging/icons/git-cowork-128.png" width="128" height="128" alt="git-cowork icon">
+</p>
 
-A Linux version of [git-cowork](https://github.com/michael-smao/git-cowork), the
-small, fast git client with a task board and code reviews that live inside
-your repo. Work in progress.
+<h1 align="center">git-cowork-linux</h1>
 
-The Mac app is included as a git submodule in `git-cowork/`. It is the
-reference: tasks and reviews on `refs/cowork/main` must stay compatible with it.
+<p align="center">
+  <a href="https://github.com/michael-smao/git-cowork">git-cowork</a> for Linux, Windows and Mac: the small, fast git client with a task board and code reviews that live inside your repo.<br>
+  Same tasks and reviews as the Mac app, in the same repository. Work in progress.
+</p>
 
-```bash
-git clone --recurse-submodules <this repo>
-# or, in an existing clone:
-git submodule update --init
-```
+<p align="center">
+  <a href="https://github.com/crljnlabs/git-cowork-linux/releases"><img src="https://img.shields.io/github/v/release/crljnlabs/git-cowork-linux?include_prereleases&label=release" alt="Newest release"></a>
+  <img src="https://img.shields.io/badge/Linux-x86__64-black?logo=linux&logoColor=white" alt="Linux x86_64">
+  <img src="https://img.shields.io/badge/Windows-x86__64-black" alt="Windows x86_64">
+  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-black" alt="Apple Silicon">
+  <img src="https://img.shields.io/badge/Rust-GPUI-B7410E?logo=rust&logoColor=white" alt="Rust with GPUI">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <img src="docs/images/history.webp" alt="History view: commit graph with branches, worktrees and uncommitted changes">
+</p>
 
 ## Install
 
-One line, as for the Mac app: it downloads the newest release, checks its
-checksum and installs the app (on Linux and Windows also the `git cowork`
-command), without root or administrator. Running it again updates.
+**Mac** (Apple Silicon, macOS 14 or newer), with Homebrew:
+
+```bash
+brew install --cask --force crljnlabs/tap/git-cowork-linux
+```
+
+The same line updates, and `--force` replaces a `git-cowork-linux.app` that
+was installed another way.
+
+**Without Homebrew**, one line as for the Mac app: it downloads the newest
+release, checks its checksum and installs the app (on Linux and Windows also
+the `git cowork` command), without root or administrator. Running it again
+updates.
 
 ```bash
 # Linux (x86_64) and macOS (Apple Silicon), in a terminal
@@ -45,18 +65,11 @@ Each release also has the files themselves: a `.deb`, an `.rpm`, an AppImage,
 the Windows setup `.exe` and a `.zip`, the macOS `.dmg`, each with a `.sha256`.
 On Arch, `packaging/aur/PKGBUILD` builds the newest commit.
 
-On a Mac (Apple silicon) also with Homebrew. The same line updates, and
-`--force` replaces a `git-cowork-linux.app` that was installed another way:
-
-```bash
-brew install --cask --force crljnlabs/tap/git-cowork-linux
-```
-
 Once a day git-cowork asks GitHub for a newer release (Settings › Updates
 turns it off; nothing about you or your repositories is sent). Then the
-status bar shows "Update to X": its panel has the line that updates this
-copy to copy (the Homebrew line, `install.sh` or `install.ps1`), or for a
-`.deb`, `.rpm`, AppImage or `.zip` the link to the release.
+status bar shows "Update to X": its panel shows the line that updates this
+copy (the Homebrew line, `install.sh` or `install.ps1`) with a button to copy
+it, or for a `.deb`, `.rpm`, AppImage or `.zip` the link to the release.
 
 `git cowork open [PATH]` starts the app; `git cowork` alone is a command line
 tool for the same tasks and reviews (`git cowork list`, `git cowork inbox`).
@@ -98,9 +111,18 @@ can also be started from Actions.
 On a Mac with the Developer ID certificate, in a clean checkout of `main`:
 
 ```bash
-scripts/release.sh            # asks for the version; Enter raises the last number
+scripts/release.sh            # asks for the version (Enter raises the last number), then pre-release or not
+scripts/release.sh --stable   # a normal release, shown as "Latest" on GitHub
 scripts/release.sh --dry-run  # shows what it would do, changes nothing
 ```
+
+**Pre-release or not.** GitHub shows a pre-release with a "Pre-release"
+label and never as "Latest"; downloads, the install lines and Homebrew work
+the same either way. The script asks, and Enter keeps what the newest
+release is. `--prerelease` or `--stable` answer beforehand. To change a
+release that's out: on its page on GitHub, Edit › "Set as a pre-release" or
+"Set as the latest release", or
+`gh release edit v0.1.0 --prerelease=false --latest`.
 
 It does, in order:
 
@@ -111,13 +133,17 @@ It does, in order:
    the Linux and Windows files, tries `install.sh` and `install.ps1` on them,
    and makes the release.
 3. Builds the notarized `.dmg` (`scripts/package-mac.sh`) and, once the
-   workflow is done, adds it to the release.
+   workflow is done, adds it to the release. Only then marks it as asked
+   (the workflow makes every release a pre-release, so it is never "Latest"
+   without its `.dmg`).
 4. Writes `Casks/git-cowork-linux.rb` in the Homebrew tap
    ([crljnlabs/homebrew-tap](https://github.com/crljnlabs/homebrew-tap)) with
    the new version and the `.dmg`'s checksum, and pushes it. The tap folder is
    asked once and remembered, like Anydeck's.
 
 After a failure, run it again with the same version: what is done is kept.
+Give `--stable` or `--prerelease` again: the release made the first time is a
+pre-release until the end, so Enter would take that.
 
 The Windows installer isn't signed: a browser download gets one SmartScreen
 warning ("More info" › "Run anyway"). With `install.ps1` there should be

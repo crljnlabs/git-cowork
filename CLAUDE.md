@@ -13,11 +13,11 @@ data in `refs/cowork/main`.
 | `git-cowork/` | The Mac app as a git submodule. **Reference only.** |
 | `crates/core` | No UI: git access, repository model, graph layout, later the cowork codec. Mirrors `Sources/GitCoworkCore`. |
 | `crates/app` | The GPUI app. Theme values in `theme.rs` come from `Theme.swift` / `GraphStyle.swift`. |
-| `scripts/demo-repo.sh DIR` | Builds the demo repository of the Mac screenshots (`docs/images/history.webp`). |
+| `scripts/demo-repo.sh DIR` | Builds the demo repository of the Mac screenshots (`git-cowork/docs/images/history.webp`); `docs/images/history.webp` is this app on it (README). |
 | `scripts/snapshot.sh OUT.png [--scale 2] [--size WxH] -- ARGS` | Screenshot of the app in a hidden KWin. Opens nothing on the desktop. |
 | `scripts/build-mac-app.sh` | macOS only: `dist/git-cowork-linux.app`, to try the port on a Mac. |
 | `scripts/package.sh` / `package-mac.sh` / `package-windows.ps1` | Installers: .deb/.rpm/AppImage; signed and notarized .dmg; Inno Setup .exe and .zip. CI: `.github/workflows/packages.yml` (Linux, Windows). |
-| `scripts/release.sh [VERSION] [--dry-run]` | macOS: a whole release. Version commit on `main`, tag `vX.Y.Z` (the Packages workflow makes the release), notarized .dmg added to it, cask in the Homebrew tap updated. |
+| `scripts/release.sh [VERSION] [--prerelease\|--stable] [--dry-run]` | macOS: a whole release. Version commit on `main`, tag `vX.Y.Z` (the Packages workflow makes the release), notarized .dmg added to it, marked as pre-release or normal (asked), cask in the Homebrew tap updated. |
 | `install.sh` / `install.ps1` | One-line install from the newest release (like the Mac app's install.sh). Live on `main`: people run them from there. |
 | `SYNC.md` | Which Mac commit was last compared, and what is ported. |
 

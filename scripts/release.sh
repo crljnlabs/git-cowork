@@ -1,17 +1,22 @@
 #!/bin/bash
 # Makes a release of git-cowork-linux, all the way to Homebrew:
 #
-#   scripts/release.sh [VERSION] [--dry-run]
+#   scripts/release.sh [VERSION] [--prerelease | --stable] [--dry-run]
 #
 # 1. The version: VERSION, else asked; Enter takes the proposal, the current
 #    version with its last number raised (0.1.0 -> 0.1.1), or the current one
-#    when it has no release yet.
+#    when it has no release yet. Then whether it is a pre-release, also asked;
+#    Enter keeps what the newest release is. --prerelease or --stable answer
+#    it beforehand.
 # 2. Sets it in the crates and Cargo.lock, commits "Release vVERSION" and
 #    pushes it to main.
 # 3. Tags vVERSION and pushes the tag. GitHub's Packages workflow then builds
 #    and tests the Linux and Windows files and makes the release.
 # 4. Meanwhile builds the .dmg here, signed and notarized (package-mac.sh).
-# 5. Waits for the workflow, then adds the .dmg to the release.
+# 5. Waits for the workflow, then adds the .dmg to the release. Only then is
+#    it marked as asked: a pre-release, or a normal release that GitHub shows
+#    as "Latest". (The workflow makes every release a pre-release, so it is
+#    never "Latest" without its .dmg.)
 # 6. Writes Casks/git-cowork-linux.rb in the Homebrew tap with the version
 #    and the .dmg's checksum, commits and pushes it. From then on:
 #    brew install --cask --force crljnlabs/tap/git-cowork-linux (the same line updates)
@@ -41,9 +46,12 @@ fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 dry=0
 version=""
+pre=""
 for a in "$@"; do
   case $a in
     --dry-run) dry=1 ;;
+    --prerelease) pre=true ;;
+    --stable) pre=false ;;
     -*) fail "unknown option $a" ;;
     *) version="${a#v}" ;;
   esac
@@ -54,7 +62,14 @@ done
 [ "$(uname -s)" = Darwin ] || fail "macOS only: the .dmg is built and notarized here"
 [ "$(uname -m)" = arm64 ] || fail "Apple silicon only: the cask installs an arm64 build"
 command -v gh >/dev/null || fail "the GitHub CLI is missing: brew install gh"
-command -v cargo >/dev/null || fail "cargo is missing: install Rust with rustup (https://rustup.rs)"
+# Homebrew's rustup leaves cargo out of PATH (keg-only); rustup.rs puts it
+# in ~/.cargo/bin. package-mac.sh gets the PATH from here.
+if ! command -v cargo >/dev/null; then
+  for d in "$HOME/.cargo/bin" /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+    if [ -x "$d/cargo" ]; then export PATH="$d:$PATH"; break; fi
+  done
+fi
+command -v cargo >/dev/null || fail "cargo is missing: install Rust with rustup (brew install rustup, then rustup default stable)"
 gh auth status >/dev/null 2>&1 || fail "the GitHub CLI is not signed in: gh auth login"
 
 git fetch -q origin
@@ -111,6 +126,28 @@ if [ -z "$version" ]; then
 fi
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$version isn't a version like 1.2.3"
 tag="v$version"
+
+# Pre-release or not: GitHub marks a pre-release as not ready yet, and only a
+# normal release is shown as "Latest". Enter keeps what the newest one is.
+if [ -z "$pre" ]; then
+  # Not jq's "// true": that turns false into true as well. No release yet
+  # counts as a pre-release.
+  last_pre="$(gh release list -R "$REPO" --limit 1 --json isPrerelease --jq '.[0].isPrerelease')"
+  [ "$last_pre" = false ] || last_pre=true
+  if [ -t 0 ]; then
+    if [ "$last_pre" = true ]; then hint="Y/n"; else hint="y/N"; fi
+    read -r -p "Pre-release (not marked as finished, not \"Latest\")? [$hint]: " answer || { echo; fail "cancelled"; }
+    case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
+      "") pre="$last_pre" ;;
+      y | yes | j | ja) pre=true ;;
+      n | no | nein) pre=false ;;
+      *) fail "answer y or n" ;;
+    esac
+  else
+    pre="$last_pre"
+  fi
+fi
+if [ "$pre" = true ]; then kind="a pre-release"; else kind="a normal release (Latest)"; fi
 
 # Higher than the current version, or the current one: its first release, or
 # a second run after a failure.
@@ -172,7 +209,7 @@ if [ $dry = 1 ]; then
     git restore -- Cargo.lock "${CRATES[@]}"
   fi
   if tag_exists "$tag"; then say "The tag $tag is there already: it would be kept"; else say "Would tag $tag and push it"; fi
-  say "Would build $dmg, add it to the release $tag and write $tap/Casks/$CASK.rb:"
+  say "Would build $dmg, add it to the release $tag, mark it as $kind and write $tap/Casks/$CASK.rb:"
   cask_text "<sha256 of the .dmg>"
   exit 0
 fi
@@ -219,6 +256,12 @@ gh run watch "$run" -R "$REPO" --exit-status --interval 30 >/dev/null \
 gh release view "$tag" -R "$REPO" >/dev/null 2>&1 || fail "the workflow finished but there is no release $tag"
 gh release upload "$tag" -R "$REPO" "$dmg" "$dmg.sha256" --clobber
 say "Added $(basename "$dmg") to https://github.com/$REPO/releases/tag/$tag"
+if [ "$pre" = true ]; then
+  gh release edit "$tag" -R "$REPO" --prerelease >/dev/null
+else
+  gh release edit "$tag" -R "$REPO" --prerelease=false --latest >/dev/null
+fi
+say "Marked $tag as $kind"
 
 # ---- 6. the cask
 
