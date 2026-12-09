@@ -3761,7 +3761,7 @@ impl HistoryView {
             .gap(px(16.))
             .h(px(m::STATUSBAR))
             .px(px(12.))
-            .bg(p.content)
+            .bg(p.bar)
             .child(self.activity(p))
             .child(div().flex_1())
             .border_t_1()

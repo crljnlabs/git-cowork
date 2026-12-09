@@ -673,7 +673,8 @@ impl HistoryView {
             .gap(px(8.))
             .h(px(m::PANEL_HEADER + 1.))
             .px(px(m::PANEL_PADDING))
-            .bg(p.toolbar)
+            // DiffPane: .background(.bar).
+            .bg(p.bar)
             .border_b_1()
             .border_color(p.separator)
             .child(div().id("diff-status").child(icon(ic, 12., col)).tooltip(super::help::help(file.status.label().to_string(), p.dark)))
@@ -735,8 +736,9 @@ impl HistoryView {
                 .tooltip(super::help::help(tr("Hunk: one column. Split: old and new side by side."), p.dark))
                 .flex()
                 .flex_none()
-                .p(px(2.))
-                .rounded(px(7.))
+                // Picker(.segmented) at .controlSize(.small), like Path | Tree.
+                .p(px(1.))
+                .rounded(px(5.))
                 .bg(p.control)
                 .child(segment_button("diff-hunk", tr("Hunk"), !split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(false, cx))))
                 .child(segment_button("diff-split", tr("Split"), split, p).on_click(cx.listener(|this, _, _, cx| this.set_diff_split(true, cx)))),
@@ -2206,17 +2208,19 @@ fn chrome_button(id: &'static str, ic: &'static str, enabled: bool, p: &Palette)
 }
 
 /// One segment of a clickable segmented control.
+/// A segment of a small segmented Picker: 16 high in a 1 pt inset, 11 pt
+/// titles in the primary color (measured on git-cowork).
 fn segment_button(id: &'static str, title: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(8.))
-        .h(px(20.))
+        .px(px(7.))
+        .h(px(16.))
         .flex()
         .items_center()
-        .rounded(px(5.))
+        .rounded(px(4.))
         .cursor_pointer()
         .when(on, |d| d.bg(p.content).border_1().border_color(p.separator))
-        .child(text(title, 12., if on { p.text } else { p.secondary }))
+        .child(text(title, 11., p.text))
 }
 
 pub(super) fn empty_state(ic: &'static str, title: &'static str, message: Option<&'static str>, p: &Palette) -> Div {

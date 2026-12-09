@@ -161,6 +161,9 @@ pub struct Palette {
     /// Inspector header and file-list header bars.
     pub panel_header: Rgba,
     pub content: Rgba,
+    /// SwiftUI's .bar material (DiffPane's header, StatusBar), sampled from
+    /// git-cowork: white over content in light, #353332 in dark.
+    pub bar: Rgba,
     pub sidebar: Rgba,
     pub text: Rgba,
     pub secondary: Rgba,
@@ -191,6 +194,7 @@ impl Palette {
             toolbar: white(0.941, 1.0),
             panel_header: white(0.965, 1.0),
             content: white(1.0, 1.0),
+            bar: white(1.0, 1.0),
             sidebar: white(0.93, 1.0),
             text: white(0.0, 0.85),
             secondary: white(0.0, 0.50),
@@ -219,6 +223,8 @@ impl Palette {
             toolbar: white(0.175, 1.0),
             panel_header: white(0.15, 1.0),
             content: white(0.118, 1.0),
+            // Renders as #353332 here, as content's 0.118 renders as #282828.
+            bar: white(0.155, 1.0),
             sidebar: white(0.20, 1.0),
             text: white(1.0, 0.86),
             secondary: white(1.0, 0.55),
