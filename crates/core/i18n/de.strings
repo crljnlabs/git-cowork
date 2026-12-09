@@ -156,3 +156,21 @@
 /* macOS: the keychain (/usr/bin/security) instead of the Secret Service. */
 "Couldn't start security: %@" = "security konnte nicht gestartet werden: %@";
 "The keychain didn't answer. Is the login keychain unlocked?%@" = "Der Schlüsselbund hat nicht geantwortet. Ist der Anmeldeschlüsselbund entsperrt?%@";
+
+/* From git-cowork #58 (tab groups), ported before it was merged. */
+"New Tab to the Right" = "Neuer Tab rechts";
+"Add Tab to New Group" = "Tab zu neuer Gruppe hinzufügen";
+"Remove from Group" = "Aus Gruppe entfernen";
+"Edit Group" = "Gruppe bearbeiten";
+"Name this group" = "Gruppe benennen";
+"Ungroup" = "Gruppierung aufheben";
+"Close Group" = "Gruppe schließen";
+"Grey" = "Grau";
+"Blue" = "Blau";
+"Red" = "Rot";
+"Yellow" = "Gelb";
+"Green" = "Grün";
+"Pink" = "Pink";
+"Purple" = "Lila";
+"Cyan" = "Cyan";
+"Orange" = "Orange";

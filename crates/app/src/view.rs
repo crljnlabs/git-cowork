@@ -508,8 +508,8 @@ fn build_rows(repo: &Repo, search: Option<&search::Search>) -> HistoryRows {
 }
 
 /// A window with one tab showing `repo`.
-pub fn open_repo_window(repo: Repo, others: Vec<git_cowork_core::session::TabTarget>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
-    tabs::open_repo_window(repo, others, force_dark, start, window_size, cx);
+pub fn open_repo_window(repo: Repo, others: Vec<git_cowork_core::session::TabTarget>, groups: Vec<git_cowork_core::tab_groups::Saved>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    tabs::open_repo_window(repo, others, groups, force_dark, start, window_size, cx);
 }
 
 /// Puts the repository's main checkout first in the recent list.
