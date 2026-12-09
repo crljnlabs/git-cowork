@@ -38,6 +38,8 @@ pub struct Settings {
     pub cowork_auto_sync: bool,
     /// `git fetch --all --prune` every 5 minutes while the app is in front.
     pub auto_fetch: bool,
+    /// Ask GitHub for a newer release once a day (Prefs.checkForUpdates).
+    pub check_updates: bool,
     /// Changed files as paths or a tree, and their order (FileViewControls;
     /// shared by every file list, like the Mac's inspector.fileView/fileSort).
     pub file_view: FileViewMode,
@@ -69,7 +71,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()] }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()] }
     }
 }
 
@@ -119,6 +121,7 @@ impl Settings {
                 "host_overrides" => s.host_overrides = v,
                 "cowork_auto_sync" => s.cowork_auto_sync = flag(&v).unwrap_or(true),
                 "auto_fetch" => s.auto_fetch = flag(&v).unwrap_or(true),
+                "check_updates" => s.check_updates = flag(&v).unwrap_or(true),
                 "reopen_repos" => s.reopen_repos = flag(&v).unwrap_or(true),
                 "workspace_visible" => s.workspace_visible = flag(&v).unwrap_or(true),
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
@@ -172,12 +175,13 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\ncheck_updates = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
             self.cowork_auto_sync,
             self.auto_fetch,
+            self.check_updates,
             self.reopen_repos,
             self.workspace_visible,
             self.workspace_width,
@@ -253,6 +257,7 @@ mod tests {
             host_overrides: "git.a.com = gitlab\nforge.b = forgejo\\x".into(),
             cowork_auto_sync: false,
             auto_fetch: true,
+            check_updates: false,
             file_view: FileViewMode::Tree,
             file_sort: FileSortMode::Status,
             reopen_repos: false,
