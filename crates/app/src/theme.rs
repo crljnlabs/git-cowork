@@ -12,6 +12,12 @@ pub mod metrics {
     pub const PANEL_PADDING: f32 = 12.0;
     pub const ROW: f32 = 26.0;
     pub const CHIP: f32 = 20.0;
+    /// A file row in git-cowork's plain Lists (changes, commit, stash):
+    /// minHeight rowHeight plus the List's own insets, measured 34.
+    pub const FILE_ROW: f32 = 34.0;
+    /// A section header there ("Unstaged files 4  Discard All …"): its
+    /// Space.s padding inside the List's group row, measured 37.
+    pub const FILE_SECTION: f32 = 37.0;
     /// Measured on git-cowork (NSToolbar, expanded): its bottom line 71 pt
     /// down, under a 28 pt title row; the controls centered 46.5 pt down.
     pub const TOOLBAR: f32 = 44.0;

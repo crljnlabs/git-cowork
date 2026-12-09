@@ -35,7 +35,8 @@ impl HistoryView {
             .rounded(px(5.))
             .cursor_pointer()
             .hover(|d| d.bg(p.hover))
-            .child(icon("arrow-up-down", 14., p.secondary))
+            // A borderless Menu label: the primary color, as on git-cowork.
+            .child(icon("arrow-up-down", 14., p.text))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -117,7 +118,7 @@ impl HistoryView {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(m::ROW))
+            .h(px(m::FILE_ROW))
             .mx(px(-6.))
             .px(px(6.))
             .pl(px(6. + folder.depth as f32 * INDENT + 3.))

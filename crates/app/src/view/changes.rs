@@ -969,16 +969,21 @@ impl HistoryView {
         });
         let mut list = div().id("file-lists").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).pb(px(8.));
 
+        let mut first = true;
         let mut section = |key: &'static str, title: &'static str, files: Vec<FileChange>, trailing: Vec<AnyElement>, list: Stateful<Div>| {
             let collapsed = self.collapsed_files.contains(key);
+            let top = std::mem::take(&mut first);
             let mut list = list.child(
                 div()
                     .id(SharedString::from(format!("section-{key}")))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(4.))
-                    .min_h(px(m::CHIP))
-                    .py(px(4.))
+                    .h(px(m::FILE_SECTION))
+                    // The List's header at the top floats, with a hairline
+                    // under it across the panel (as on git-cowork).
+                    .when(top, |d| d.h(px(m::FILE_SECTION + 1.)).mx(px(-m::PANEL_PADDING)).px(px(m::PANEL_PADDING)).border_b_1().border_color(p.separator))
                     .child(
                         div()
                             .id(SharedString::from(format!("toggle-{key}")))
@@ -1046,7 +1051,7 @@ impl HistoryView {
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(m::ROW))
+            .h(px(m::FILE_ROW))
             .mx(px(-6.))
             .px(px(6.))
             .pl(px(6. + depth as f32 * 14.))
@@ -1669,8 +1674,7 @@ fn section_header(key: &'static str, title: &'static str, count: usize, collapse
         .flex()
         .items_center()
         .gap(px(4.))
-        .min_h(px(m::CHIP))
-        .py(px(4.))
+        .h(px(m::FILE_SECTION))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.collapsed_files.remove(key) {
