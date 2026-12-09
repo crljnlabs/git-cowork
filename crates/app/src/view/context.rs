@@ -16,6 +16,7 @@ use git_cowork_core::names;
 use git_cowork_core::run::{self, GitError};
 use git_cowork_core::undo::{ResetMode, UndoRecord};
 use git_cowork_core::worktree_checkout::{self, WorktreeCheckout};
+use git_cowork_core::worktree_removal::RemovalPlan;
 
 use super::HistoryView;
 use super::changes::Refresh;
@@ -470,7 +471,9 @@ impl HistoryView {
 
     /// RepoActions.removeWorktree: asks, then removes the worktree's folder
     /// in the background (the branch stays). This tab's own worktree too: the
-    /// tab first moves to the main worktree. Never the main one.
+    /// tab first moves to the main worktree. Never the main one. What the
+    /// question says, and whether it takes `--force`, comes from a fresh look
+    /// at the worktree and its submodules (RemovalPlan, git-cowork PR #59).
     fn remove_worktree(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(wt) = self.repo.worktrees.iter().find(|w| w.path == path).cloned() else { return };
         if wt.is_main || super::removals::contains(&wt.path, cx) {
@@ -480,25 +483,70 @@ impl HistoryView {
         if current && !self.can_leave_for_main_worktree() {
             return;
         }
-        let dirty = wt.changes > 0;
-        let b = wt.branch.clone().unwrap_or_default();
-        let mut message = if dirty {
-            trf("It has uncommitted changes. They will be lost. The branch %@ stays.", &[&b])
-        } else {
-            trf("Deletes the folder %@. The branch %@ stays.", &[&wt.path.display(), &b])
-        };
-        if current {
-            message = format!("{message}\n\n{}", tr("This tab then shows the main worktree."));
+        let counted = wt.changes > 0;
+        cx.spawn(async move |this, cx| {
+            let p = wt.path.clone();
+            let plan = cx.background_executor().spawn(async move { RemovalPlan::look(&p, counted) }).await;
+            this.update(cx, |this, cx| {
+                let b = wt.branch.clone().unwrap_or_default();
+                let mut message = if plan.changes {
+                    trf("It has uncommitted changes. They will be lost. The branch %@ stays.", &[&b])
+                } else {
+                    trf("Deletes the folder %@. The branch %@ stays.", &[&wt.path.display(), &b])
+                };
+                if let Some(commits) = plan.submodule_commits_message() {
+                    message = format!("{message} {commits}");
+                }
+                if current {
+                    message = format!("{message}\n\n{}", tr("This tab then shows the main worktree."));
+                }
+                let main = this.main_worktree();
+                let name = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                this.ask(
+                    trf("Remove worktree %@?", &[&name]),
+                    message,
+                    tr("Remove"),
+                    move |this, window, cx| {
+                        let (p, again) = (wt.path.clone(), wt.path.clone());
+                        this.if_still_loses_nothing(
+                            p,
+                            plan.clone(),
+                            window,
+                            cx,
+                            move |this, window, cx| this.remove_in_background(wt.path, plan.force, main, current, None, window, cx),
+                            move |this, cx| this.remove_worktree(again, cx),
+                        )
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// RepoActions.stillLosesNothing: right before a `--force` whose question
+    /// said nothing gets lost, looks again (in the background). Still so:
+    /// `go`. Something was written since it was asked: `ask_again`, which
+    /// then says what is lost.
+    fn if_still_loses_nothing(
+        &mut self,
+        path: PathBuf,
+        plan: RemovalPlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        ask_again: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        if !plan.force || !plan.loses_nothing() {
+            go(self, window, cx);
+            return;
         }
-        let main = self.main_worktree();
-        let name = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.ask(
-            trf("Remove worktree %@?", &[&name]),
-            message,
-            tr("Remove"),
-            move |this, window, cx| this.remove_in_background(wt.path, dirty, main, current, None, window, cx),
-            cx,
-        );
+        cx.spawn_in(window, async move |this, cx| {
+            let still = cx.background_executor().spawn(async move { plan.still_loses_nothing(&path) }).await;
+            this.update_in(cx, |this, window, cx| if still { go(this, window, cx) } else { ask_again(this, cx) }).ok();
+        })
+        .detach();
     }
 
     /// RepoModel.canLeaveForMainWorktree: not when the main one is bare
@@ -571,32 +619,58 @@ impl HistoryView {
         if wt.is_main || wt.path == self.repo.path || wt.branch.as_deref() != Some(name.as_str()) || super::removals::contains(&wt.path, cx) {
             return;
         }
-        let dirty = wt.changes > 0;
-        let mut message = if dirty {
-            trf("Deletes the folder %@. It has uncommitted changes, they will be lost for good.", &[&wt.path.display()])
-        } else {
-            trf("Deletes the folder %@.", &[&wt.path.display()])
-        };
-        message.push(' ');
-        message.push_str(&branch::only_on_branch_message(&self.repo.path, &name));
-        message.push(' ');
-        message.push_str(&git_cowork_core::shortcuts::labels(tr("Undo (Ctrl+Z) brings the branch back, but not the worktree's folder.")));
-        let main = self.main_worktree();
-        let folder = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.ask(
-            trf("Remove worktree %@ and delete %@?", &[&folder, &name]),
-            message,
-            tr("Remove and Delete"),
-            move |this, window, cx| {
-                let m = main.clone();
-                // The branch only once the folder is gone.
-                let delete: super::parts::AlertAction = Box::new(move |this: &mut HistoryView, window: &mut Window, cx: &mut Context<HistoryView>| {
-                    this.undoable("Delete branch", move |_| branch::delete_local(&m, &name, &info), window, cx)
-                });
-                this.remove_in_background(wt.path, dirty, main, false, Some(delete), window, cx)
-            },
-            cx,
-        );
+        let counted = wt.changes > 0;
+        let root = self.repo.path.clone();
+        cx.spawn(async move |this, cx| {
+            let (p, n) = (wt.path.clone(), name.clone());
+            let (plan, only_on_branch) = cx
+                .background_executor()
+                .spawn(async move { (RemovalPlan::look(&p, counted), branch::only_on_branch_message(&root, &n)) })
+                .await;
+            this.update(cx, |this, cx| {
+                let mut message = if plan.changes {
+                    trf("Deletes the folder %@. It has uncommitted changes, they will be lost for good.", &[&wt.path.display()])
+                } else {
+                    trf("Deletes the folder %@.", &[&wt.path.display()])
+                };
+                if let Some(commits) = plan.submodule_commits_message() {
+                    message.push(' ');
+                    message.push_str(&commits);
+                }
+                message.push(' ');
+                message.push_str(&only_on_branch);
+                message.push(' ');
+                message.push_str(&git_cowork_core::shortcuts::labels(tr("Undo (Ctrl+Z) brings the branch back, but not the worktree's folder.")));
+                let main = this.main_worktree();
+                let folder = wt.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                this.ask(
+                    trf("Remove worktree %@ and delete %@?", &[&folder, &name]),
+                    message,
+                    tr("Remove and Delete"),
+                    move |this, window, cx| {
+                        let (p, again, again_name) = (wt.path.clone(), wt.path.clone(), name.clone());
+                        this.if_still_loses_nothing(
+                            p,
+                            plan.clone(),
+                            window,
+                            cx,
+                            move |this, window, cx| {
+                                let m = main.clone();
+                                // The branch only once the folder is gone.
+                                let delete: super::parts::AlertAction = Box::new(move |this: &mut HistoryView, window: &mut Window, cx: &mut Context<HistoryView>| {
+                                    this.undoable("Delete branch", move |_| branch::delete_local(&m, &name, &info), window, cx)
+                                });
+                                this.remove_in_background(wt.path, plan.force, main, false, Some(delete), window, cx)
+                            },
+                            move |this, cx| this.remove_worktree_and_delete(again, again_name, cx),
+                        )
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn branch_sections(&self, c: &Commit, badge_name: &str, local: bool, remote: bool) -> BranchSections {
