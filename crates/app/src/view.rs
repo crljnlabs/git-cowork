@@ -984,10 +984,14 @@ impl HistoryView {
         if let Some(h) = self.host.clone() {
             host::HostStatus::look_up(&h, id.clone(), cx);
         }
+        let key = SelKey::Commit(id.clone());
         self.details_task = Some(cx.spawn(async move |this, cx| {
             let d = cx.background_executor().spawn(async move { git::details(&path, &id, parent.as_deref()) }).await;
             this.update(cx, |this, cx| {
-                if this.selected == Some(ix) {
+                // By what is selected, not by row: a filter typed meanwhile
+                // moves the row, or hides it and keeps the selection
+                // (`kept`), whose details still show (CommitPanel).
+                if this.sel_key().as_ref() == Some(&key) {
                     this.details = Some(d);
                     cx.notify();
                 }
