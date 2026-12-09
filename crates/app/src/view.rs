@@ -1128,6 +1128,12 @@ fn icon(name: &str, size: f32, color: Rgba) -> Svg {
 
 /// Fetch, Pull, Push, Branch, Worktree, Stash, Pop, Terminal, Editor.
 const TOOLBAR_ACTIONS: usize = 9;
+/// Toolbar row padding and gaps, measured on git-cowork: its sidebar
+/// toggle's icon 8 pt from the left edge (4 + HoverFillStyle's 4), the
+/// search field 2 pt from the right one.
+const TOOLBAR_LEFT: f32 = 4.;
+const TOOLBAR_RIGHT: f32 = 2.;
+const TOOLBAR_GAP: f32 = 6.;
 
 /// The toolbar actions' widths when last shown, and how many trailing ones
 /// are in the » menu now.
@@ -1135,6 +1141,10 @@ const TOOLBAR_ACTIONS: usize = 9;
 struct ToolbarFit {
     widths: [f32; TOOLBAR_ACTIONS],
     hidden: usize,
+    /// Room before the actions, which NSToolbar centers in the window
+    /// (ActionButtons is the principal item) as far as the navigation and
+    /// the search field leave room.
+    lead: f32,
 }
 
 impl ToolbarFit {
@@ -1877,7 +1887,9 @@ impl HistoryView {
                 .justify_center()
                 .gap(px(2.))
                 .min_w(px(min + 8.))
-                .h(px(44.))
+                // HoverFillStyle.chrome: 2 above and below an 18 pt icon,
+                // Space.xs and a 10 pt label (ChromeControls).
+                .h(px(36.))
                 .px(px(4.))
                 .rounded(px(6.))
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
@@ -1903,15 +1915,15 @@ impl HistoryView {
                             )
                         }),
                 )
-                .child(text(label, 10., if enabled { p.secondary } else { p.tertiary }).whitespace_nowrap())
+                .child(text(label, 10., if enabled { p.secondary } else { p.tertiary }).line_height(px(12.)).whitespace_nowrap())
         };
         let chevron = |id: &'static str, enabled: bool| {
             div()
                 .id(id)
                 .flex()
                 .items_start()
-                .pt(px(7.))
-                .h(px(44.))
+                .pt(px(5.))
+                .h(px(36.))
                 .px(px(2.))
                 .rounded(px(5.))
                 .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
@@ -1937,11 +1949,14 @@ impl HistoryView {
         let main_path = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone());
 
         // Navigation (RepoToolbar): the column toggles, pickers and modes.
+        // RepoToolbar's navigation item: HStack(spacing: Space.xs), the
+        // sidebar toggle Space.m before the pickers, the mode switch Space.l
+        // after them.
         let left = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(px(2.))
             .when(self.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some()), |d| {
                 // Leading edge, before the sidebar's (RepoToolbar).
                 d.child(
@@ -1959,7 +1974,9 @@ impl HistoryView {
             .child(
                 div()
                     .id("toggle-sidebar")
-                    .p(px(5.))
+                    .px(px(4.))
+                    .py(px(5.))
+                    .mr(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
@@ -1978,7 +1995,8 @@ impl HistoryView {
                 // ✕ in a linked worktree: back to the main one, in this tab
                 // (StackedPicker close, lined up with the value).
                 let main = self.repo.worktrees.iter().find(|w| w.is_main && !w.is_bare).map(|w| w.path.clone()).filter(|m| *m != self.repo.path);
-                d.child(icon("chevron-right", 12., p.tertiary)).child(
+                // CrumbSeparator: chevron.right in Theme.Glyph.dropdown (8).
+                d.child(icon("chevron-right", 9., p.tertiary)).child(
                     div()
                         .flex()
                         .items_end()
@@ -2007,7 +2025,7 @@ impl HistoryView {
                         }))),
                 )
             })
-            .child(icon("chevron-right", 12., p.tertiary))
+            .child(icon("chevron-right", 9., p.tertiary))
             .child(picker(tr("branch"), self.branch_title()).tooltip(tip(tr("Switch branch").into())).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 let items = this.branch_menu();
                 this.open_menu(point(ev.position().x - px(30.), px(m::TABBAR + m::TOOLBAR - 4.)), items, cx);
@@ -2016,7 +2034,7 @@ impl HistoryView {
                 div()
                     .flex()
                     .items_center()
-                    .ml(px(8.))
+                    .ml(px(12.))
                     .p(px(2.))
                     .rounded(px(8.))
                     .bg(p.control)
@@ -2070,7 +2088,7 @@ impl HistoryView {
                 .items_center()
                 .justify_center()
                 .w(px(ToolbarFit::MORE))
-                .h(px(44.))
+                .h(px(36.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
@@ -2080,10 +2098,12 @@ impl HistoryView {
                     this.open_menu(below(ev), items, cx);
                 }))
         });
+        let lead = fit.borrow().lead;
         let actions = div()
             .flex()
             .flex_none()
             .items_center()
+            .ml(px(lead))
             // ActionButtons: HStack(spacing: Theme.Space.s).
             .gap(px(ToolbarFit::GAP))
             .children(items.into_iter().take(shown))
@@ -2097,33 +2117,46 @@ impl HistoryView {
                     }
                 }
             });
-        let right_edge = f32::from(window.viewport_size().width) - 10.;
+        let width = f32::from(window.viewport_size().width);
+        let right_edge = width - TOOLBAR_RIGHT;
+        // NSToolbar (RepoToolbar): the navigation, the actions (principal,
+        // centered when there is room), the bell (primaryAction) right after
+        // them, flexible space, the search field at the trailing edge.
         div()
             .flex()
             .flex_none()
             .items_center()
             .h(px(m::TOOLBAR))
-            .px(px(10.))
-            .gap(px(6.))
+            .pl(px(TOOLBAR_LEFT))
+            .pr(px(TOOLBAR_RIGHT))
+            .pb(px(m::TOOLBAR_BOTTOM))
+            .gap(px(TOOLBAR_GAP))
             .bg(p.toolbar)
             .border_b_1()
             .border_color(p.separator)
             .child(left)
-            .child(div().flex_1())
             .child(actions)
-            .child(div().flex_1())
             .child(self.inbox_bell(p, cx))
+            .child(div().flex_1())
             .child(self.search_field(p, cx))
             // Room for the actions from what doesn't depend on how many
             // are shown: the navigation's end, the bell, the narrowest
-            // search field and the row's five gaps.
+            // search field and the row's four gaps. Then how far right
+            // of the navigation they can sit to be centered.
             .on_children_prepainted(move |bounds, window, cx| {
-                let [left, _, _, _, bell, _] = bounds.as_slice() else { return };
-                let room = right_edge - f32::from(left.right()) - 5. * 6. - f32::from(bell.size.width) - search::SEARCH_MIN;
+                let [left, actions, bell, _, _] = bounds.as_slice() else { return };
+                let fixed = f32::from(left.right()) + 4. * TOOLBAR_GAP + f32::from(bell.size.width);
+                let room = right_edge - fixed - search::SEARCH_MIN;
                 let mut f = fit.borrow_mut();
                 let hidden = f.hidden_for(room);
-                if hidden != f.hidden {
+                // The margin (lead) isn't part of the bounds.
+                let shown_w = f32::from(actions.size.width);
+                let centered = (width - shown_w) / 2. - f32::from(left.right()) - TOOLBAR_GAP;
+                let spare = right_edge - fixed - shown_w - search::SEARCH_WIDTH;
+                let lead = if hidden == f.hidden { centered.min(spare).max(0.).round() } else { 0. };
+                if hidden != f.hidden || (lead - f.lead).abs() >= 1. {
                     f.hidden = hidden;
+                    f.lead = lead;
                     window.defer(cx, |window, _| window.refresh());
                 }
             })
@@ -3828,7 +3861,7 @@ mod toolbar_fit_tests {
 
     #[test]
     fn hides_trailing_actions_that_dont_fit() {
-        let fit = ToolbarFit { widths: [40.; 9], hidden: 0 };
+        let fit = ToolbarFit { widths: [40.; 9], hidden: 0, lead: 0. };
         // All nine: 9 × 40 + 8 gaps of 4.
         assert_eq!(fit.hidden_for(392.), 0);
         // One short: eight (348) and the » button with its gap (28).

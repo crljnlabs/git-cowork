@@ -12,7 +12,11 @@ pub mod metrics {
     pub const PANEL_PADDING: f32 = 12.0;
     pub const ROW: f32 = 26.0;
     pub const CHIP: f32 = 20.0;
-    pub const TOOLBAR: f32 = 52.0;
+    /// Measured on git-cowork (NSToolbar, expanded): its bottom line 71 pt
+    /// down, under a 28 pt title row; the controls centered 46.5 pt down.
+    pub const TOOLBAR: f32 = 44.0;
+    /// Room under the toolbar's controls, which sit above its middle.
+    pub const TOOLBAR_BOTTOM: f32 = 6.0;
     /// The tab strip above the toolbar (view::tabs::STRIP).
     pub const TABBAR: f32 = 28.0;
     pub const STATUSBAR: f32 = 26.0; // Theme.Metrics.rowHeight

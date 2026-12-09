@@ -31,12 +31,16 @@ const BUTTON: f32 = 22.;
 const BUTTON_GAP: f32 = 8.;
 /// macOS: the title row's height. The Mac app keeps AppKit's title bar and
 /// centers its tab strip on the traffic lights (RepoTabs.install). Measured
-/// on macOS 27.2: the bar is 32 high, its 14 pt buttons 9 pt apart and 9 pt
-/// from the left and top edges.
-pub const MAC_TITLE_ROW: f32 = 32.;
+/// side by side on macOS 27.2: git-cowork's row (expanded toolbar, title
+/// removed) is 28 high, its tabs 2 pt from the top and its buttons centered
+/// 14 pt down. This window gets AppKit's 14 pt buttons, 9 pt apart.
+pub const MAC_TITLE_ROW: f32 = 28.;
 /// Where the close button goes: pinned to that place, so a system that puts
 /// it elsewhere still centers it on the strip.
 const TRAFFIC_LIGHTS: f32 = 9.;
+/// Its top edge: the 14 pt buttons centered on the 28 pt row, as the Mac
+/// app's are.
+const TRAFFIC_LIGHTS_TOP: f32 = (MAC_TITLE_ROW - 14.) / 2.;
 /// The zoom button's trailing edge: 9 + 3 × 14 + 2 × 9 (measured on 27.2;
 /// AppKit keeps its own spacing between the buttons).
 const TRAFFIC_LIGHTS_END: f32 = 69.;
@@ -67,7 +71,7 @@ pub fn titlebar(title: impl Into<SharedString>) -> TitlebarOptions {
     TitlebarOptions {
         title: Some(title.into()),
         appears_transparent: mac,
-        traffic_light_position: mac.then(|| point(px(TRAFFIC_LIGHTS), px(TRAFFIC_LIGHTS))),
+        traffic_light_position: mac.then(|| point(px(TRAFFIC_LIGHTS), px(TRAFFIC_LIGHTS_TOP))),
     }
 }
 
