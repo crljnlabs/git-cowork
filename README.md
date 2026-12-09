@@ -48,7 +48,7 @@ On Arch, `packaging/aur/PKGBUILD` builds the newest commit.
 On a Mac (Apple silicon) also with Homebrew:
 
 ```bash
-brew trust crljnlabs/tap   # once: Homebrew 7 loads casks of other taps only when trusted
+brew trust crljnlabs/tap   # once: Homebrew loads casks of non-official taps only when trusted
 brew install --cask crljnlabs/tap/git-cowork-linux
 ```
 
