@@ -73,7 +73,7 @@ if [ -f "$TAP_CONFIG" ]; then
   tap_repo "$tap" >/dev/null || { say "The remembered tap folder $tap is gone or no clone of a homebrew-* repo"; tap=""; }
 fi
 while [ -z "$tap" ]; do
-  read -r -p "Folder of your clone of crljnlabs/homebrew-tap [$TAP_DEFAULT]: " answer
+  read -r -p "Folder of your clone of crljnlabs/homebrew-tap [$TAP_DEFAULT]: " answer || fail "no tap folder given"
   answer="${answer:-$TAP_DEFAULT}"
   answer="${answer/#\~/$HOME}"
   if tap_repo "$answer" >/dev/null; then
@@ -103,7 +103,7 @@ else
 fi
 if [ -z "$version" ]; then
   [ -t 0 ] || fail "no VERSION given and nobody to ask: scripts/release.sh 1.2.3"
-  read -r -p "Version (now $current) [$proposal]: " version
+  read -r -p "Version (now $current) [$proposal]: " version || true
   version="${version:-$proposal}"
   version="${version#v}"
 fi
