@@ -109,13 +109,15 @@ impl HistoryView {
                 .flex_none()
                 .items_start()
                 .gap(px(4.))
-                .child(text(if parents.len() > 1 { tr("parents:") } else { tr("parent:") }, 11., p.secondary))
+                // AuthorBlock: small text, the SHAs stacked with spacing 2 at
+                // their line height.
+                .child(text(if parents.len() > 1 { tr("parents:") } else { tr("parent:") }, 11., p.secondary).line_height(px(14.)))
                 .child(div().flex().flex_col().items_end().gap(px(2.)).children(parents.iter().enumerate().map(|(i, sha)| {
                     let id = sha.clone();
                     div()
                         .id(("parent-link", i))
                         .cursor_pointer()
-                        .child(text(sha[..7.min(sha.len())].to_string(), 11., p.accent).font_family(theme::MONO))
+                        .child(text(sha[..7.min(sha.len())].to_string(), 11., p.accent).font_family(theme::MONO).line_height(px(14.)))
                         .tooltip(super::help::help(trf("Show parent %@", &[sha]), p.dark))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_in_history(id.clone(), cx)))
                 })))

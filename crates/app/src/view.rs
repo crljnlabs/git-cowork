@@ -3699,8 +3699,12 @@ impl HistoryView {
         // in the primary color, semibold only for HEAD (Components.swift).
         let tint = theme::lane(self.repo.graph.rows[ix].color as usize);
         let head_branch = self.repo.head_branch.clone();
-        let chips = div().flex().flex_wrap().gap(px(4.)).children(c.refs.iter().enumerate().map(|(i, r)| {
-            let head = r.kind == RefKind::Local && r.name == head_branch;
+        let is_head = |r: &git::RefLabel| r.kind == RefKind::Local && r.name == head_branch;
+        // RepoModel's refsByCommit order: HEAD, then local, remote, tag, by name.
+        let mut refs: Vec<&git::RefLabel> = c.refs.iter().collect();
+        refs.sort_by_key(|r| (!is_head(r), match r.kind { RefKind::Local => 0, RefKind::Remote => 1, RefKind::Tag => 2 }, r.name.clone()));
+        let chips = div().flex().flex_wrap().gap(px(4.)).children(refs.into_iter().enumerate().map(|(i, r)| {
+            let head = is_head(r);
             let symbol = match r.kind {
                 RefKind::Local if head => "check",
                 RefKind::Local => "git-branch",
