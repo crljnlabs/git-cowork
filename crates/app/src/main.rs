@@ -131,6 +131,11 @@ fn main() {
                 Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf").as_slice()),
                 Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf").as_slice()),
                 Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Italic.ttf").as_slice()),
+                // theme::MONO, where the Mac uses SF Mono (commit IDs, diffs, the
+                // command log, paths). Bundled: macOS and Windows have no copy.
+                Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf").as_slice()),
+                Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf").as_slice()),
             ])
             .expect("fonts");
         view::bind_keys(cx);

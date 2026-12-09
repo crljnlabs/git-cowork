@@ -54,6 +54,7 @@ stage() {
   install -Dm644 "$root/LICENSE" "$d/usr/share/doc/git-cowork/LICENSE"
   install -Dm644 "$root/THIRD-PARTY.md" "$d/usr/share/doc/git-cowork/THIRD-PARTY.md"
   install -Dm644 "$root/crates/app/assets/fonts/Inter-LICENSE.txt" "$d/usr/share/doc/git-cowork/Inter-LICENSE.txt"
+  install -Dm644 "$root/crates/app/assets/fonts/JetBrainsMono-LICENSE.txt" "$d/usr/share/doc/git-cowork/JetBrainsMono-LICENSE.txt"
 }
 
 deb() {
@@ -72,7 +73,7 @@ Architecture: $debarch
 Maintainer: crljn.labs <crljn.labs@gmail.com>
 Installed-Size: $size
 Depends: git, libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libfontconfig1
-Recommends: fonts-jetbrains-mono, libnotify-bin, xdg-utils, libsecret-tools, curl, openssh-client
+Recommends: libnotify-bin, xdg-utils, libsecret-tools, curl, openssh-client
 Section: vcs
 Priority: optional
 Homepage: https://github.com/crljnlabs/git-cowork-linux
@@ -104,7 +105,6 @@ Requires:       libxkbcommon-x11
 Requires:       vulkan-loader
 Requires:       libwayland-client
 Requires:       fontconfig
-Recommends:     jetbrains-mono-fonts
 Recommends:     libnotify
 Recommends:     xdg-utils
 Recommends:     libsecret

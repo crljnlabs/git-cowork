@@ -13,7 +13,7 @@ pkgdesc='Git client with a task board and code reviews that live in the reposito
 arch=(x86_64 aarch64)
 url=https://github.com/crljnlabs/git-cowork-linux
 license=(MIT)
-depends=(git curl libsecret libgcc glibc hicolor-icon-theme libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland ttf-jetbrains-mono)
+depends=(git curl libsecret libgcc glibc hicolor-icon-theme libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland)
 makedepends=(cargo git)
 optdepends=('libnotify: desktop notifications for new tasks and reviews'
             'xdg-utils: open links, folders and files')
@@ -54,5 +54,5 @@ package() {
     install -Dm644 "packaging/icons/git-cowork-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/git-cowork.png"
   done
   install -Dm644 LICENSE THIRD-PARTY.md -t "$pkgdir/usr/share/licenses/$pkgname"
-  install -Dm644 crates/app/assets/fonts/Inter-LICENSE.txt -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 crates/app/assets/fonts/Inter-LICENSE.txt crates/app/assets/fonts/JetBrainsMono-LICENSE.txt -t "$pkgdir/usr/share/licenses/$pkgname"
 }
