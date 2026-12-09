@@ -59,6 +59,9 @@ pub struct Settings {
     /// inspectorWidth; shared by every tab).
     pub sidebar_width: f32,
     pub inspector_width: f32,
+    /// The height the command log's top line was dragged to
+    /// (Prefs.commandLogHeight; shared by every tab).
+    pub command_log_height: f32,
     /// History columns the user hid from the header menu: "author", "date",
     /// "sha" (Prefs.historyHiddenColumns; Author and SHA when never set).
     pub history_hidden_columns: Vec<String>,
@@ -66,7 +69,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., history_hidden_columns: vec!["author".into(), "sha".into()] }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()] }
     }
 }
 
@@ -121,6 +124,7 @@ impl Settings {
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
+                "command_log_height" => s.command_log_height = v.parse().unwrap_or(crate::command_log_height::IDEAL),
                 "history_hidden_columns" => {
                     s.history_hidden_columns = v.split(',').map(str::trim).filter(|c| ["author", "date", "sha"].contains(c)).map(str::to_string).collect()
                 }
@@ -168,7 +172,7 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\nhistory_hidden_columns = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -181,6 +185,7 @@ impl Settings {
             self.workspace_show_branch,
             self.sidebar_width,
             self.inspector_width,
+            self.command_log_height,
             {
                 let mut h = self.history_hidden_columns.clone();
                 h.sort();
@@ -258,6 +263,7 @@ mod tests {
             language: Language::De,
             sidebar_width: 250.5,
             inspector_width: 600.,
+            command_log_height: 320.5,
             history_hidden_columns: vec!["date".into()],
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
