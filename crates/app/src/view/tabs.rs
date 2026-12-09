@@ -814,7 +814,8 @@ impl TabsView {
 
     /// RepoTabBar.leadingEdge: the dragged tab's left edge, kept inside the row.
     fn leading_edge(&self, d: &TabDrag) -> f32 {
-        (d.x - d.grab).clamp(0., self.tabs.len().saturating_sub(1) as f32 * self.stride)
+        let (x, grab, stride) = (d.x as f64, d.grab as f64, self.stride as f64);
+        git_cowork_core::tab_reorder::leading_edge(x, grab, stride, self.tabs.len()) as f32
     }
 
     /// RepoTabBar.dragChanged.
@@ -1114,6 +1115,17 @@ impl Render for TabsView {
             .id("tabs")
             .key_context("Tabs")
             .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| this.drag_dropped(cx)))
+            // Let go beyond the tabs, just above the title row or in the
+            // frame's shadow: the tab lands all the same, as in
+            // RepoTabBar.dragEnded (on_drop only sees a release over them).
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag.is_some() {
+                        this.drag_dropped(cx);
+                    }
+                }),
+            )
             // RepoWindow: drop a folder anywhere; over a repository it opens
             // in a new tab (a welcome tab opens it itself).
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.drop_folder(paths, window, cx)))
@@ -1164,17 +1176,32 @@ fn initial_bounds(window_size: (f32, f32), cx: &App) -> WindowBounds {
     WindowBounds::Windowed(bounds)
 }
 
-/// A window with one tab showing `repo`.
-pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
-    let title = format!("{} — git-cowork", repo.name);
-    let options = WindowOptions {
+/// A tab window. Its tab strip moves the window itself (`frame::title_bar`),
+/// so AppKit must not: in the title row it would take a tab drag for a window
+/// move as well, and the tab never moved (RepoTabBar.swift turns this off for
+/// its strip with TabStripHostingView.mouseDownCanMoveWindow). It also stops
+/// AppKit from zooming on a double click of its own and from holding back
+/// clicks in the title row. Only macOS reads `app_owns_titlebar_drag`.
+fn window_options(
+    title: impl Into<SharedString>,
+    window_size: (f32, f32),
+    cx: &App,
+) -> WindowOptions {
+    WindowOptions {
         window_bounds: Some(initial_bounds(window_size, cx)),
         titlebar: Some(super::frame::titlebar(title)),
+        app_owns_titlebar_drag: true,
         window_decorations: super::frame::decorations(),
         app_id: Some("git-cowork".into()),
         window_min_size: Some(super::window_min_size()),
         ..Default::default()
-    };
+    }
+}
+
+/// A window with one tab showing `repo`.
+pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<bool>, start: Start, window_size: (f32, f32), cx: &mut App) {
+    let title = format!("{} — git-cowork", repo.name);
+    let options = window_options(title, window_size, cx);
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_repo(repo, others, force_dark, start, window, cx))) {
         eprintln!("could not open a window: {e}");
     }
@@ -1182,14 +1209,7 @@ pub fn open_repo_window(repo: Repo, others: Vec<TabTarget>, force_dark: Option<b
 
 /// A window with the last session's tabs (Settings › Reopen repositories at launch).
 pub fn open_session_window(session: git_cowork_core::session::Session, force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
-    let options = WindowOptions {
-        window_bounds: Some(initial_bounds(window_size, cx)),
-        titlebar: Some(super::frame::titlebar("git-cowork")),
-        window_decorations: super::frame::decorations(),
-        app_id: Some("git-cowork".into()),
-        window_min_size: Some(super::window_min_size()),
-        ..Default::default()
-    };
+    let options = window_options("git-cowork", window_size, cx);
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::restore(session, force_dark, window, cx))) {
         eprintln!("could not open a window: {e}");
     }
@@ -1197,14 +1217,7 @@ pub fn open_session_window(session: git_cowork_core::session::Session, force_dar
 
 /// A window with one welcome tab.
 pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx: &mut App) {
-    let options = WindowOptions {
-        window_bounds: Some(initial_bounds(window_size, cx)),
-        titlebar: Some(super::frame::titlebar("git-cowork")),
-        window_decorations: super::frame::decorations(),
-        app_id: Some("git-cowork".into()),
-        window_min_size: Some(super::window_min_size()),
-        ..Default::default()
-    };
+    let options = window_options("git-cowork", window_size, cx);
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_welcome(force_dark, window, cx))) {
         eprintln!("could not open a window: {e}");
     }
