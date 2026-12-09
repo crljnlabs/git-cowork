@@ -2992,16 +2992,13 @@ impl HistoryView {
         let expandable = badge.as_ref().is_some_and(|b| commit.badges.len() > 1 || badge_name_cut(b, self.badge_room(), cx));
         let expanded = self.badge_list == Some(ix);
         let connector = badge.as_ref().map(|_| alpha(lane_c, if dimmed { 0.5 } else { 0.9 }));
-        // Only the node fades; lines keep full color (GraphDrawing.drawLines).
-        // Blended, not transparent, so the lines don't show through the node.
-        let fade = move |c: Rgba| if dimmed { blend(c, bg, 1.0 - g::DIMMED) } else { c };
-
         // Commit node: author color inside a ring of the lane color; merge
         // commits get a small lane-colored dot. Painted here, not as divs, so
-        // node and HEAD ring share exact (unrounded) centers.
+        // node and HEAD ring share exact (unrounded) centers. Lines and nodes
+        // keep full color on dimmed rows too; only text and band dim.
         let merge = commit.parents.len() > 1;
-        let ring_c = fade(lane_c);
-        let author_c = fade(theme::person(&commit.email));
+        let ring_c = lane_c;
+        let author_c = theme::person(&commit.email);
 
         let paint = canvas(
             |_, _, _| (),
@@ -3128,7 +3125,7 @@ impl HistoryView {
                 .text_size(px(g::INITIALS))
                 .line_height(px(d))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1.0 }))
+                .text_color(theme::readable_text(author_c))
                 .child(git::initials(&commit.author))
         });
 
