@@ -10,7 +10,9 @@
 //!   many people, then the person's own commit by SHA, then their commits by
 //!   email.
 //! - GitHub Enterprise: the same through its API, without the shortcut.
-//! - GitLab, any server: `/api/v4/avatar?email=`.
+//! - GitLab, any server: the commit's author through GraphQL (GitLab maps
+//!   commit emails to accounts as its web pages do, private emails too),
+//!   then `/api/v4/avatar?email=`, which knows public emails only.
 //! - Gitea/Forgejo and unknown hosts: nothing, so initials.
 //!
 //! Gravatar is never asked. GitLab answers with a Gravatar address for
@@ -68,15 +70,21 @@ pub enum Step {
 }
 
 /// How to read an API answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reading {
     /// GitHub: a commit list; the person's commit links to their account.
     Commits,
     /// GitHub: a user, with `avatar_url`.
     User,
+    /// GitLab GraphQL: the author of this commit (full SHA), with `avatarUrl`.
+    Commit(String),
     /// GitLab: `{"avatar_url": …}`.
     Avatar,
 }
+
+/// GitLab GraphQL: the tree at a commit has that commit as its last one,
+/// and GitLab resolves its author to an account.
+const GITLAB_COMMIT_QUERY: &str = "query($path: ID!, $ref: String!) { project(fullPath: $path) { repository { tree(ref: $ref) { lastCommit { sha author { avatarUrl } } } } } }";
 
 /// What one answer says about the person's picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +202,14 @@ pub fn steps(place: &Place, email: &str, sha: Option<&str>, token: Option<&str>)
             }
         }
         HostKind::Gitlab => {
+            if let Some(sha) = sha.filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && let Some(url) = host_url(&place.host, format!("https://{}/api/graphql", place.host))
+            {
+                let mut body = Map::new();
+                body.insert("query".into(), GITLAB_COMMIT_QUERY.into());
+                body.insert("variables".into(), serde_json::json!({ "path": place.path, "ref": sha }));
+                out.push(Step::Ask(ask(url, place, token).post_json(body), Reading::Commit(sha.to_lowercase())));
+            }
             let url = format!("{}/avatar?email={}&size={PIXELS}", api_base(place.kind, &place.host), percent_encode(email));
             if let Some(url) = host_url(&place.host, url) {
                 out.push(Step::Ask(ask(url, place, token), Reading::Avatar));
@@ -236,8 +252,29 @@ pub fn read(reading: Reading, place: &Place, email: &str, status: u16, rate_limi
             None => Answer::Failed,
         },
         (Reading::User, 404) => Answer::Nothing,
+        (Reading::Commit(sha), 200) => {
+            let Some(v) = json(data).filter(Value::is_object) else { return Answer::Failed };
+            let last = ["data", "project", "repository", "tree", "lastCommit"].iter().try_fold(&v, |v, k| v.get(*k));
+            // No such project or commit here (or an older GitLab): try the email.
+            let Some(commit) = last.and_then(Value::as_object) else { return Answer::Next };
+            if !string(commit, "sha").is_some_and(|s| s.to_lowercase().starts_with(&sha)) {
+                return Answer::Next;
+            }
+            match commit.get("author").and_then(Value::as_object) {
+                Some(a) => picture(string(a, "avatarUrl").map(|u| absolute(u, place))),
+                // The commit's email belongs to no account.
+                None => Answer::Nothing,
+            }
+        }
+        // GraphQL turned off: try the email.
+        (Reading::Commit(_), 404) => Answer::Next,
         _ => Answer::Failed,
     }
+}
+
+/// GitLab's GraphQL gives the server's own pictures as paths.
+fn absolute(url: &str, place: &Place) -> String {
+    if url.starts_with('/') && !url.starts_with("//") { format!("https://{}{url}", place.host) } else { url.to_string() }
 }
 
 /// Whether `url` may be loaded as a picture for a repository on `place`:
@@ -278,16 +315,20 @@ pub fn redirect(from: &str, location: &str) -> Option<String> {
     (parts.scheme == "https" && !third_party(&parts.host)).then_some(target)
 }
 
-/// `url` asking for a `PIXELS`-sized picture where the host takes a size
-/// (GitHub's `s=`). GitLab's avatar answer is sized already.
+/// `url` asking for a `PIXELS`-sized picture where the host takes a size:
+/// GitHub's `s=`, GitLab's `width=` on uploaded avatars.
 pub fn sized(url: &str) -> String {
     let Some(parts) = UrlParts::parse(url) else { return url.to_string() };
     let github = parts.host == "avatars.githubusercontent.com" || parts.path.starts_with("/avatars/") || parts.host.starts_with("avatars.");
-    if !github || url.contains("&s=") || url.contains("?s=") {
-        return url.to_string();
-    }
+    let gitlab = parts.path.contains("/uploads/-/system/user/avatar/");
+    let has = |k: &str| url.contains(&format!("?{k}=")) || url.contains(&format!("&{k}="));
+    let param = match (github, gitlab) {
+        (true, _) if !has("s") => "s",
+        (_, true) if !has("width") => "width",
+        _ => return url.to_string(),
+    };
     let sep = if url.contains('?') { '&' } else { '?' };
-    format!("{url}{sep}s={PIXELS}")
+    format!("{url}{sep}{param}={PIXELS}")
 }
 
 /// Whether the bytes start like a PNG, JPEG, GIF or WebP. A login page
@@ -365,9 +406,22 @@ mod tests {
     }
 
     #[test]
-    fn gitlab_asks_its_avatar_endpoint_on_any_server() {
+    fn gitlab_asks_for_the_commits_author_then_by_email_on_any_server() {
         let gl = Place::new(HostKind::Gitlab, "Git.Corp:8443", "team/sub/app");
-        let s = steps(&gl, "anna@corp.de", Some("abcdef1"), Some("t"));
+        let s = steps(&gl, "anna@corp.de", Some("ABCDEF1"), Some("t"));
+        assert_eq!(
+            urls(&s),
+            ["Commit(\"abcdef1\") https://git.corp:8443/api/graphql", "Avatar https://git.corp:8443/api/v4/avatar?email=anna%40corp.de&size=96"]
+        );
+        let Step::Ask(q, _) = &s[0] else { panic!() };
+        assert_eq!(q.method, "POST");
+        assert_eq!(q.header("Authorization"), Some("Bearer t"));
+        let body: Value = serde_json::from_slice(q.body.as_deref().unwrap()).unwrap();
+        // The path and SHA go as variables, never into the query text.
+        assert_eq!(body["variables"], serde_json::json!({ "path": "team/sub/app", "ref": "ABCDEF1" }));
+        assert!(!body["query"].as_str().unwrap().contains("team/sub"));
+        // Without a commit: the email only.
+        let s = steps(&gl, "anna@corp.de", None, None);
         assert_eq!(urls(&s), ["Avatar https://git.corp:8443/api/v4/avatar?email=anna%40corp.de&size=96"]);
         assert_eq!(urls(&steps(&Place::new(HostKind::Gitlab, "gitlab.com", "a/b"), "a@b.c", None, None)), ["Avatar https://gitlab.com/api/v4/avatar?email=a%40b.c&size=96"]);
     }
@@ -404,6 +458,25 @@ mod tests {
         assert_eq!(read(Reading::Commits, &p, "a@b.c", 401, false, b""), Answer::Failed);
         assert_eq!(read(Reading::Commits, &p, "a@b.c", 200, false, b"<html>"), Answer::Failed);
         assert_eq!(read(Reading::User, &p, "a@b.c", 404, false, b""), Answer::Nothing);
+    }
+
+    #[test]
+    fn reads_gitlab_commit_authors() {
+        let gl = Place::new(HostKind::Gitlab, "git.corp:8443", "a/b");
+        let read = |sha: &str, body: &str| read(Reading::Commit(sha.into()), &gl, "x@y.z", 200, false, body.as_bytes());
+        // What gitlab.com answers, with the server's own path.
+        let found = r#"{"data":{"project":{"repository":{"tree":{"lastCommit":{"sha":"822e3e916d824a5f","author":{"avatarUrl":"/uploads/-/system/user/avatar/21906458/avatar.png?v=1"}}}}}}}"#;
+        assert_eq!(read("822e3e9", found), Answer::Picture("https://git.corp:8443/uploads/-/system/user/avatar/21906458/avatar.png?v=1".into()));
+        assert_eq!(read("1111111", found), Answer::Next);
+        let unlinked = r#"{"data":{"project":{"repository":{"tree":{"lastCommit":{"sha":"822e3e9","author":null}}}}}}"#;
+        assert_eq!(read("822e3e9", unlinked), Answer::Nothing);
+        let gravatar = r#"{"data":{"project":{"repository":{"tree":{"lastCommit":{"sha":"822e3e9","author":{"avatarUrl":"https://secure.gravatar.com/avatar/ab?s=80"}}}}}}}"#;
+        assert_eq!(read("822e3e9", gravatar), Answer::Nothing);
+        assert_eq!(read("822e3e9", r#"{"data":{"project":{"repository":{"tree":{"lastCommit":null}}}}}"#), Answer::Next);
+        assert_eq!(read("822e3e9", r#"{"data":{"project":null}}"#), Answer::Next);
+        assert_eq!(read("822e3e9", r#"{"errors":[{"message":"Field 'tree' doesn't exist"}]}"#), Answer::Next);
+        assert_eq!(super::read(Reading::Commit("822e3e9".into()), &gl, "x@y.z", 404, false, b""), Answer::Next);
+        assert_eq!(super::read(Reading::Commit("822e3e9".into()), &gl, "x@y.z", 401, false, b""), Answer::Failed);
     }
 
     #[test]
@@ -452,7 +525,9 @@ mod tests {
     fn asks_github_for_the_size_kept() {
         assert_eq!(sized("https://avatars.githubusercontent.com/u/1?v=4"), "https://avatars.githubusercontent.com/u/1?v=4&s=96");
         assert_eq!(sized("https://avatars.githubusercontent.com/u/1?v=4&s=40"), "https://avatars.githubusercontent.com/u/1?v=4&s=40");
-        assert_eq!(sized("https://gitlab.com/uploads/a.png?width=96"), "https://gitlab.com/uploads/a.png?width=96");
+        assert_eq!(sized("https://gitlab.com/uploads/-/system/user/avatar/1/avatar.png?v=2&width=96"), "https://gitlab.com/uploads/-/system/user/avatar/1/avatar.png?v=2&width=96");
+        assert_eq!(sized("https://gitlab.com/uploads/-/system/user/avatar/1/avatar.png?v=2"), "https://gitlab.com/uploads/-/system/user/avatar/1/avatar.png?v=2&width=96");
+        assert_eq!(sized("https://git.corp/other.png"), "https://git.corp/other.png");
     }
 
     #[test]
