@@ -211,6 +211,9 @@ impl HistoryView {
             .flex()
             .flex_none()
             .items_center()
+            // Two equal Spacers around the picker: the free room is shared
+            // like space-between, without spacer divs that each cost a gap.
+            .justify_between()
             .gap(px(8.))
             .h(px(m::PANEL_HEADER + 1.))
             .px(px(m::PANEL_PADDING))
@@ -218,16 +221,23 @@ impl HistoryView {
             .bg(p.content)
             .border_b_1()
             .border_color(p.separator)
-            .child(text(tr("Reviews"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(div().flex_1())
+            // Like the Mac's HStack when it runs out of room: the picker keeps
+            // its size (.fixedSize()), the title and the button's label end in
+            // "…" instead of the button running past the edge (German). The
+            // title gives way first (SwiftUI's lower layoutPriority would), so
+            // the button keeps "+ Revi…" as long as it can.
+            .child(text(tr("Reviews"), 13., p.text).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().flex_shrink(100.).min_w_0().text_ellipsis())
             .child(seg)
-            .child(div().flex_1())
             .child(match branch {
                 Some(b) => primary_button("reviews-request", tr("Request Review"), Some("plus"), p.accent, p)
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .tooltip(super::help::help(trf("Ask teammates to review %@", &[&b]), p.dark))
                     .on_click(cx.listener(move |this, _, window, cx| this.request_review_sheet(b.clone(), window, cx)))
                     .into_any_element(),
                 None => disabled_button("reviews-request", tr("Request Review"), Some("plus"), p)
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .tooltip(super::help::help(tr("Check out a branch first"), p.dark))
                     .into_any_element(),
             })

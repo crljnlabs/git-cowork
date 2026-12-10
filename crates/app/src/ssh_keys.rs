@@ -44,8 +44,32 @@ pub fn planned_path(account: &HostAccount) -> Option<String> {
 /// 32 random bytes as hex: long, and nothing ssh-keygen could trip over.
 fn new_passphrase() -> Result<String, KeyError> {
     let mut bytes = [0u8; 32];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| KeyError::new(trf("Couldn't make a passphrase: %@", &[&e])))?;
+    random_bytes(&mut bytes).map_err(|e| KeyError::new(trf("Couldn't make a passphrase: %@", &[&e])))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(unix)]
+fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf))
+}
+
+/// The system's random generator (BCryptGenRandom); no /dev/urandom here.
+#[cfg(windows)]
+fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(algorithm: *mut std::ffi::c_void, buffer: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    // SAFETY: `buf` is valid for `len` bytes; no algorithm handle with this flag.
+    let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if status == 0 { Ok(()) } else { Err(std::io::Error::other(format!("BCryptGenRandom {status:#x}"))) }
+}
+
+/// A path as git's ssh reads it: on Windows git runs its own ssh (MSYS),
+/// which takes C:/x but treats "\\" in ssh_config as an escape.
+fn for_ssh(path: &str) -> String {
+    if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() }
 }
 
 /// Runs a tool with `input` on stdin; the status and stderr without ssh's
@@ -201,9 +225,9 @@ pub fn is_askpass() -> bool {
 pub fn askpass_main() -> i32 {
     let prompt = std::env::args().nth(1).unwrap_or_default();
     if std::env::var_os("SSH_ASKPASS_PROMPT").is_none()
-        && let Some(path) = ssh_key::askpass_key_path(&prompt)
-        && accounts::all().iter().any(|a| a.ssh_key.as_deref() == Some(path))
-        && let Ok(Some(passphrase)) = accounts::ssh_passphrase(path)
+        && let Some(asked) = ssh_key::askpass_key_path(&prompt)
+        && let Some(path) = accounts::all().into_iter().filter_map(|a| a.ssh_key).find(|k| for_ssh(k) == for_ssh(asked))
+        && let Ok(Some(passphrase)) = accounts::ssh_passphrase(&path)
     {
         println!("{passphrase}");
         return 0;
@@ -227,7 +251,7 @@ pub fn askpass_main() -> i32 {
 /// of `selected`, or nothing when none has a key file, or the person picked
 /// an ssh command themselves (GIT_SSH_COMMAND, GIT_SSH, core.sshCommand).
 pub fn ssh_env(repo: &Path, selected: &[HostAccount], runtime: &Path) -> Vec<(String, String)> {
-    let keys: Vec<(String, String)> = selected.iter().filter_map(|a| a.ssh_key.clone().filter(|p| Path::new(p).is_file()).map(|p| (a.host.clone(), p))).collect();
+    let keys: Vec<(String, String)> = selected.iter().filter_map(|a| a.ssh_key.clone().filter(|p| Path::new(p).is_file()).map(|p| (a.host.clone(), for_ssh(&p)))).collect();
     if keys.is_empty() || std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
         return Vec::new();
     }
@@ -258,8 +282,8 @@ pub fn ssh_env(repo: &Path, selected: &[HostAccount], runtime: &Path) -> Vec<(St
         }
     }
     let mut env = vec![
-        ("GIT_SSH_COMMAND".to_string(), ssh_key::ssh_command(&file.to_string_lossy())),
-        ("SSH_ASKPASS".to_string(), me.to_string_lossy().into_owned()),
+        ("GIT_SSH_COMMAND".to_string(), ssh_key::ssh_command(&for_ssh(&file.to_string_lossy()))),
+        ("SSH_ASKPASS".to_string(), for_ssh(&me.to_string_lossy())),
         ("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string()),
         (ssh_key::ASKPASS_ENV.to_string(), "1".to_string()),
     ];

@@ -51,7 +51,7 @@ package() {
   install -Dm755 target/release/git-cowork-cli "$pkgdir/usr/bin/git-cowork"
   install -Dm644 packaging/git-cowork.desktop -t "$pkgdir/usr/share/applications"
   for s in 16 24 32 48 64 128 256 512; do
-    install -Dm644 "packaging/icons/git-cowork-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/git-cowork.png"
+    install -Dm644 "packaging/icons/git-cowork-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/io.github.crljnlabs.GitCowork.png"
   done
   install -Dm644 LICENSE THIRD-PARTY.md -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 crates/app/assets/fonts/Inter-LICENSE.txt crates/app/assets/fonts/JetBrainsMono-LICENSE.txt -t "$pkgdir/usr/share/licenses/$pkgname"

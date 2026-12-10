@@ -112,7 +112,7 @@ jobs:
           "$p/bin/git-cowork" --help | head -n3
           grep -qx "Exec=\"$p/lib/git-cowork/git-cowork\" %f" "$p/share/applications/git-cowork.desktop"
           desktop-file-validate "$p/share/applications/git-cowork.desktop"
-          test -f "$p/share/icons/hicolor/256x256/apps/git-cowork.png"
+          test -f "$p/share/icons/hicolor/256x256/apps/io.github.crljnlabs.GitCowork.png"
           # A damaged download is refused.
           f=$(basename dist/*.tar.gz)
           echo "0000000000000000000000000000000000000000000000000000000000000000  $f" > "$srv/v$v/$f.sha256"

@@ -34,6 +34,11 @@ fn rss_anon_mb() -> usize {
 }
 
 fn main() {
+    // Started by git as credential helper (Windows): answer and end.
+    if std::env::args().nth(1).as_deref() == Some(git_cowork_core::host::credentials::APP_HELPER_ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(credentials::helper_main(&rest));
+    }
     // Started by ssh as git-cowork's askpass: answer and end, nothing else.
     if ssh_keys::is_askpass() {
         std::process::exit(ssh_keys::askpass_main());
@@ -113,7 +118,7 @@ fn main() {
 
     let mut repo = repo;
     credentials::install();
-    application().with_assets(assets::AllAssets).run(move |cx| {
+    application().with_assets(AppAssets).run(move |cx| {
         init(cx);
         // Closing the last window ends the app on macOS too, as it already
         // does on Linux and Windows: the red button in the title bar quits.
@@ -168,4 +173,21 @@ fn main() {
             None => view::tabs::open_welcome_window(force_dark, window_size, cx),
         }
     });
+}
+
+/// gpui-kit's icons (Lucide, placeholders until the app has its own), with
+/// the app's own icons in place of the ones of the same name.
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match path {
+            "icons/git-branch.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/git-branch.svg")))),
+            _ => assets::AllAssets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        assets::AllAssets.list(path)
+    }
 }

@@ -108,12 +108,19 @@ install_linux() {
   mkdir -p "$PREFIX/share/applications"
   sed "s|^Exec=.*|Exec=\"$PREFIX/lib/git-cowork/git-cowork\" %f|" "$src/share/applications/git-cowork.desktop" \
     > "$PREFIX/share/applications/git-cowork.desktop"
+  # Each icon keeps the name the release's menu entry gives it: git-cowork
+  # up to 0.1.1, then io.github.crljnlabs.GitCowork (an icon theme without
+  # it made KDE fall back from git-cowork to the theme's plain git icon).
   local icon
-  for icon in "$src"/share/icons/hicolor/*/apps/git-cowork.png; do
+  for icon in "$src"/share/icons/hicolor/*/apps/*.png; do
     local size
     size="$(basename "$(dirname "$(dirname "$icon")")")"
     mkdir -p "$PREFIX/share/icons/hicolor/$size/apps"
-    cp "$icon" "$PREFIX/share/icons/hicolor/$size/apps/git-cowork.png"
+    cp "$icon" "$PREFIX/share/icons/hicolor/$size/apps/$(basename "$icon")"
+    # An older install's icon under the old name.
+    if [ "$(basename "$icon")" != git-cowork.png ]; then
+      rm -f "$PREFIX/share/icons/hicolor/$size/apps/git-cowork.png"
+    fi
   done
   mkdir -p "$PREFIX/share/doc/git-cowork"
   cp -R "$src/share/doc/git-cowork/." "$PREFIX/share/doc/git-cowork/"

@@ -125,7 +125,6 @@
 "Add and Push" = "Hinzufügen und pushen";
 "No free branch" = "Kein freier Branch";
 "Existing branch" = "Vorhandener Branch";
-"Open in a new window" = "In neuem Fenster öffnen";
 "No remote. Add a remote to push the tag to." = "Kein Remote. Füge ein Remote hinzu, um den Tag dorthin zu pushen.";
 "Move Tab to New Window" = "Tab in neues Fenster verschieben";
 "Link Branch ▾" = "Branch verknüpfen ▾";
@@ -173,3 +172,6 @@
 "Open Release Page" = "Versionsseite öffnen";
 "Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork-linux folder." = "Mit cargo gebaute Versionen aktualisieren sich nicht selbst. Nutze git pull und cargo build in deinem git-cowork-linux-Ordner.";
 "Once a day, git-cowork asks GitHub for the newest release. Nothing about you or your repositories is sent. When there's a new version, the status bar shows how to install it." = "Einmal am Tag fragt git-cowork bei GitHub nach der neuesten Version. Dabei wird nichts über dich oder deine Repositories gesendet. Gibt es eine neue Version, zeigt die Statusleiste, wie du sie installierst.";
+
+/* Only on Linux: collapsed tab groups (Chrome), which the Mac app does not have. */
+"%lld tabs" = "%lld Tabs";

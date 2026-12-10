@@ -2205,7 +2205,7 @@ pub(super) fn primary_button(id: impl Into<ElementId>, title: impl Into<SharedSt
         .cursor_pointer()
         .hover(|s| s.bg(alpha(tint, 0.88)))
         .when_some(ic, |d, ic| d.child(icon(ic, 11., fg)))
-        .child(text(title, 11., fg).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap())
+        .child(text(title, 11., fg).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().min_w_0().text_ellipsis())
 }
 
 /// A primary button that can't be pressed yet: faint fill, grey title.
@@ -2222,7 +2222,7 @@ pub(super) fn disabled_button(id: impl Into<ElementId>, title: impl Into<SharedS
         .rounded(px(6.))
         .bg(bg)
         .when_some(ic, |d, ic| d.child(icon(ic, 11., p.tertiary)))
-        .child(text(title, 11., p.tertiary).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap())
+        .child(text(title, 11., p.tertiary).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().min_w_0().text_ellipsis())
 }
 
 /// Flat icon button of headers (HoverFillStyle.chrome).

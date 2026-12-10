@@ -6,7 +6,7 @@
 //! colored groups (git-cowork #58, `tab_groups`): a label before each group,
 //! dragging moves tabs in and out.
 
-use git_cowork_core::i18n::tr;
+use git_cowork_core::i18n::{tr, trf};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -685,6 +685,69 @@ impl TabsView {
         self.tabs.iter().map(|t| t.group.clone()).collect()
     }
 
+    /// The groups that show only their label.
+    fn collapsed(&self) -> Vec<String> {
+        self.groups.iter().filter(|g| g.collapsed).map(|g| g.id.clone()).collect()
+    }
+
+    /// Whether tab `ix` is hidden in a collapsed group.
+    fn hidden(&self, ix: usize) -> bool {
+        tab_groups::hidden(&self.group_row(), &self.collapsed(), ix)
+    }
+
+    /// Shows the tabs of `ix`'s group again, if it was collapsed.
+    fn expand_group_of(&mut self, ix: usize) -> bool {
+        let Some(id) = self.tabs.get(ix).and_then(|t| t.group.clone()) else { return false };
+        match self.groups.iter_mut().find(|g| g.id == id && g.collapsed) {
+            Some(g) => {
+                g.collapsed = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The next tab from `ix` in `step`'s direction that isn't hidden.
+    fn next_shown(&self, ix: usize, step: isize) -> usize {
+        let n = self.tabs.len() as isize;
+        let mut i = ix as isize;
+        for _ in 0..n {
+            i = (i + step).rem_euclid(n);
+            if !self.hidden(i as usize) {
+                return i as usize;
+            }
+        }
+        ix
+    }
+
+    /// Clicking a group's label (Chrome; the Mac opens the editor there):
+    /// collapsed, only the label shows. The selected tab can't hide: the
+    /// nearest tab outside the group, right first, is selected instead;
+    /// with none outside, the group stays open.
+    fn toggle_group(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gi) = self.groups.iter().position(|g| g.id == id) else { return };
+        if self.groups[gi].collapsed {
+            self.groups[gi].collapsed = false;
+        } else {
+            let inside = |t: &Tab| t.group.as_deref() == Some(id);
+            if self.tabs.get(self.active).is_some_and(inside) {
+                let others = |range: Box<dyn Iterator<Item = usize>>| {
+                    range.into_iter().find(|&i| !inside(&self.tabs[i]) && !self.hidden(i))
+                };
+                let right = others(Box::new(self.active + 1..self.tabs.len()));
+                let left = others(Box::new((0..self.active).rev()));
+                let Some(to) = right.or(left) else { return };
+                self.groups[gi].collapsed = true;
+                self.editor = None;
+                self.select(to, window, cx);
+            } else {
+                self.groups[gi].collapsed = true;
+            }
+        }
+        self.editor = None;
+        self.groups_changed(cx);
+    }
+
     /// Keeps every group in one piece and forgets groups without tabs.
     fn tidy_groups(&mut self) {
         let row = tab_groups::contiguous(&self.group_row());
@@ -787,6 +850,10 @@ impl TabsView {
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
+        }
+        // A tab in a collapsed group comes to the front with its group open.
+        if self.expand_group_of(ix) {
+            self.save_session(cx);
         }
         self.active = ix;
         self.menu = None;
@@ -959,7 +1026,7 @@ impl TabsView {
     /// Equal tab widths between 72 and 220, room kept for "+", dragging and
     /// the group labels (TabRowLayout).
     fn tab_width(&self, width: f32, labels: &[(String, f32)]) -> f32 {
-        let n = self.tabs.len().max(1) as f32;
+        let n = (0..self.tabs.len()).filter(|&i| !self.hidden(i)).count().max(1) as f32;
         let label_room: f32 = labels.iter().map(|(_, w)| w + SPACING).sum();
         let free = width - 2. * ROW_INSET - TAB_HEIGHT - 40. - label_room - SPACING * (n + 1.);
         (free / n).clamp(TAB_MIN, TAB_MAX)
@@ -1009,7 +1076,13 @@ impl TabsView {
             }
         };
         d.x = x;
-        let slots: Vec<f64> = d.slots.iter().map(|&s| s as f64).collect();
+        // Hidden tabs (collapsed groups) are no place to land.
+        let slots: Vec<f64> = d
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| if self.hidden(i) { f64::INFINITY } else { s as f64 })
+            .collect();
         let buffer = (self.stride - SPACING) as f64 / 4.;
         let (to, group) = tab_groups::drop(
             &self.group_row(),
@@ -1044,6 +1117,12 @@ impl TabsView {
         };
         tab.group = group;
         self.move_tab(from, to, cx);
+        // Let go in a collapsed group: it opens, so the tab doesn't vanish.
+        if let Some(g) = self.tabs.get(to).and_then(|t| t.group.clone()) {
+            for group in self.groups.iter_mut().filter(|x| x.id == g) {
+                group.collapsed = false;
+            }
+        }
         self.groups_changed(cx);
     }
 
@@ -1083,6 +1162,7 @@ impl TabsView {
             id: id.clone(),
             title: String::new(),
             color: tab_groups::next_color(&used),
+            collapsed: false,
         });
         self.tabs[ix].group = Some(id.clone());
         self.menu = None;
@@ -1271,6 +1351,9 @@ impl TabsView {
                     continue;
                 }
             };
+            if self.hidden(ix) {
+                continue;
+            }
             let tab = &self.tabs[ix];
             let (name, detail, ic) = self.label(tab, cx);
             let selected = ix == self.active;
@@ -1493,11 +1576,12 @@ impl TabsView {
     ) -> Stateful<Div> {
         let color = theme::tab_group(group.color);
         let id = group.id.clone();
-        let help = if group.title.is_empty() {
-            tr("Edit Group").to_string()
-        } else {
-            group.title.clone()
-        };
+        let count = self.tabs.iter().filter(|t| t.group.as_deref() == Some(group.id.as_str())).count();
+        let mut help = if group.title.is_empty() { tr("Edit Group").to_string() } else { group.title.clone() };
+        if group.collapsed {
+            help = format!("{help} · {}", trf("%lld tabs", &[&count]));
+        }
+        let edit_id = group.id.clone();
         let el = div()
             .id(SharedString::from(format!("group-label-{}", group.id)))
             .flex_none()
@@ -1511,11 +1595,20 @@ impl TabsView {
             .tooltip(super::help::help(help, p.dark))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     // Not a window move (frame::title_bar).
                     window.prevent_default();
                     cx.stop_propagation();
-                    this.open_editor(id.clone(), ev.position, window, cx);
+                    this.toggle_group(&id, window, cx);
+                }),
+            )
+            // The editor on a right click (Chrome), where the Mac opens it on a click.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.open_editor(edit_id.clone(), ev.position, window, cx);
                 }),
             );
         if group.title.is_empty() {
@@ -1584,7 +1677,7 @@ impl TabsView {
             .shadow_lg()
             .font_family(theme::FONT)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_size(px(13.)).child(Input::new(&e.name)))
+            .child(div().text_size(px(13.)).text_color(p.text).child(Input::new(&e.name)))
             .child(div().flex().gap(px(4.)).children(swatches))
             .child(div().h(px(1.)).bg(p.separator))
             .child(
@@ -1781,8 +1874,13 @@ impl Render for TabsView {
                 .find(|(g, _)| g == id)
                 .map_or(0., |(_, w)| *w as f64)
         };
-        self.slots =
-            tab_groups::slots(&self.group_row(), tab_w as f64, SPACING as f64, label_width)
+        self.slots = tab_groups::slots_collapsed(
+            &self.group_row(),
+            &self.collapsed(),
+            tab_w as f64,
+            SPACING as f64,
+            label_width,
+        )
                 .into_iter()
                 .map(|x| x as f32)
                 .collect();
@@ -1862,14 +1960,9 @@ impl Render for TabsView {
             .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
             .on_action(cx.listener(|this, _: &CloneRepository, window, cx| this.show_clone(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                let n = this.tabs.len();
-                this.select((this.active + 1) % n, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                let n = this.tabs.len();
-                this.select((this.active + n - 1) % n, window, cx)
-            }))
+            // Tabs in collapsed groups are skipped, as in Chrome.
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.select(this.next_shown(this.active, 1), window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.select(this.next_shown(this.active, -1), window, cx)))
             .relative()
             .size_full()
             .flex()

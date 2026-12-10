@@ -22,6 +22,8 @@ use super::changes::Refresh;
 pub struct Watch {
     watcher: Option<notify::RecommendedWatcher>,
     roots: Vec<PathBuf>,
+    /// A watcher for `roots` is being started in the background.
+    setting_up: bool,
     common_dir: Option<PathBuf>,
     ignored: IgnoredPaths,
     /// Bumped when `ignored` is forgotten, so an answer asked under old rules is dropped.
@@ -51,6 +53,36 @@ fn watch_roots(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths
 }
 
+/// A watcher on `roots` that sends every changed path to `tx`. Like
+/// FSEvents in FileWatcher.swift it sees the folders themselves: symlinks
+/// aren't followed (a pnpm node_modules links each package folder from
+/// several places, and walking them all again took minutes), and reads are
+/// filtered out in the kernel, since nothing we show depends on them and
+/// walking the folders to add the watches would report each one as read.
+/// None if inotify can't start; a root that can't be watched (gone, or too
+/// many watches) is skipped.
+fn start_watcher(roots: &[PathBuf], tx: mpsc::Sender<PathBuf>) -> Option<notify::RecommendedWatcher> {
+    let config = notify::Config::default().with_follow_symlinks(false).with_event_kinds(notify::EventKindMask::CORE);
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                if matches!(ev.kind, notify::EventKind::Access(_)) {
+                    return;
+                }
+                for p in ev.paths {
+                    let _ = tx.send(p);
+                }
+            }
+        },
+        config,
+    )
+    .ok()?;
+    for r in roots {
+        let _ = watcher.watch(r, RecursiveMode::Recursive);
+    }
+    Some(watcher)
+}
+
 impl HistoryView {
     /// RepoModel.restartWatcher: (re)starts watching when the set of folders changed.
     pub(super) fn restart_watcher(&mut self, cx: &mut Context<Self>) {
@@ -66,38 +98,39 @@ impl HistoryView {
                     (!out.trim().is_empty()).then(|| std::fs::canonicalize(&p).unwrap_or(p))
                 })
                 .await;
-            this.update(cx, |this, cx| {
+            let Ok(Some(roots)) = this.update(cx, |this, _| {
                 let mut paths = vec![root.clone()];
                 paths.extend(common.clone());
                 paths.extend(worktrees.into_iter().filter(|p| p.exists()));
                 let roots = watch_roots(paths);
-                if roots == this.watch.roots && this.watch.watcher.is_some() {
-                    return;
+                // Already watched, or being set up for the same folders.
+                if roots == this.watch.roots && (this.watch.watcher.is_some() || this.watch.setting_up) {
+                    return None;
                 }
                 this.watch.common_dir = common;
                 this.watch.roots = roots.clone();
+                this.watch.setting_up = true;
                 this.forget_ignored();
-                let (tx, rx) = mpsc::channel::<PathBuf>();
-                let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                    if let Ok(ev) = res {
-                        // Reads don't change anything we show.
-                        if matches!(ev.kind, notify::EventKind::Access(_)) {
-                            return;
-                        }
-                        for p in ev.paths {
-                            let _ = tx.send(p);
-                        }
-                    }
-                });
-                let Ok(mut watcher) = watcher else {
-                    this.watch.watcher = None;
+                Some(roots)
+            }) else {
+                return;
+            };
+            // Adding the watches walks every folder below the roots (inotify
+            // has one watch per folder): tens of thousands with node_modules,
+            // so off the UI thread.
+            let (tx, rx) = mpsc::channel::<PathBuf>();
+            let watched = roots.clone();
+            let watcher = cx.background_executor().spawn(async move { start_watcher(&watched, tx) }).await;
+            this.update(cx, |this, cx| {
+                if this.watch.roots != roots {
+                    // The folders changed meanwhile; that setup is the current one.
                     return;
-                };
-                for r in &roots {
-                    // A folder that can't be watched (gone, or too many watches) is skipped.
-                    let _ = watcher.watch(r, RecursiveMode::Recursive);
                 }
-                this.watch.watcher = Some(watcher);
+                this.watch.setting_up = false;
+                this.watch.watcher = watcher;
+                if this.watch.watcher.is_none() {
+                    return;
+                }
                 this.watch._drain = Some(cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor().timer(Duration::from_millis(300)).await;

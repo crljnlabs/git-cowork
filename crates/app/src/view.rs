@@ -900,6 +900,13 @@ impl HistoryView {
     fn replace_repo(&mut self, repo: Repo, cx: &mut Context<Self>) {
         let key = self.sel_key();
         self.repo = repo;
+        // Another worktree in this tab: the Mac makes a new RepoModel and so
+        // a new CoworkStore(root:) for it (RepoWindow, RepoModel.init). The
+        // cowork ref is shared by all worktrees, so what is loaded stays, but
+        // git must run here: the old folder may be gone (Remove Worktree).
+        if self.cowork.repo.root != self.repo.path {
+            self.cowork.repo.root = self.repo.path.clone();
+        }
         self.wt_status.clear();
         self.rows = build_rows(&self.repo, Some(&self.search));
         // One lane while filtering (HistoryColumns.autoSizeGraphColumn).
