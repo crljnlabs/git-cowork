@@ -35,7 +35,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-REPO="crljnlabs/git-cowork-linux"
+REPO="crljnlabs/git-cowork"
 CASK="git-cowork-linux"
 TAP_CONFIG="$HOME/.config/crljnlabs/homebrew-tap"
 TAP_DEFAULT="$HOME/Coding/homebrew-tap"

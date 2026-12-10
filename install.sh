@@ -2,7 +2,7 @@
 # Installs or updates git-cowork-linux from the newest GitHub release, as the
 # Mac app's install.sh does:
 #
-#   curl -fsSL https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.sh | bash
 #
 # Linux (x86_64): the app, the `git cowork` command, a menu entry and icons
 #   in ~/.local (no root needed).
@@ -25,7 +25,7 @@ fail() { printf 'git-cowork install: %s\n' "$*" >&2; exit 1; }
 # Everything runs from main, called on the last line: if the download of
 # this script stops halfway (curl | bash), nothing runs at all.
 main() {
-  local REPO="${GIT_COWORK_REPO:-crljnlabs/git-cowork-linux}"
+  local REPO="${GIT_COWORK_REPO:-crljnlabs/git-cowork}"
   # For testing against a local copy of the release files.
   local DOWNLOADS="${GIT_COWORK_DOWNLOAD_BASE:-https://github.com/$REPO/releases/download}"
   local API="${GIT_COWORK_API_BASE:-https://api.github.com/repos/$REPO}"
