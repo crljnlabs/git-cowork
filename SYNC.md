@@ -1,6 +1,6 @@
 # Sync with the Mac app
 
-**Last compared:** `6c53f44` — Release v0.10.3 (2026-12-07)
+**Last compared:** `729bdd4` — Release v0.11.0 (#57–#62 were ported on main on 2026-12-08/09 before the submodule was moved: 00418a5, eba644f, c296429, af333fa, e48ce13, 3953f48)
 
 Areas follow the Features table of `git-cowork/README.md`.
 
