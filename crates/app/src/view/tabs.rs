@@ -1584,7 +1584,7 @@ impl TabsView {
             .shadow_lg()
             .font_family(theme::FONT)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_size(px(13.)).child(Input::new(&e.name)))
+            .child(div().text_size(px(13.)).text_color(p.text).child(Input::new(&e.name)))
             .child(div().flex().gap(px(4.)).children(swatches))
             .child(div().h(px(1.)).bg(p.separator))
             .child(
