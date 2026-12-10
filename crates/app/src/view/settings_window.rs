@@ -3,6 +3,12 @@
 //! Language and the update check aren't ported (updates come
 //! with the package manager). Accounts (AccountsSettings.swift) has browser
 //! sign-in, Add Token and Create SSH Key; no SSH Host Entry (see ssh_keys).
+//!
+//! The first-launch setup (Linux addition, `onboarding`) is this view in
+//! another window: steps instead of the form, over the same sign-in sheets.
+
+mod onboarding;
+pub use onboarding::{onboarding_open, open_onboarding};
 
 use git_cowork_core::i18n::{tr, trf};
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -83,6 +89,8 @@ pub struct SettingsView {
     account_error: Option<String>,
     /// Holds the keyboard when no field does (the sign-in code view), so Esc works.
     focus: FocusHandle,
+    /// In the first-launch setup's window: its steps, shown instead of the form.
+    onboarding: Option<onboarding::Onboarding>,
     _subs: Vec<Subscription>,
 }
 
@@ -138,7 +146,8 @@ fn change(f: impl FnOnce(&mut Settings), cx: &mut App) {
 }
 
 impl SettingsView {
-    fn new(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `step`: the setup's window, at that step (from 0); None: Settings.
+    fn new(force_dark: Option<bool>, step: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = settings::current();
         let auto = |name: Option<String>| name.map(|n| trf("Automatic: %@", &[&n])).unwrap_or_else(|| tr("Automatic").into());
         let editor = cx.new(|cx| InputState::new(window, cx).placeholder(auto(crate::external::installed_editor())).default_value(s.editor.clone()));
@@ -166,7 +175,12 @@ impl SettingsView {
             }),
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
-        Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), _subs: subs }
+        let onboarding = step.map(|_| onboarding::Onboarding::new(window, cx));
+        let mut this = Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
+        if let Some(step) = step {
+            this.go_to_step(step, window, cx);
+        }
+        this
     }
 
     fn open_browser_sheet(&mut self, kind: HostKind, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,9 +319,10 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn open_token_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = HostKind::Github;
-        let host = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Server")).default_value(kind.default_host()));
+    /// `host`: the server to start with; None: the kind's usual one.
+    fn open_token_sheet(&mut self, kind: HostKind, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let start = host.unwrap_or_else(|| kind.default_host().to_string());
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Server")).default_value(start));
         let token = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Token")).masked(true));
         let subs = [&host, &token]
             .into_iter()
@@ -529,7 +544,7 @@ impl SettingsView {
                 .child(super::sheets::push_button("sign-in-github", tr("Sign In to GitHub…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, None, window, cx))))
                 .child(super::sheets::push_button("sign-in-gitlab", tr("Sign In to GitLab…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, None, window, cx))))
                 .child(div().flex_1())
-                .child(super::sheets::push_button("add-token", tr("Add Token…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(window, cx)))),
+                .child(super::sheets::push_button("add-token", tr("Add Token…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(HostKind::Github, None, window, cx)))),
         )
         .when(self.gh_installed, |c| {
             c.child(separator(f)).child(
@@ -564,13 +579,13 @@ impl SettingsView {
         ))
     }
 
-    /// Use gh Login over the Settings window.
-    fn gh_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// gh's sign-ins, each with Add: in Use gh Login and in the setup's GitHub step.
+    fn gh_list(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
         let g = self.gh_sheet.as_ref()?;
         let small = |t: String, c| text(t, 11., c).line_height(px(14.));
         let mut list = div().flex().flex_col().gap(px(2.));
         match &g.logins {
-            None => list = list.child(div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small("Asking gh for its sign-ins…".into(), p.secondary))),
+            None => list = list.child(div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small(tr("Asking gh for its sign-ins…").into(), p.secondary))),
             Some(l) if l.is_empty() && g.error.is_none() => list = list.child(small(tr("gh isn't signed in anywhere. Run gh auth login in a terminal first.").into(), p.secondary)),
             Some(l) => {
                 let have = accounts::all();
@@ -603,6 +618,14 @@ impl SettingsView {
                 }
             }
         }
+        Some(list)
+    }
+
+    /// Use gh Login over the Settings window.
+    fn gh_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = self.gh_list(p, cx)?;
+        let g = self.gh_sheet.as_ref()?;
+        let small = |t: String, c| text(t, 11., c).line_height(px(14.));
         let card = div()
             .id("gh-card")
             .w(px(420.))
@@ -743,7 +766,7 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap(px(10.))
-            .when(waiting, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Asking the server…", 11., p.secondary)))
+            .when(waiting, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Asking the server…"), 11., p.secondary)))
             .child(div().flex_1())
             .child(super::sheets::push_button("browser-cancel", tr("Cancel"), false, true, p).on_click(cx.listener(|this, _, _, cx| {
                 this.browser_sheet = None;
@@ -840,7 +863,7 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap(px(10.))
-            .when(t.working, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text("Checking the token…", 11., p.secondary)))
+            .when(t.working, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Checking the token…"), 11., p.secondary)))
             .child(div().flex_1())
             .child(super::sheets::push_button("token-cancel", tr("Cancel"), false, true, p).on_click(cx.listener(|this, _, _, cx| {
                 this.token_sheet = None;
@@ -949,6 +972,21 @@ fn segmented<T: Copy + PartialEq + 'static>(id: &'static str, options: &[(&'stat
     seg
 }
 
+/// Appearance: System | Light | Dark, three equal segments.
+fn appearance_picker(s: &Settings, f: &Form, p: &Palette) -> Div {
+    segmented("appearance", &[(tr("System"), Appearance::System), (tr("Light"), Appearance::Light), (tr("Dark"), Appearance::Dark)], s.appearance, f, p, |s, v| s.appearance = v)
+}
+
+/// Language: each language's name in that language (AppLanguage.title).
+fn language_picker(s: &Settings, f: &Form, p: &Palette) -> Div {
+    segmented("language", &[(tr("System"), Language::System), ("English", Language::En), ("Deutsch", Language::De)], s.language, f, p, |s, v| s.language = v)
+}
+
+/// The language picked isn't the one this run started with.
+fn restart_for_language(s: &Settings) -> bool {
+    s.language != git_cowork_core::i18n::at_launch()
+}
+
 fn switch(id: &'static str, on: bool, f: &Form, p: &Palette, toggle: impl Fn(&mut Settings, bool) + 'static) -> Stateful<Div> {
     div()
         .id(id)
@@ -968,24 +1006,28 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = super::palette_for(self.force_dark, window);
         let f = Form::new(&p);
+        if self.onboarding.is_some() {
+            let body = self.onboarding_body(&f, &p, window, cx);
+            return self.window_root(tr("Welcome to git-cowork"), body, &f, &p, window, cx);
+        }
         let s = settings::current();
-
-        // Appearance: System | Light | Dark, three equal segments.
-        let seg = segmented("appearance", &[(tr("System"), Appearance::System), (tr("Light"), Appearance::Light), (tr("Dark"), Appearance::Dark)], s.appearance, &f, &p, |s, v| s.appearance = v);
-        // Language: each language's name in that language (AppLanguage.title).
-        let lang = segmented("language", &[(tr("System"), Language::System), ("English", Language::En), ("Deutsch", Language::De)], s.language, &f, &p, |s, v| s.language = v);
-        let restart = s.language != git_cowork_core::i18n::at_launch();
         let field = |st: &Entity<InputState>| div().w(px(260.)).child(super::sheets::field(st, &p));
+        let force_dark = self.force_dark;
 
         let general = card(&f)
-            .child(row(tr("Appearance"), seg, &p))
+            .child(row(tr("Appearance"), appearance_picker(&s, &f, &p), &p))
             .child(separator(&f))
-            .child(row(tr("Language"), lang, &p))
-            .when(restart, |d| d.child(note(tr("Restart git-cowork to use it."), &p)))
+            .child(row(tr("Language"), language_picker(&s, &f, &p), &p))
+            .when(restart_for_language(&s), |d| d.child(note(tr("Restart git-cowork to use it."), &p)))
             .child(separator(&f))
-            .child(row(tr("Reopen repositories at launch"), switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p));
+            .child(row(tr("Reopen repositories at launch"), switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p))
+            .child(separator(&f))
+            .child(row(
+                tr("First-launch setup"),
+                super::sheets::push_button("show-setup", tr("Show Again…"), false, true, &p).on_click(move |_, _, cx| open_onboarding(force_dark, 0, cx)),
+                &p,
+            ));
         let accounts_card = self.accounts_card(&f, &p, cx);
-        let sheet = self.token_sheet_view(&f, &p, cx).or_else(|| self.browser_sheet_view(&p, cx)).or_else(|| self.key_sheet_view(&p, cx)).or_else(|| self.gh_sheet_view(&p, cx));
         let apps = card(&f)
             .child(row(tr("Editor"), field(&self.editor), &p))
             .child(separator(&f))
@@ -1067,49 +1109,7 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row(tr("Version"), text(env!("CARGO_PKG_VERSION"), 13., p.secondary), &p));
 
-        // Where the window draws its own frame (Linux, frame::decorations):
-        // its own title bar, with its title and buttons.
-        let title_bar = super::frame::client(window).map(|_| {
-            super::frame::title_bar(
-                div()
-                    .id("settings-title")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(38.))
-                    .bg(f.window)
-                    .border_b_1()
-                    .border_color(p.separator)
-                    .children(super::frame::window_buttons(true, &p, window, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .justify_center()
-                            .child(text(tr("git-cowork Settings"), 13., p.text).font_weight(FontWeight::SEMIBOLD).truncate()),
-                    )
-                    .children(super::frame::window_buttons(false, &p, window, cx)),
-                window,
-            )
-        });
-        let root = div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .font_family(theme::FONT)
-            .key_context("SettingsWindow")
-            .track_focus(&self.focus)
-            // Esc closes an open sheet (SheetScaffold's Cancel).
-            .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
-                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || this.gh_sheet.take().is_some() {
-                    cx.notify();
-                }
-            }))
-            .children(title_bar)
-            .child(
-        div()
+        let body = div()
             .id("settings")
             .key_context("Settings")
             .w_full()
@@ -1132,10 +1132,62 @@ impl Render for SettingsView {
                     .child(section("Cowork", cowork, &p))
                     .child(section("Git", git, &p))
                     .child(section(tr("Updates"), updates, &p)),
-            ),
+            );
+        self.window_root(tr("git-cowork Settings"), body.into_any_element(), &f, &p, window, cx)
+    }
+}
+
+impl SettingsView {
+    /// The window around `body`: its title bar where it draws its own, Esc,
+    /// and the open sheet on top.
+    fn window_root(&self, title: &'static str, body: AnyElement, f: &Form, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The setup shows gh's sign-ins in its GitHub step, not as a sheet.
+        let sheet = self.token_sheet_view(f, p, cx).or_else(|| self.browser_sheet_view(p, cx)).or_else(|| self.key_sheet_view(p, cx)).or_else(|| if self.onboarding.is_none() { self.gh_sheet_view(p, cx) } else { None });
+        // Where the window draws its own frame (Linux, frame::decorations):
+        // its own title bar, with its title and buttons.
+        let title_bar = super::frame::client(window).map(|_| {
+            super::frame::title_bar(
+                div()
+                    .id("settings-title")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(38.))
+                    .bg(f.window)
+                    .border_b_1()
+                    .border_color(p.separator)
+                    .children(super::frame::window_buttons(true, p, window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_center()
+                            .child(text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD).truncate()),
+                    )
+                    .children(super::frame::window_buttons(false, p, window, cx)),
+                window,
             )
+        });
+        let root = div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .font_family(theme::FONT)
+            .key_context("SettingsWindow")
+            .track_focus(&self.focus)
+            // Esc closes an open sheet (SheetScaffold's Cancel).
+            .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
+                // In the setup, gh's sign-ins are part of a step: Esc leaves them.
+                if this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || (this.onboarding.is_none() && this.gh_sheet.take().is_some()) {
+                    cx.notify();
+                }
+            }))
+            .children(title_bar)
+            .child(body)
             .children(sheet);
-        super::frame::frame(root.into_any_element(), &p, window)
+        super::frame::frame(root.into_any_element(), p, window)
     }
 }
 
@@ -1167,7 +1219,7 @@ pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
         app_id: Some("git-cowork".into()),
         ..Default::default()
     };
-    match cx.open_window(options, move |window, cx| cx.new(|cx| SettingsView::new(force_dark, window, cx))) {
+    match cx.open_window(options, move |window, cx| cx.new(|cx| SettingsView::new(force_dark, None, window, cx))) {
         Ok(h) => cx.set_global(OpenSettings(Some(h))),
         Err(e) => eprintln!("could not open a window: {e}"),
     }

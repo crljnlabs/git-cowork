@@ -84,7 +84,7 @@ fn main() {
     let path = args
         .iter()
         .enumerate()
-        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window" | "--diff" | "--demo")))
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--select" | "--window" | "--diff" | "--demo" | "--onboarding")))
         .map(|(_, a)| PathBuf::from(a));
 
     // No folder given, or one that isn't a repository: the welcome screen
@@ -117,6 +117,18 @@ fn main() {
         );
         return;
     }
+
+    // The first-launch setup: by itself once on a fresh install (decided
+    // before any window saves a file), never in throwaway runs (snapshots);
+    // --onboarding STEP (1-4) opens it at that step.
+    let onboarding = match arg("--onboarding") {
+        Some(step) => Some(step.parse::<usize>().unwrap_or(1).saturating_sub(1)),
+        None if std::env::var_os("GIT_COWORK_NO_RECENT").is_some() => None,
+        None => match (git_cowork_core::dirs::config(), git_cowork_core::dirs::state()) {
+            (Some(config), Some(state)) => git_cowork_core::onboarding::at_launch(&config, &state).then_some(0),
+            _ => None,
+        },
+    };
 
     let mut repo = repo;
     credentials::install();
@@ -179,6 +191,9 @@ fn main() {
             Some(repo) => view::open_repo_window(repo, open, groups, force_dark, start.clone(), window_size, cx),
             None if !open.is_empty() => view::tabs::open_session_window(session::Session { tabs: open, selected: front }, groups, force_dark, window_size, cx),
             None => view::tabs::open_welcome_window(force_dark, window_size, cx),
+        }
+        if let Some(step) = onboarding {
+            view::settings_window::open_onboarding(force_dark, step, cx);
         }
     });
 }

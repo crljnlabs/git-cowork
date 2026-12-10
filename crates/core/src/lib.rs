@@ -22,6 +22,7 @@ pub mod history;
 pub mod host;
 pub mod log;
 pub mod names;
+pub mod onboarding;
 pub mod auto_fetch;
 pub mod refs;
 pub mod remote_links;
