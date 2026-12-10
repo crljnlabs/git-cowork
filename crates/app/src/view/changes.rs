@@ -1278,6 +1278,17 @@ impl HistoryView {
         }));
     }
 
+    /// open_worktree_here from a run_git `after`: run_git reloads this tab's
+    /// worktree right after it, and that reload replaced (cancelled) the
+    /// load of the other one. The tab stayed where it was, and stayed busy.
+    /// Started once that reload has begun, this load replaces it instead.
+    pub(super) fn open_worktree_after_action(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            this.update(cx, |this, cx| this.open_worktree_here(path, cx)).ok();
+        })
+        .detach();
+    }
+
     /// "Open Here": this window switches to the worktree.
     pub(super) fn open_worktree_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.left_vanished = false;
@@ -1287,6 +1298,7 @@ impl HistoryView {
         self.commit_limit = git_cowork_core::git::FIRST_COMMITS;
         self.busy = true;
         cx.notify();
+        let opened = path.clone();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let repo = cx.background_executor().spawn(async move { git_cowork_core::git::Repo::load(&path, git_cowork_core::git::FIRST_COMMITS) }).await;
             this.update(cx, |this, cx| {
@@ -1300,6 +1312,9 @@ impl HistoryView {
                 }
                 // Another worktree: its own FETCH_HEAD.
                 this.start_auto_fetch(cx);
+                if let Some((_, then)) = this.after_open.take_if(|(p, _)| *p == opened) {
+                    then(this, cx);
+                }
                 if this.selected.is_none() {
                     if let Some(r) = this.rows.wip_row() {
                         this.select(r, cx);

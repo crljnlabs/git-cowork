@@ -104,14 +104,48 @@ impl HistoryView {
     /// then opens. A linked worktree keeps its branch. `remote_ref`: a remote
     /// branch whose local branch `local` is checked out (a new tracking one
     /// if there is none). `pull`: catch up with it afterwards
-    /// (checkoutAndPull); only when it was checked out in this tab, as the
-    /// other worktree's tab shows what's new on the remote.
+    /// (checkoutAndPull). git-cowork does so only when the branch is checked
+    /// out in this tab; Linux also in the worktree it opens (the user asked
+    /// for it: a double-click on origin/main only switched to main there).
     fn checkout_branch(&mut self, local: String, remote_ref: Option<String>, pull: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match worktree_checkout::resolve(&local, &self.repo.path, &self.repo.worktrees) {
-            WorktreeCheckout::Here => self.checkout_here(local, remote_ref, pull, window, cx),
-            WorktreeCheckout::Open(holder) => self.open_worktree_here(holder, cx),
-            WorktreeCheckout::InMain(main) => self.checkout_in_main(local, remote_ref, main, window, cx),
+        let pull_from = remote_ref.clone().filter(|_| pull);
+        match (worktree_checkout::resolve(&local, &self.repo.path, &self.repo.worktrees), pull_from) {
+            (WorktreeCheckout::Here, _) => self.checkout_here(local, remote_ref, pull, window, cx),
+            (WorktreeCheckout::Open(holder), Some(r)) => self.catch_up_elsewhere(holder, false, r, local, window, cx),
+            (WorktreeCheckout::Open(holder), None) => self.open_worktree_here(holder, cx),
+            (WorktreeCheckout::InMain(main), Some(r)) => self.catch_up_elsewhere(main, true, r, local, window, cx),
+            (WorktreeCheckout::InMain(main), None) => self.checkout_in_main(local, remote_ref, main, window, cx),
         }
+    }
+
+    /// The pull of checkout_and_pull in another worktree, `path`: check the
+    /// existing branch `local` out there first when `checkout`, fetch it and
+    /// fast-forward it (RepoModel.catchUp; with both sides moved nothing
+    /// happens until merge or rebase is chosen), then show that worktree.
+    /// What the pull found is shown once it has loaded, so merge or rebase
+    /// act on it. A failed checkout (changes in the way) stays here.
+    fn catch_up_elsewhere(&mut self, path: PathBuf, checkout: bool, remote_ref: String, local: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = names::split_remote(&remote_ref, &self.repo.remote_names).map(|(r, _)| r.to_string()) else { return };
+        let (p, l) = (path.clone(), local.clone());
+        self.run_git(
+            tr("Pull"),
+            Refresh::All,
+            move |_| {
+                // Its undo record belongs to that worktree, not this tab.
+                if checkout {
+                    branch::checkout_local(&p, &l)?;
+                }
+                Ok(git_cowork_core::remote::fetch_and_catch_up(&p, &remote, &l))
+            },
+            move |this, res, _, cx| {
+                // None: the checkout failed and was reported.
+                let Some(pulled) = res else { return };
+                this.after_open = Some((path.clone(), Box::new(move |this, cx| this.show_pulled(pulled, remote_ref, local, cx))));
+                this.open_worktree_after_action(path, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     fn checkout_here(&mut self, local: String, remote_ref: Option<String>, pull: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,7 +176,7 @@ impl HistoryView {
             // None: it failed and was reported.
             move |this, done, _, cx| {
                 if done.is_some() {
-                    this.open_worktree_here(main, cx);
+                    this.open_worktree_after_action(main, cx);
                 }
             },
             window,
@@ -182,20 +216,26 @@ impl HistoryView {
                 if let Some(u) = undo {
                     this.last_undo = Some(u);
                 }
-                match pulled {
-                    Ok(git_cowork_core::remote::PullResult::Diverged { ahead, behind }) => this.ask_merge_or_rebase(&remote_ref, Some((remote_ref.clone(), local.clone())), ahead, behind, cx),
-                    Ok(git_cowork_core::remote::PullResult::UpstreamGone) => this.inform(
-                        trf("%@ doesn't exist anymore", &[&remote_ref]),
-                        tr("It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.").into(),
-                        cx,
-                    ),
-                    Ok(_) => {}
-                    Err(e) => this.report(tr("Pull"), e, cx),
-                }
+                this.show_pulled(pulled, remote_ref, local, cx);
             },
             window,
             cx,
         );
+    }
+
+    /// What checkoutAndPull's catch-up found: both sides moved (merge or
+    /// rebase?), the remote branch is gone, or git stopped.
+    fn show_pulled(&mut self, pulled: Result<git_cowork_core::remote::PullResult, GitError>, remote_ref: String, local: String, cx: &mut Context<Self>) {
+        match pulled {
+            Ok(git_cowork_core::remote::PullResult::Diverged { ahead, behind }) => self.ask_merge_or_rebase(&remote_ref, Some((remote_ref.clone(), local)), ahead, behind, cx),
+            Ok(git_cowork_core::remote::PullResult::UpstreamGone) => self.inform(
+                trf("%@ doesn't exist anymore", &[&remote_ref]),
+                tr("It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.").into(),
+                cx,
+            ),
+            Ok(_) => {}
+            Err(e) => self.report(tr("Pull"), e, cx),
+        }
     }
 
     /// RepoActions.pull(branch:from:): the checked-out one pulls as the
