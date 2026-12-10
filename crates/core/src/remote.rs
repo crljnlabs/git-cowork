@@ -149,17 +149,29 @@ pub fn push_destination(args: &[String]) -> Option<String> {
 
 /// Whether every commit `target` has and `branch` doesn't is an older
 /// version of one of `branch`'s own: same author, author time and subject,
-/// as a rebase or an amend leaves them. Then the server only has the
-/// commits from before the rewrite, and a force push loses nothing. (Not
-/// by patch: a rebase that had to resolve a conflict changes it.)
+/// as a rebase or an amend leaves them, and committed no later than ours.
+/// Then the server only has the commits from before the rewrite, and a
+/// force push loses nothing. (Not by patch: a rebase that had to resolve
+/// a conflict changes it. The commit time tells a rewrite here from one
+/// pushed from elsewhere, whose copy is the newer.)
 pub fn only_older_versions(root: &Path, branch: &str, target: &str) -> bool {
-    let keys = |range: String| -> Vec<String> { run::text(root, &["log", "--format=%ae%x1f%at%x1f%s", &range]).lines().map(str::to_string).collect() };
-    let theirs = keys(format!("{branch}..{target}"));
+    let commits = |range: String| -> Vec<(String, i64)> {
+        run::text(root, &["log", "--format=%ae%x1f%at%x1f%s%x1e%ct", &range])
+            .lines()
+            .filter_map(|l| l.rsplit_once('\x1e'))
+            .map(|(key, time)| (key.to_string(), time.trim().parse().unwrap_or(i64::MAX)))
+            .collect()
+    };
+    let theirs = commits(format!("{branch}..{target}"));
     if theirs.is_empty() {
         return false;
     }
-    let ours: std::collections::HashSet<String> = keys(format!("{target}..{branch}")).into_iter().collect();
-    theirs.iter().all(|k| ours.contains(k))
+    let mut ours: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for (key, time) in commits(format!("{target}..{branch}")) {
+        let newest = ours.entry(key).or_insert(i64::MIN);
+        *newest = (*newest).max(time);
+    }
+    theirs.iter().all(|(key, time)| ours.get(key).is_some_and(|ours| ours >= time))
 }
 
 /// The push sheet's suggestions from `remote_branches` ("origin/main"):
@@ -235,8 +247,11 @@ mod tests {
         g(&a, &["push", "-q", "origin", "main"]);
         g(&a, &["switch", "-q", "feat"]);
         g(&a, &["rebase", "-q", "main"]);
-        // The push is refused; the server has only the old two.
-        assert!(push(&a, false).is_err());
+        // The push is refused as the app sees it; the server has only the old two.
+        let err = push_to_with(&a, "feat", "origin", "feat", false).unwrap_err();
+        assert_eq!(crate::failure::GitFailure::classify(&err.message), crate::failure::GitFailure::PushRejected);
+        assert!(err.message.contains("non-fast-forward"), "{}", err.message);
+        assert_eq!(push_destination(&err.args).as_deref(), Some("origin/feat"));
         assert!(only_older_versions(&a, "feat", "origin/feat"));
         // Nothing to bring in: no.
         assert!(!only_older_versions(&a, "main", "origin/main"));
@@ -247,6 +262,20 @@ mod tests {
         g(&b, &["push", "-q", "origin", "feat"]);
         g(&a, &["fetch", "-q"]);
         assert!(!only_older_versions(&a, "feat", "origin/feat"));
+        // Someone amends "feat two" elsewhere (same author, time and
+        // subject) and force-pushes it: theirs is committed later, the
+        // newer version, so no.
+        g(&b, &["reset", "-q", "--hard", "HEAD~1"]);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(b.join("f.txt"), "f3\n").unwrap();
+        g(&b, &["commit", "-qa", "--amend", "--no-edit"]);
+        g(&b, &["push", "-q", "--force", "origin", "feat"]);
+        g(&a, &["fetch", "-q"]);
+        assert!(!only_older_versions(&a, "feat", "origin/feat"));
+        // Force Push forces: the server's feat is ours afterwards.
+        push_to_with(&a, "feat", "origin", "feat", true).unwrap();
+        let bare_feat = run::text(&bare, &["rev-parse", "refs/heads/feat"]);
+        assert_eq!(bare_feat.trim(), run::text(&a, &["rev-parse", "feat"]).trim());
         let _ = std::fs::remove_dir_all(&base);
     }
 
