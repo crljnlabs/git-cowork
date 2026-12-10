@@ -97,12 +97,24 @@ impl HistoryView {
         };
         let remotes = self.repo.remote_names.clone();
         let label = if force { "Force push" } else { tr("Push") };
-        let Some(upstream) = st.upstream.clone() else {
+        // Linux: a branch of the same name on the remote is where the branch
+        // goes, without asking, and it follows that one from now on. A branch
+        // made from origin/development that was pushed as origin/<name>
+        // once still follows origin/development, and the question came back
+        // on every push (and lost the force of a Force Push).
+        let upstream = st.upstream.clone();
+        let remote_of_upstream = upstream.as_ref().and_then(|u| remote::split_remote(u, &remotes)).map(|(r, _)| r.to_string());
+        let same_name = remote_of_upstream.or_else(|| self.default_remote()).filter(|r| self.repo.remotes.contains(&format!("{r}/{branch}")));
+        let Some(upstream) = upstream else {
+            if let Some(r) = same_name {
+                self.push_as(branch, r, force, window, cx);
+                return;
+            }
             // Ask where to push first (like GitKraken); without a remote, add one.
             let kind = if remotes.is_empty() {
                 super::sheets::SheetKind::AddRemote { then_push: Some(branch) }
             } else {
-                super::sheets::SheetKind::PushTarget { branch }
+                super::sheets::SheetKind::PushTarget { branch, force, other: false }
             };
             self.open_sheet(kind, window, cx);
             return;
@@ -110,46 +122,52 @@ impl HistoryView {
         if let Some((remote, upstream_branch)) = remote::split_remote(&upstream, &remotes)
             && upstream_branch != branch
         {
-            let (remote, upstream_branch) = (remote.to_string(), upstream_branch.to_string());
-            let (r2, b2) = (remote.clone(), branch.clone());
-            self.alert(
-                trf("Where should %@ go?", &[&branch]),
-                trf("%@ follows %@, a branch with another name. Push your commits there, or to a new branch %@/%@ that it follows from now on.", &[&branch, &upstream, &remote, &branch]),
-                None,
-                vec![
-                    AlertButton::cancel(tr("Cancel")),
-                    AlertButton::new(trf("Push to %@", &[&upstream]), Role::Normal, move |this, window, cx| {
-                        let spec = format!("refs/heads/{b2}:refs/heads/{upstream_branch}");
-                        this.run_git(
-                            label,
-                            Refresh::All,
-                            move |root| {
-                                let mut args = vec!["push"];
-                                if force {
-                                    args.push("--force-with-lease");
-                                }
-                                args.extend(["--end-of-options", r2.as_str(), spec.as_str()]);
-                                remote::perform(root, &args)
-                            },
-                            |_, _, _, _| {},
-                            window,
-                            cx,
-                        )
-                    }),
-                    AlertButton::new(trf("Push as %@/%@", &[&remote, &branch]), Role::Primary, move |this, window, cx| {
-                        this.run_git(label, Refresh::All, move |root| remote::push_to(root, &branch, &remote, &branch), |_, _, _, _| {}, window, cx)
-                    }),
-                ],
-                cx,
-            );
+            match same_name {
+                Some(r) => self.push_as(branch, r, force, window, cx),
+                None => {
+                    let remote = remote.to_string();
+                    self.ask_push_target(branch, upstream, remote, force, cx);
+                }
+            }
             return;
         }
         self.run_git(label, Refresh::All, move |root| remote::push(root, force), |_, _, _, _| {}, window, cx);
     }
 
+    /// Pushes `branch` to `remote`/`branch` (with lease when `force`), which
+    /// it follows from now on.
+    fn push_as(&mut self, branch: String, remote: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let label = if force { "Force push" } else { tr("Push") };
+        self.run_git(label, Refresh::All, move |root| remote::push_to_with(root, &branch, &remote, &branch, force), |_, _, _, _| {}, window, cx);
+    }
+
+    /// RepoActions.askPushTarget: the branch follows a remote branch with
+    /// another name, and none of its own name is there. The new branch is
+    /// the default. Linux: "Other…" instead of "Push to <upstream>" opens a
+    /// field for any branch on the remote, or a new name.
+    pub(super) fn ask_push_target(&mut self, branch: String, upstream: String, remote: String, force: bool, cx: &mut Context<Self>) {
+        let (b1, b2, r2) = (branch.clone(), branch.clone(), remote.clone());
+        self.alert(
+            trf("Where should %@ go?", &[&branch]),
+            trf("%@ follows %@, a branch with another name. Push your commits to a new branch %@/%@ that it follows from now on, or pick another one.", &[&branch, &upstream, &remote, &branch]),
+            None,
+            vec![
+                AlertButton::cancel(tr("Cancel")),
+                AlertButton::new(tr("Other…"), Role::Normal, move |this, window, cx| {
+                    this.open_sheet(super::sheets::SheetKind::PushTarget { branch: b1, force, other: true }, window, cx)
+                }),
+                AlertButton::new(trf("Push as %@/%@", &[&remote, &branch]), Role::Primary, move |this, window, cx| this.push_as(b2, r2, force, window, cx)),
+            ],
+            cx,
+        );
+    }
+
     pub(super) fn confirm_force_push(&mut self, cx: &mut Context<Self>) {
         let branch = self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into());
-        let upstream = self.repo.status.upstream.clone().unwrap_or_else(|| tr("the remote branch").into());
+        // Where push(true) goes: a branch of the same name before an
+        // upstream with another name.
+        let same_name = self.repo.status.upstream.as_ref().and_then(|u| remote::split_remote(u, &self.repo.remote_names)).map(|(r, _)| r.to_string()).or_else(|| self.default_remote()).map(|r| format!("{r}/{branch}")).filter(|n| self.repo.remotes.contains(n));
+        let upstream = same_name.or_else(|| self.repo.status.upstream.clone()).unwrap_or_else(|| tr("the remote branch").into());
         self.ask(
             trf("Force push %@?", &[&branch]),
             trf("This replaces %@ on the server with your %@. Commits there that you don't have are removed for everyone. --force-with-lease refuses if somebody pushed since your last fetch.", &[&upstream, &branch]),
@@ -249,7 +267,22 @@ impl HistoryView {
         };
         let failure = GitFailure::classify(&raw);
         let untracked = matches!(failure, GitFailure::UntrackedOverwritten { .. });
+        let older_versions_at = if matches!(failure, GitFailure::PushRejected) && raw.contains("non-fast-forward") {
+            remote::push_destination(&args).or_else(|| self.repo.status.upstream.clone()).filter(|t| remote::only_older_versions(&self.repo.path, &branch, t))
+        } else {
+            None
+        };
         match failure {
+            // Linux: after a rebase or amend the server has only the old
+            // versions of the branch's commits. "Pull first" was the wrong
+            // advice then: it brings the old ones back next to the new.
+            // Only for "non-fast-forward": the server's commits are here.
+            GitFailure::PushRejected if older_versions_at.is_some() => {
+                let target = older_versions_at.clone().unwrap_or_default();
+                title = tr("The server has older versions of your commits").into();
+                message = trf("%@ on the server still has your commits from before a rebase or an amend. Your branch has all of them in their newer form, so nothing is lost: Force Push replaces them. Pulling would bring the old ones back next to the new.", &[&target]);
+                actions.push(AlertButton::new(tr("Force Push…"), Role::Primary, |this, _, cx| this.confirm_force_push(cx)));
+            }
             GitFailure::PushRejected => {
                 title = tr("The remote has commits you don't have yet").into();
                 message = trf("Someone pushed to %@ since your last pull, so git won't push over it. Pull first, then push. Force pushing would overwrite their commits on the server.", &[&self.repo.status.upstream.clone().unwrap_or(branch.clone())]);

@@ -124,8 +124,55 @@ pub fn push(root: &Path, force: bool) -> Result<(), GitError> {
 
 /// Pushes `branch` to `remote` as `remote_branch` and tracks it.
 pub fn push_to(root: &Path, branch: &str, remote: &str, remote_branch: &str) -> Result<(), GitError> {
+    push_to_with(root, branch, remote, remote_branch, false)
+}
+
+/// push_to, optionally with lease: a force push to a chosen branch.
+pub fn push_to_with(root: &Path, branch: &str, remote: &str, remote_branch: &str, force: bool) -> Result<(), GitError> {
     let spec = format!("refs/heads/{branch}:refs/heads/{remote_branch}");
-    perform(root, &["push", "-u", "--end-of-options", remote, &spec])
+    let mut args = vec!["push", "-u"];
+    if force {
+        args.push("--force-with-lease");
+    }
+    args.extend(["--end-of-options", remote, spec.as_str()]);
+    perform(root, &args)
+}
+
+/// Where a push went: `remote/branch` of its refspec, None for a plain
+/// `git push` (its upstream).
+pub fn push_destination(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|a| a == "--end-of-options")?;
+    let remote = args.get(at + 1)?;
+    let dest = args.get(at + 2)?.split_once(':')?.1;
+    Some(format!("{remote}/{}", dest.strip_prefix("refs/heads/").unwrap_or(dest)))
+}
+
+/// Whether every commit `target` has and `branch` doesn't is an older
+/// version of one of `branch`'s own: same author, author time and subject,
+/// as a rebase or an amend leaves them. Then the server only has the
+/// commits from before the rewrite, and a force push loses nothing. (Not
+/// by patch: a rebase that had to resolve a conflict changes it.)
+pub fn only_older_versions(root: &Path, branch: &str, target: &str) -> bool {
+    let keys = |range: String| -> Vec<String> { run::text(root, &["log", "--format=%ae%x1f%at%x1f%s", &range]).lines().map(str::to_string).collect() };
+    let theirs = keys(format!("{branch}..{target}"));
+    if theirs.is_empty() {
+        return false;
+    }
+    let ours: std::collections::HashSet<String> = keys(format!("{target}..{branch}")).into_iter().collect();
+    theirs.iter().all(|k| ours.contains(k))
+}
+
+/// The push sheet's suggestions from `remote_branches` ("origin/main"):
+/// the branches on `remote` whose name contains `typed` (case ignored),
+/// the `first` ones ahead, then those starting with it, else in the
+/// list's order; at most `limit`.
+pub fn push_suggestions(remote_branches: &[String], remote: &str, typed: &str, first: &[&str], limit: usize) -> Vec<String> {
+    let prefix = format!("{remote}/");
+    let q = typed.trim().to_lowercase();
+    let mut names: Vec<&str> =
+        remote_branches.iter().filter_map(|r| r.strip_prefix(&prefix)).filter(|n| *n != "HEAD" && n.to_lowercase().contains(&q)).collect();
+    names.sort_by_key(|n| (first.iter().position(|f| f == n).unwrap_or(usize::MAX), !n.to_lowercase().starts_with(&q)));
+    names.into_iter().take(limit).map(str::to_string).collect()
 }
 
 pub fn remote_names(root: &Path) -> Vec<String> {
@@ -137,6 +184,71 @@ pub use crate::names::split_remote;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggests_branches_on_the_remote() {
+        let r: Vec<String> = ["origin/development", "origin/feat/analysis", "origin/main", "up/feat/x", "origin/fix/Analysis-2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(push_suggestions(&r, "origin", "", &[], 10), ["development", "feat/analysis", "main", "fix/Analysis-2"]);
+        assert_eq!(push_suggestions(&r, "origin", "", &["main"], 2), ["main", "development"]);
+        // Starting with what was typed first, case ignored.
+        assert_eq!(push_suggestions(&r, "origin", "ANA", &[], 10), ["feat/analysis", "fix/Analysis-2"]);
+        assert_eq!(push_suggestions(&r, "origin", "fix", &[], 10), ["fix/Analysis-2"]);
+        assert_eq!(push_suggestions(&r, "up", "", &[], 10), ["feat/x"]);
+    }
+
+    #[test]
+    fn push_destination_from_the_refspec() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(push_destination(&a(&["push", "-u", "--force-with-lease", "--end-of-options", "origin", "refs/heads/a:refs/heads/feat/b"])).as_deref(), Some("origin/feat/b"));
+        assert_eq!(push_destination(&a(&["push", "--force-with-lease"])), None);
+    }
+
+    /// A branch rebased onto a newer main: the server has only the old
+    /// versions of its commits. Not when someone else pushed one more.
+    #[test]
+    fn a_rebased_branch_leaves_only_older_versions_on_the_server() {
+        let base = std::env::temp_dir().join(format!("gc-rewrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (bare, a, b) = (base.join("bare.git"), base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&base).unwrap();
+        let g = |dir: &Path, args: &[&str]| run::run(dir, args, None).unwrap();
+        g(&base, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        for d in [&a, &b] {
+            g(&base, &["clone", "-q", bare.to_str().unwrap(), d.to_str().unwrap()]);
+            for (k, v) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")] {
+                g(d, &["config", k, v]);
+            }
+        }
+        let commit = |d: &Path, file: &str, text: &str, msg: &str| {
+            std::fs::write(d.join(file), text).unwrap();
+            g(d, &["add", "."]);
+            g(d, &["commit", "-qm", msg]);
+        };
+        commit(&a, "x.txt", "1\n", "one");
+        g(&a, &["push", "-q", "origin", "main"]);
+        g(&a, &["switch", "-q", "-c", "feat"]);
+        commit(&a, "f.txt", "f\n", "feat one");
+        commit(&a, "f.txt", "f2\n", "feat two");
+        g(&a, &["push", "-q", "-u", "origin", "feat"]);
+        g(&a, &["switch", "-q", "main"]);
+        commit(&a, "x.txt", "2\n", "main two");
+        g(&a, &["push", "-q", "origin", "main"]);
+        g(&a, &["switch", "-q", "feat"]);
+        g(&a, &["rebase", "-q", "main"]);
+        // The push is refused; the server has only the old two.
+        assert!(push(&a, false).is_err());
+        assert!(only_older_versions(&a, "feat", "origin/feat"));
+        // Nothing to bring in: no.
+        assert!(!only_older_versions(&a, "main", "origin/main"));
+        // Someone adds a commit of their own on the server: no.
+        g(&b, &["fetch", "-q"]);
+        g(&b, &["switch", "-q", "feat"]);
+        commit(&b, "g.txt", "g\n", "their commit");
+        g(&b, &["push", "-q", "origin", "feat"]);
+        g(&a, &["fetch", "-q"]);
+        assert!(!only_older_versions(&a, "feat", "origin/feat"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn pull_fast_forwards_from_a_bare_remote() {

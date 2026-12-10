@@ -30,7 +30,9 @@ pub enum SheetKind {
     RenameBranch(String),
     AddWorktree { base: Option<String> },
     Stash,
-    PushTarget { branch: String },
+    /// Where a branch goes: one without an upstream, or "Other…" in
+    /// "Where should … go?" (`other`). `force`: a Force Push asked for it.
+    PushTarget { branch: String, force: bool, other: bool },
     AddRemote { then_push: Option<String> },
     /// EditRemoteSheet: rename a remote and/or change its URL.
     EditRemote { old: String, old_url: String },
@@ -111,6 +113,47 @@ impl HistoryView {
         self.repo.worktrees.iter().find(|w| w.is_main).map(|w| w.path.clone()).unwrap_or_else(|| self.repo.path.clone())
     }
 
+    /// Linux: under the push sheet's name field while it has the focus, the
+    /// branches on `remote` that match what is typed, ten at most; at once
+    /// when the field is empty, so it reads as a search. The upstream and a
+    /// branch of the same name come first. A click fills the field in.
+    fn push_suggestions(&self, remote: &str, s: &Sheet, branch: &str, window: &Window, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let typed = s.value(0, cx);
+        let upstream = self.repo.status.upstream.clone().unwrap_or_default();
+        let upstream_branch = upstream.strip_prefix(&format!("{remote}/")).unwrap_or("").to_string();
+        let names = remote::push_suggestions(&self.repo.remotes, remote, &typed, &[upstream_branch.as_str(), branch], 10);
+        // Just what was typed (picked): nothing more to offer.
+        if names.is_empty() || names.len() == 1 && names[0] == typed {
+            return None;
+        }
+        let _ = window;
+        let input = s.inputs[0].clone();
+        let mut list = div().flex().flex_col().py(px(2.)).rounded(px(6.)).bg(p.control).border_1().border_color(p.separator);
+        for (i, name) in names.into_iter().enumerate() {
+            let (input, value) = (input.clone(), name.clone());
+            list = list.child(
+                div()
+                    .id(("push-suggestion", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(p.hover))
+                    .child(icon("git-branch", 11., p.secondary))
+                    .child(text(format!("{remote}/{name}"), 12., p.text).min_w_0().truncate())
+                    // Mouse down: the field keeps its focus (a click would blur it first).
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, window, cx| {
+                        cx.stop_propagation();
+                        input.update(cx, |st, cx| st.set_value(value.clone(), window, cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(list)
+    }
+
     pub(super) fn default_remote(&self) -> Option<String> {
         let r = &self.repo.remote_names;
         r.iter().find(|n| *n == "origin").or(r.first()).cloned()
@@ -132,9 +175,10 @@ impl HistoryView {
             SheetKind::Stash => vec![field(tr("Message (optional)"), "", window, cx)],
             // "Use for all repositories" starts on.
             SheetKind::Identity => vec![field(tr("Name"), &full_user_name(), window, cx), field(tr("Email"), "", window, cx)],
-            SheetKind::PushTarget { branch } => {
+            SheetKind::PushTarget { branch, other, .. } => {
                 pick = self.default_remote().unwrap_or_else(|| "origin".into());
-                vec![field(tr("Branch name"), branch, window, cx)]
+                // "Other…": empty, so the field lists the remote's branches.
+                vec![field(tr("Branch name"), if *other { "" } else { branch }, window, cx)]
             }
             SheetKind::AddRemote { .. } => {
                 let free = ["origin", "upstream"].into_iter().find(|n| !self.repo.remote_names.iter().any(|r| r == n)).unwrap_or("");
@@ -629,9 +673,10 @@ impl HistoryView {
                     cx,
                 )
             }
-            SheetKind::PushTarget { branch } => {
+            SheetKind::PushTarget { branch, force, .. } => {
                 let remote = s.pick.clone();
-                self.run_sheet(tr("Push"), move |root| remote::push_to(root, &branch, &remote, &v0), |_, _, _| {}, window, cx)
+                let label = if force { "Force push" } else { tr("Push") };
+                self.run_sheet(label, move |root| remote::push_to_with(root, &branch, &remote, &v0, force), |_, _, _| {}, window, cx)
             }
             SheetKind::AddRemote { then_push } => {
                 let url = v1.trim().to_string();
@@ -920,11 +965,18 @@ impl HistoryView {
                 body = body.child(field(&s.inputs[0], p)).child(small(tr("Stashes all changes, including new files, and leaves a clean working copy.").into()));
                 (tr("Stash Changes").into(), tr("Stash"))
             }
-            SheetKind::PushTarget { branch } => {
+            SheetKind::PushTarget { branch, force, other } => {
                 let remote = s.pick.clone();
                 let exists = self.repo.remotes.contains(&format!("{remote}/{}", s.value(0, cx)));
+                let focused = s.inputs[0].focus_handle(cx).is_focused(window);
+                let intro = if *other {
+                    trf("Pick a branch on the remote or type a new name. %@ follows it from now on.", &[&branch])
+                } else {
+                    trf("%@ isn't on a remote yet. Where should it push to and pull from?", &[&branch])
+                };
+                let suggestions = focused.then(|| self.push_suggestions(&remote, s, branch, window, p, cx)).flatten();
                 body = body
-                    .child(small(trf("%@ isn't on a remote yet. Where should it push to and pull from?", &[&branch])))
+                    .child(small(intro))
                     .child(
                         div()
                             .flex()
@@ -952,10 +1004,11 @@ impl HistoryView {
                             .child(text("/", 13., p.secondary))
                             .child(div().flex_1().child(field(&s.inputs[0], p))),
                     )
+                    .children(suggestions)
                     .when(exists, |d| {
                         d.child(small(trf("%@/%@ already exists; the push adds your commits to it if it can.", &[&remote, &s.value(0, cx)])))
                     });
-                (trf("Push %@", &[&branch]), tr("Push"))
+                (trf("Push %@", &[&branch]), if *force { tr("Force Push") } else { tr("Push") })
             }
             SheetKind::AddRemote { then_push } => {
                 let first = self.repo.remote_names.is_empty();
