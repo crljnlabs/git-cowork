@@ -32,6 +32,7 @@ pub fn message_card(subject: String, body: Option<String>, p: &Palette) -> State
 /// AuthorBlock: avatar with initials, name, "parent: abc1234" (or the
 /// parents of a merge), "authored …" and, when someone else committed it,
 /// "committed by …". The name and dates show the author's email on hover.
+/// Linux addition: the author's profile picture over the initials.
 pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<String>, parents: Option<AnyElement>, p: &Palette) -> Div {
     let avatar_c = theme::person(email);
     // HStack(alignment: .top, spacing: Space.m), InspectorStyle.avatarSize 40.
@@ -39,7 +40,7 @@ pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<Stri
         .flex()
         .items_start()
         .gap(px(8.))
-        .child(
+        .child(crate::avatars::over(
             div()
                 .size(px(40.))
                 .flex_none()
@@ -49,7 +50,9 @@ pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<Stri
                 .items_center()
                 .justify_center()
                 .child(text(git::initials(name), 16., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD)),
-        )
+            email,
+            40.,
+        ))
         .child(
             div()
                 .id("author-names")
@@ -80,7 +83,7 @@ pub fn co_author_list(authors: &[git_cowork_core::commit_text::CoAuthor], p: &Pa
                 .items_center()
                 .gap(px(4.))
                 .tooltip(super::help::help(a.email.clone(), p.dark))
-                .child(
+                .child(crate::avatars::over(
                     div()
                         .size(px(18.))
                         .flex_none()
@@ -90,7 +93,9 @@ pub fn co_author_list(authors: &[git_cowork_core::commit_text::CoAuthor], p: &Pa
                         .items_center()
                         .justify_center()
                         .child(text(git::initials(&a.name), 8., theme::readable_text(c)).font_weight(FontWeight::SEMIBOLD)),
-                )
+                    &a.email,
+                    18.,
+                ))
                 .child(text(a.name.clone(), 11., p.text).whitespace_nowrap())
         })),
     )

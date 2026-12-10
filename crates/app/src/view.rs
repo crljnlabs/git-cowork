@@ -1340,6 +1340,48 @@ impl HistoryView {
         if allowed || !signed_in {
             host::HostStatus::refresh(&status, self.commits_with_ci(), force, cx);
         }
+        self.look_up_avatars(cx);
+    }
+
+    /// Linux addition: where to look up profile pictures (avatars.rs): the
+    /// default remote's repository on its host, with the account it uses
+    /// there. None for sample data and hosts without pictures.
+    fn avatar_place(&self, cx: &App) -> Option<(git_cowork_core::host::avatars::Place, Option<git_cowork_core::host::HostAccount>)> {
+        let s = self.host.as_ref()?.read(cx);
+        if s.demo {
+            return None;
+        }
+        let host = s.account.as_ref().map(|a| a.host.clone()).unwrap_or_else(|| s.links.host.to_lowercase());
+        let place = git_cowork_core::host::avatars::Place::new(s.links.kind?, &host, &s.links.path);
+        place.has_pictures().then(|| (place, s.account.clone()))
+    }
+
+    /// The pictures of `people`, looked up in the background when due.
+    pub(super) fn look_up_people(&self, people: Vec<crate::avatars::Person>, cx: &mut App) {
+        let Some((place, account)) = self.avatar_place(cx) else { return };
+        // As for pull requests: no network in snapshots and tests.
+        let network = cowork::sync_enabled() || std::env::var_os("GIT_COWORK_ALLOW_HOST").is_some();
+        crate::avatars::look_up(place, account, people, network, cx);
+    }
+
+    /// The pictures of everyone the window shows: the history's authors
+    /// (newest first, each with a commit of theirs), the team and me. Cheap
+    /// once they're known: each person is looked at once an hour at most.
+    pub(super) fn look_up_avatars(&self, cx: &mut App) {
+        use crate::avatars::Person;
+        let mut seen = std::collections::HashSet::new();
+        let mut people = Vec::new();
+        for c in &self.repo.commits {
+            if seen.insert(c.email.as_str()) {
+                people.push(Person::new(&c.email, Some(&c.id)));
+                if people.len() >= 500 {
+                    break;
+                }
+            }
+        }
+        people.extend(self.cowork.snapshot.team.iter().map(|m| Person::new(&m.email, None)));
+        people.push(Person::new(&self.cowork.me.email, None));
+        self.look_up_people(people, cx);
     }
 
     /// StatusBar.RepoAccountPicker: which account this repository uses, for
@@ -3286,6 +3328,19 @@ impl HistoryView {
                 .text_color(alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1. }))
                 .child(git::initials(&commit.author))
         });
+        // Linux addition: the author's profile picture inside the ring, over
+        // the initials. Dimmed rows wash it toward the background, as
+        // `faded` does the node's color.
+        let picture = (!merge).then(|| crate::avatars::picture(&commit.email)).flatten().map(|path| {
+            let d = g::NODE - 2. * g::NODE_RING;
+            div()
+                .absolute()
+                .left(px(node_x - d / 2.))
+                .top(px(mid - d / 2.))
+                .size(px(d))
+                .child(img(path).size_full().rounded_full().object_fit(ObjectFit::Cover))
+                .when(dimmed, |e| e.child(div().absolute().top_0().left_0().size_full().rounded_full().bg(alpha(p.content, 1. - g::DIMMED))))
+        });
 
         let text_c = if let Some(c) = on_band {
             c
@@ -3422,6 +3477,7 @@ impl HistoryView {
                 )
             })
             .children(initials)
+            .children(picture)
             .into_any_element()
     }
 
@@ -3747,6 +3803,9 @@ impl HistoryView {
             .filter(|(name, email, _)| *name != c.author || *email != c.email)
             .map(|(name, _, stamp)| trf("committed by %@, %@", &[name, stamp]));
         let author = parts::author_block(&c.author, &c.email, &c.stamp, committed, self.parent_links(&c.parents.clone(), p, cx), p);
+        if !co_authors.is_empty() {
+            self.look_up_people(co_authors.iter().map(|a| crate::avatars::Person::new(&a.email, None)).collect(), cx);
+        }
         let co_authors = (!co_authors.is_empty()).then(|| parts::co_author_list(&co_authors, p));
 
         // CommitPanel: a RefBadge per ref (refsByCommit, the local branch

@@ -2,6 +2,7 @@
 //! git CLI, the commit graph layout, and (later) the shared tasks and reviews
 //! on refs/cowork/main. Mirrors GitCoworkCore of the Mac app.
 
+pub mod avatar_cache;
 pub mod cowork;
 pub mod dirs;
 pub mod branch;

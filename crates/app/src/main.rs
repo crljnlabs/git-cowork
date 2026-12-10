@@ -13,6 +13,7 @@ mod login_path;
 mod net;
 mod accounts;
 mod app_menu;
+mod avatars;
 mod credentials;
 mod ssh_keys;
 mod theme;

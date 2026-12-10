@@ -1991,6 +1991,7 @@ dependencies = [
  "chrono",
  "git-cowork-core",
  "gpui-kit",
+ "image",
  "notify",
  "serde_json",
 ]
