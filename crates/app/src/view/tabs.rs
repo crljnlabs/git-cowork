@@ -266,8 +266,8 @@ pub struct TabsView {
     clone: Option<(Entity<WelcomeView>, Subscription)>,
     /// Close Tab / Close Other Tabs, for the tab at this index.
     menu: Option<(usize, Point<Pixels>)>,
-    /// The ⋮ menu, open at this point.
-    app_menu: Option<Point<Pixels>>,
+    /// The ⋮ menu is open.
+    app_menu: bool,
     /// Scan Folder…: the sheet over the window.
     scan: Option<(Entity<super::scan::ScanSheet>, Subscription)>,
     title: String,
@@ -408,8 +408,7 @@ impl TabsView {
             hovered: None,
             clone: None,
             menu: None,
-            // Placed under the ⋮ button once the window's width is known.
-            app_menu: (std::env::var("GIT_COWORK_APP_BUTTON").as_deref() == Ok("open")).then(|| point(px(-1.), px(-1.))),
+            app_menu: std::env::var("GIT_COWORK_APP_BUTTON").as_deref() == Ok("open"),
             scan: None,
             title: String::new(),
             press: None,
@@ -1893,7 +1892,7 @@ impl TabsView {
     /// The ⋮ button at the end of the tab row (Linux, Windows).
     fn app_button(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hover_fill = if p.dark { theme::white(1., 0.07) } else { theme::white(0., 0.07) };
-        let open = self.app_menu.is_some();
+        let open = self.app_menu;
         div()
             .id("app-menu")
             .flex_none()
@@ -1912,8 +1911,8 @@ impl TabsView {
             // A click, not a window move (frame::title_bar).
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(icon("ellipsis-vertical", 14., p.text))
-            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                this.app_menu = if this.app_menu.is_some() { None } else { Some(e.position()) };
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.app_menu = !this.app_menu;
                 cx.notify();
             }))
     }
@@ -1939,7 +1938,7 @@ impl TabsView {
         // Runs `action` as if its shortcut was pressed, then closes the menu.
         let run = |action: Box<dyn Action>| {
             cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.app_menu = None;
+                this.app_menu = false;
                 window.dispatch_action(action.boxed_clone(), cx);
                 cx.notify();
             })
@@ -1982,7 +1981,7 @@ impl TabsView {
             .left_0()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.app_menu = None;
+                this.app_menu = false;
                 cx.notify();
             }))
             .child(deferred(anchored().anchor(Anchor::TopRight).position(at).child(card)))
@@ -2101,9 +2100,11 @@ impl Render for TabsView {
             Some(Content::Unloaded(_)) | None => div().size_full().bg(p.content).into_any_element(),
         };
         let menu = self.menu.map(|(ix, at)| self.tab_menu(ix, at, &p, cx));
-        let app_menu = self.app_menu.map(|at| {
-            let at = if at.x < px(0.) { point(window.viewport_size().width - px(12.), px(TAB_HEIGHT + 8.)) } else { at };
-            self.app_menu_card(at, &p, cx)
+        // Under the ⋮ button, its right edge on the button's.
+        let app_menu = self.app_menu.then(|| {
+            let right = window.viewport_size().width - px(super::frame::right_end(window, cx) + 4.);
+            let below = super::frame::top_inset(window) + crate::theme::metrics::TABBAR + 2.;
+            self.app_menu_card(point(right, px(below)), &p, cx)
         });
         let editor = self.group_editor(&p, cx);
         let clone = self.clone.as_ref().map(|(v, _)| v.clone());
