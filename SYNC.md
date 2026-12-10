@@ -1,5 +1,10 @@
 # Sync with the Mac app
 
+The Mac app is being phased out, and its submodule was removed on
+2026-12-10. This file records what was ported up to then; paths like
+`git-cowork/…` and `Sources/…` are in
+[michael-smao/git-cowork](https://github.com/michael-smao/git-cowork).
+
 **Last compared:** `729bdd4` — Release v0.11.0 (#57–#62 were ported on main on 2026-12-08/09 before the submodule was moved: 00418a5, eba644f, c296429, af333fa, e48ce13, 3953f48)
 
 Areas follow the Features table of `git-cowork/README.md`.

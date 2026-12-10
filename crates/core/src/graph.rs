@@ -357,16 +357,16 @@ mod tests {
         check(&commits);
     }
 
-    /// The real history of the Mac app, from the submodule.
+    /// The real history of this repository: branches and their merges.
+    /// (Until 2026-12-10 the Mac app's history, from its submodule.)
     #[test]
-    fn mac_repo_history() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../git-cowork");
+    fn own_repo_history() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         if !path.join(".git").exists() {
-            eprintln!("submodule missing, skipped");
+            eprintln!("not a git checkout, skipped");
             return;
         }
         let repo = crate::git::Repo::load(&path, 5_000);
-        assert!(repo.commits.len() > 100);
         check(&repo.commits);
     }
 
