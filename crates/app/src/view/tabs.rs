@@ -192,6 +192,53 @@ struct GroupEditor {
 }
 
 const STEP_ASIDE: f32 = 0.2;
+/// Seconds the tabs take to widen once the mouse leaves the row.
+const WIDEN: f32 = 0.18;
+
+/// Linux, as in Chrome: while the mouse is over the tab row, closing a tab
+/// or collapsing a group doesn't widen the others, so the next tab slides
+/// under the mouse instead of everything moving; they take the room once
+/// the mouse leaves the row. Narrower (a new tab, a group opened, a
+/// smaller window) at once, or the row would overflow.
+#[derive(Default)]
+struct WidthHold {
+    /// The tab width kept while the mouse is over the row.
+    held: Option<f32>,
+    /// The mouse left the row: the tabs widen from this width since then.
+    widen: Option<(f32, std::time::Instant)>,
+}
+
+impl WidthHold {
+    /// The tab width now, for the width that fits; true while it eases.
+    fn width(&mut self, in_strip: bool, fit: f32, now: std::time::Instant) -> (f32, bool) {
+        if in_strip {
+            // Back over the row while they widen: held where they are.
+            let shown = self.held.or_else(|| self.eased(fit, now)).unwrap_or(fit);
+            self.held = Some(shown.min(fit));
+            self.widen = None;
+            return (shown.min(fit), false);
+        }
+        if let Some(from) = self.held.take()
+            && from < fit
+        {
+            self.widen = Some((from, now));
+        }
+        match self.eased(fit, now) {
+            Some(w) => (w, true),
+            None => {
+                self.widen = None;
+                (fit, false)
+            }
+        }
+    }
+
+    /// The width on the way to `fit`, None once there.
+    fn eased(&self, fit: f32, now: std::time::Instant) -> Option<f32> {
+        let (from, since) = self.widen?;
+        let t = (now.saturating_duration_since(since).as_secs_f32() / WIDEN).min(1.);
+        (t < 1. && from < fit).then(|| from + (fit - from) * (1. - (1. - t).powi(3)))
+    }
+}
 
 pub struct TabsView {
     tabs: Vec<Tab>,
@@ -210,6 +257,9 @@ pub struct TabsView {
     drag: Option<TabDrag>,
     /// Tab width plus spacing, as last laid out.
     stride: f32,
+    /// The mouse is over the tab row (or drags a tab).
+    in_strip: bool,
+    hold: WidthHold,
     /// Each tab's leading x in the row, as last laid out (labels take room too).
     slots: Vec<f32>,
     /// This window's tab groups (a group belongs to one window).
@@ -344,6 +394,8 @@ impl TabsView {
             press: None,
             drag: None,
             stride: 0.,
+            in_strip: false,
+            hold: WidthHold::default(),
             slots: vec![],
             groups: vec![],
             editor: None,
@@ -1866,7 +1918,19 @@ impl Render for TabsView {
             .iter()
             .map(|g| (g.id.clone(), Self::label_width(g, window)))
             .collect();
-        let tab_w = self.tab_width(width, &labels);
+        // A missed leave (let go of a dragged tab below the row): the
+        // mouse is no longer over it.
+        if self.in_strip
+            && self.drag.is_none()
+            && f32::from(window.mouse_position().y) > super::frame::top_inset(window) + STRIP
+        {
+            self.in_strip = false;
+        }
+        let fit = self.tab_width(width, &labels);
+        let (tab_w, easing) = self.hold.width(self.in_strip, fit, std::time::Instant::now());
+        if easing {
+            window.request_animation_frame();
+        }
         self.stride = tab_w + SPACING;
         let label_width = |id: &str| {
             labels
@@ -1922,6 +1986,20 @@ impl Render for TabsView {
                 .flex_none()
                 .flex()
                 .h(px(STRIP))
+                // GPUI reports a drag as leaving: the row stays held then.
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    if *h != this.in_strip && (*h || !cx.has_active_drag()) {
+                        this.in_strip = *h;
+                        cx.notify();
+                    }
+                }))
+                // Out of the window at the top: no hover change comes.
+                .on_mouse_exit(cx.listener(|this, _, _, cx| {
+                    if this.in_strip && !cx.has_active_drag() {
+                        this.in_strip = false;
+                        cx.notify();
+                    }
+                }))
                 .bg(p.toolbar)
                 .children(super::frame::window_buttons(true, &p, window, cx))
                 .child(
@@ -2067,5 +2145,40 @@ pub fn open_welcome_window(force_dark: Option<bool>, window_size: (f32, f32), cx
     let options = window_options("git-cowork", window_size, cx);
     if let Err(e) = open_window(options, cx, move |window, cx| cx.new(|cx| TabsView::with_welcome(force_dark, window, cx))) {
         eprintln!("could not open a window: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WidthHold;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn tabs_keep_their_width_until_the_mouse_leaves() {
+        let mut h = WidthHold::default();
+        let t0 = Instant::now();
+        // Mouse over the row: a tab closes, the width that fits grows; held.
+        assert_eq!(h.width(true, 120., t0), (120., false));
+        assert_eq!(h.width(true, 150., t0), (120., false));
+        // A new tab: narrower at once, and held at that.
+        assert_eq!(h.width(true, 100., t0), (100., false));
+        assert_eq!(h.width(true, 150., t0), (100., false));
+        // The mouse leaves: eases from 100 to 150.
+        assert_eq!(h.width(false, 150., t0), (100., true));
+        let (mid, easing) = h.width(false, 150., t0 + Duration::from_millis(90));
+        assert!(easing && mid > 100. && mid < 150., "{mid}");
+        assert_eq!(h.width(false, 150., t0 + Duration::from_millis(200)), (150., false));
+        assert_eq!(h.width(false, 160., t0 + Duration::from_millis(300)), (160., false));
+        // Back over the row while easing: held where it is.
+        let mut h = WidthHold::default();
+        h.width(true, 100., t0);
+        h.width(false, 150., t0);
+        let (w, _) = h.width(true, 150., t0 + Duration::from_millis(90));
+        assert!(w > 100. && w < 150., "{w}");
+        assert_eq!(h.width(true, 150., t0 + Duration::from_millis(500)), (w, false));
+        // Without the mouse: the width that fits, no easing.
+        let mut h = WidthHold::default();
+        assert_eq!(h.width(false, 120., t0), (120., false));
+        assert_eq!(h.width(false, 80., t0), (80., false));
     }
 }

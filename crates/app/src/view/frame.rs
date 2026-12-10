@@ -106,6 +106,11 @@ pub fn horizontal_inset(window: &Window) -> f32 {
     client(window).map(|t| insets(&t)).map(|e| e.left + e.right).unwrap_or(0.)
 }
 
+/// The height the frame takes above the window's content.
+pub fn top_inset(window: &Window) -> f32 {
+    client(window).map(|t| insets(&t).top).unwrap_or(0.)
+}
+
 /// Wraps a window's content in its frame. The element ids stay the same
 /// with and without one, so state keyed by them survives a change.
 pub fn frame(content: AnyElement, p: &Palette, window: &mut Window) -> AnyElement {
