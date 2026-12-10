@@ -2218,7 +2218,11 @@ impl Render for TabsView {
 /// window that wouldn't fit with it starts maximized (GNOME does that on
 /// its own).
 fn initial_bounds(window_size: (f32, f32), cx: &App) -> WindowBounds {
-    let wanted = size(px(window_size.0), px(window_size.1));
+    // Never below the minimum: AppKit and the Linux desktops keep a window
+    // from being dragged smaller, not from opening smaller (--window 600x400
+    // opened at 600×400, the welcome page cut off on the left).
+    let min = super::window_min_size();
+    let wanted = size(px(window_size.0).max(min.width), px(window_size.1).max(min.height));
     let bounds = Bounds::centered(None, wanted, cx);
     if cfg!(windows)
         && let Some(screen) = cx.primary_display().map(|d| d.visible_bounds())
