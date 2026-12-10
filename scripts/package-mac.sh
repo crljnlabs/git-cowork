@@ -5,6 +5,7 @@
 #
 #   scripts/package-mac.sh [VERSION] [OUTDIR] [--no-notarize] [--upload]
 #   -> OUTDIR/git-cowork-VERSION-macos-ARCH.dmg and .dmg.sha256
+#      (dist/git-cowork.app, built on the way, is removed again)
 #
 # VERSION defaults to crates/app/Cargo.toml's, OUTDIR to dist.
 #
@@ -82,6 +83,10 @@ fi
 
 VERSION="$version" scripts/build-mac-app.sh
 app="dist/git-cowork.app"
+# The .dmg carries the app. A copy left in dist shows in Spotlight as a
+# second git-cowork, and opening it starts this build instead of the
+# installed app.
+trap 'rm -rf "$app"' EXIT
 
 # Hardened runtime and Apple's timestamp: both required for notarization. The
 # app needs no entitlements: no JIT, no plug-ins, it only starts programs.
@@ -93,7 +98,7 @@ mkdir -p "$out"
 dmg="$out/git-cowork-$version-macos-$arch.dmg"
 say "Making $dmg"
 stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf "$stage" "$app"' EXIT
 cp -R "$app" "$stage/"
 # Drag the app onto this to install.
 ln -s /Applications "$stage/Applications"
