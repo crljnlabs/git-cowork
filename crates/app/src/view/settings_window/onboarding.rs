@@ -62,8 +62,13 @@ impl SettingsView {
         // A sheet belongs to the step it was opened from.
         self.token_sheet = None;
         self.browser_sheet = None;
-        // gh's sign-ins load once, in the background (gh asks each host).
-        if step == GITHUB && self.gh_installed && self.gh_sheet.is_none() {
+        // gh's sign-ins load in the background (gh asks each host): once,
+        // and again on coming back while gh had none (after gh auth login).
+        let reload = match self.gh_sheet.as_ref() {
+            None => true,
+            Some(g) => g.logins.as_ref().is_some_and(|l| l.is_empty()),
+        };
+        if step == GITHUB && self.gh_installed && reload {
             self.open_gh_sheet(window, cx);
         } else if step == SERVER {
             server.update(cx, |s, cx| s.focus(window, cx));
@@ -104,7 +109,7 @@ impl SettingsView {
             SERVER => self.server_step(o, f, p, cx),
             _ => settings_step(f, p),
         };
-        let dots = (0..STEPS).fold(div().flex().justify_center().gap(px(6.)), |d, i| d.child(div().size(px(6.)).rounded(px(3.)).bg(if i == step { p.accent } else { f.segment_divider })));
+        let dots = (0..STEPS).fold(div().flex().justify_center().gap(px(6.)), |d, i| d.child(div().size(px(6.)).rounded(px(3.)).bg(if i == step { p.accent } else { p.tertiary })));
         let footer = div()
             .flex_none()
             .flex()
@@ -144,7 +149,11 @@ impl SettingsView {
     /// also) browser sign-in or a token.
     fn github_step(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
         let gh = self.gh_list(p, cx);
-        let gh_ready = self.gh_sheet.as_ref().and_then(|g| g.logins.as_ref()).is_some_and(|l| !l.is_empty());
+        let logins = self.gh_sheet.as_ref().and_then(|g| g.logins.as_ref());
+        let gh_ready = logins.is_some_and(|l| !l.is_empty());
+        // gh answered with no sign-in it can use (or with an error).
+        let gh_none = logins.is_some_and(|l| l.is_empty());
+        let try_again = push_button("setup-gh-again", tr("Try Again"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_gh_sheet(window, cx)));
         let other = card(f)
             .child(option_row(
                 tr("Sign in with the browser"),
@@ -174,13 +183,21 @@ impl SettingsView {
                                 .flex_col()
                                 .gap(px(6.))
                                 .px(px(10.))
-                                .pt(px(10.))
-                                .child(text(tr("Use the GitHub CLI's login"), 13., p.text).font_weight(FontWeight::MEDIUM))
-                                .child(text(tr("gh is installed. Take over its sign-in with one click, nothing to type."), 11., p.secondary).line_height(px(14.)))
-                                .child(list),
+                                .py(px(10.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(text(tr("Use the GitHub CLI's login"), 13., p.text).font_weight(FontWeight::MEDIUM))
+                                        .child(div().flex_1())
+                                        .when(gh_none, |d| d.child(try_again)),
+                                )
+                                .when(!gh_none, |d| d.child(text(tr("gh is installed. Take over its sign-in with one click, nothing to type."), 11., p.secondary).line_height(px(14.))))
+                                .child(list)
+                                .children(self.gh_sheet.as_ref().and_then(|g| g.error.clone()).map(|e| text(e, 11., p.deleted).line_height(px(14.)))),
                         )
-                        .children(self.gh_sheet.as_ref().and_then(|g| g.error.clone()).map(|e| div().px(px(10.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
-                        .child(note(tr("git-cowork keeps no copy of the token: it asks gh for the current one each time. If you sign out of gh, sign out here too."), p)),
+                        .when(gh_ready, |d| d.child(separator(f)).child(note(tr("git-cowork keeps no copy of the token: it asks gh for the current one each time. If you sign out of gh, sign out here too."), p))),
                 )
             })
             .when(gh_ready, |d| d.child(div().px(px(10.)).child(text(tr("Or sign in another way:"), 11., p.secondary))))
