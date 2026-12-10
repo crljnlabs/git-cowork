@@ -46,8 +46,10 @@ impl Person {
     }
 }
 
-/// The pictures, by lower-cased email, with the host each came from.
-static PICTURES: LazyLock<RwLock<HashMap<String, (String, Arc<Path>)>>> = LazyLock::new(Default::default);
+/// Lower-cased email → the host the picture came from, and its file.
+type Pictures = HashMap<String, (String, Arc<Path>)>;
+
+static PICTURES: LazyLock<RwLock<Pictures>> = LazyLock::new(Default::default);
 
 #[derive(Default)]
 struct Book {
@@ -210,10 +212,11 @@ async fn run(place: Place, account: Option<HostAccount>, people: Vec<Person>, ne
     }
 
     // GitHub: the recent commits link many people in one call, and show
-    // whether the repository can be seen at all.
+    // whether the repository can be seen at all. For one or two people
+    // (a commit's co-authors) asking for them is cheaper.
     let mut known: HashMap<String, Option<String>> = HashMap::new();
     let mut visible = true;
-    if let Some(r) = av::recent_commits_request(&place, token.as_deref()) {
+    if let Some(r) = av::recent_commits_request(&place, token.as_deref()).filter(|_| due.len() > 2) {
         match bg.spawn(async move { crate::net::send(&r) }).await {
             Ok(resp) if limited(&resp) => {
                 pause(&host);

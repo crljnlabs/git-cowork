@@ -184,10 +184,10 @@ pub fn steps(place: &Place, email: &str, sha: Option<&str>, token: Option<&str>)
                 }
                 return out;
             }
-            if let Some(sha) = sha.filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
-                if let Some(url) = api_url(place.kind, &place.host, &place.path, &format!("/commits?sha={sha}&per_page=1")) {
-                    out.push(Step::Ask(ask(url, place, token), Reading::Commits));
-                }
+            if let Some(sha) = sha.filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                && let Some(url) = api_url(place.kind, &place.host, &place.path, &format!("/commits?sha={sha}&per_page=1"))
+            {
+                out.push(Step::Ask(ask(url, place, token), Reading::Commits));
             }
             if let Some(url) = api_url(place.kind, &place.host, &place.path, &format!("/commits?author={}&per_page=1", percent_encode(email))) {
                 out.push(Step::Ask(ask(url, place, token), Reading::Commits));
