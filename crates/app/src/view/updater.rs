@@ -199,6 +199,76 @@ fn remember_check() {
 }
 
 /// What the panel and the alert say above the command.
+/// Check for Updates… with no repository in front (a welcome tab, from the
+/// menu bar or the ⋮ menu): the same answers as a native dialog.
+pub fn check_and_prompt(cx: &mut App) {
+    /// What the dialog's first button does.
+    enum Then {
+        Nothing,
+        Copy(String),
+        Open(String),
+    }
+    let Some(window) = cx.active_window() else { return };
+    let updater = Updater::shared(cx);
+    let prompt = move |title: String, detail: String, answers: Vec<&'static str>, cx: &mut App| {
+        window
+            .update(cx, |_, window, cx| window.prompt(PromptLevel::Info, &title, Some(&detail), &answers, cx))
+            .ok()
+    };
+    if !updater.read(cx).can_update() {
+        prompt(
+            tr("Updates aren't available for this build").into(),
+            tr("Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork-linux folder.").into(),
+            vec![tr("OK")],
+            cx,
+        );
+        return;
+    }
+    let check = Updater::check(&updater, cx);
+    cx.spawn(async move |cx| {
+        let ok = check.await;
+        let asked = cx.update(|cx| {
+            let u = updater.read(cx);
+            let current = u.current.as_ref().map(ToString::to_string).unwrap_or_else(|| "?".into());
+            if !ok {
+                let error = u.error.clone().unwrap_or_default();
+                return prompt(tr("Couldn't check for updates").into(), error, vec![tr("OK")], cx).map(|a| (a, Then::Nothing));
+            }
+            let Some(r) = u.available.clone() else {
+                let detail = trf("git-cowork %@ is the newest version.", &[&current]);
+                return prompt(tr("You're up to date").into(), detail, vec![tr("OK")], cx).map(|a| (a, Then::Nothing));
+            };
+            let title = trf("git-cowork %@ is available", &[&r.version]);
+            match u.way.clone() {
+                UpdateWay::Command(shell, command) => {
+                    let detail = format!("{}\n\n{}\n{command}", trf("You have %@.", &[&current]), command_intro(shell));
+                    prompt(title, detail, vec![tr("Copy Command"), tr("Later")], cx).map(|a| (a, Then::Copy(command)))
+                }
+                _ => {
+                    let detail = format!("{}\n\n{}", trf("You have %@.", &[&current]), tr("Download the new version from the release page."));
+                    let then = r.page.clone().map_or(Then::Nothing, Then::Open);
+                    let answers = if matches!(then, Then::Open(_)) { vec![tr("Open Release Page"), tr("Later")] } else { vec![tr("OK")] };
+                    prompt(title, detail, answers, cx).map(|a| (a, then))
+                }
+            }
+        });
+        let Some((answer, then)) = asked else { return };
+        if answer.await != Ok(0) {
+            return;
+        }
+        match then {
+            Then::Nothing => {}
+            Then::Copy(command) => {
+                let _ = cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(command)));
+            }
+            Then::Open(page) => {
+                let _ = crate::external::open(&page);
+            }
+        }
+    })
+    .detach();
+}
+
 fn command_intro(shell: Shell) -> &'static str {
     match shell {
         Shell::Homebrew => tr("Update with Homebrew in Terminal:"),

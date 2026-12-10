@@ -484,7 +484,7 @@ actions!(
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
-        ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar
+        ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar, CheckForUpdates, RevealInFiles
     ]
 );
 
@@ -1830,6 +1830,11 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &ShowBoard, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Board, window, cx))))
             .on_action(cx.listener(|this, _: &ShowReviews, window, cx| this.shortcut(window, cx, |this, window, cx| this.set_center(CenterMode::Reviews, window, cx))))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| settings_window::open_settings(this.force_dark, cx)))
+            // The menu bar (AppCommands: Check for Updates…, Reveal in Finder).
+            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| this.check_for_updates(cx)))
+            .on_action(cx.listener(|this, _: &RevealInFiles, _, _| {
+                let _ = crate::external::open(&this.repo.path.to_string_lossy());
+            }))
             .on_action(cx.listener(|this, _: &ShowUncommitted, window, cx| this.shortcut(window, cx, |this, window, cx| this.show_uncommitted(window, cx))))
             .on_action(cx.listener(|this, _: &RequestReview, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| {

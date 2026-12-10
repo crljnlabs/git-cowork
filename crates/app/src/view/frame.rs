@@ -252,6 +252,17 @@ fn default_layout() -> WindowButtonLayout {
     WindowButtonLayout { left: [None; gpui_kit::MAX_BUTTONS_PER_SIDE], right }
 }
 
+/// What is right of the tab strip's end: the frame's right edge and the
+/// window buttons on the right (none on macOS).
+pub fn right_end(window: &Window, cx: &App) -> f32 {
+    if traffic_lights(window).is_some() {
+        return 0.;
+    }
+    let Some(t) = client(window) else { return 0. };
+    let n = buttons(false, window, cx).len();
+    insets(&t).right + if n == 0 { 0. } else { n as f32 * (BUTTON + BUTTON_GAP) + BUTTON_GAP }
+}
+
 /// The width the window buttons take on both sides of the tab strip.
 pub fn buttons_width(window: &Window, cx: &App) -> f32 {
     if let Some(w) = traffic_lights(window) {

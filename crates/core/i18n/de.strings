@@ -184,3 +184,25 @@
 /* Linux: a push refused after a rebase or amend. */
 "The server has older versions of your commits" = "Auf dem Server liegen ältere Versionen deiner Commits";
 "%@ on the server still has your commits from before a rebase or an amend. Your branch has all of them in their newer form, so nothing is lost: Force Push replaces them. Pulling would bring the old ones back next to the new." = "%@ auf dem Server hat noch deine Commits von vor einem Rebase oder Amend. Dein Branch hat sie alle in neuerer Form, es geht also nichts verloren: Force Push ersetzt sie. Ein Pull würde die alten neben die neuen zurückholen.";
+
+/* The macOS menu bar (AppCommands.swift; the standard menus macOS names itself there) and the ⋮ menu of Linux and Windows. */
+"File" = "Ablage";
+"Edit" = "Bearbeiten";
+"Window" = "Fenster";
+"Services" = "Dienste";
+"Hide git-cowork-linux" = "git-cowork-linux ausblenden";
+"Hide Others" = "Andere ausblenden";
+"Show All" = "Alle einblenden";
+"Quit git-cowork-linux" = "git-cowork-linux beenden";
+"Quit" = "Beenden";
+"Cut" = "Ausschneiden";
+"Paste" = "Einsetzen";
+"Minimize" = "Im Dock ablegen";
+"Zoom" = "Zoomen";
+"Show Next Tab" = "Nächsten Tab zeigen";
+"Show Previous Tab" = "Vorherigen Tab zeigen";
+"Show or Hide Workspace" = "Workspace ein-/ausblenden";
+"Show or Hide Sidebar" = "Seitenleiste ein-/ausblenden";
+"Show or Hide Command Log" = "Befehlsprotokoll ein-/ausblenden";
+"Menu" = "Menü";
+"OK" = "OK";

@@ -48,6 +48,23 @@ pub enum TabEvent {
 
 actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository]);
 
+/// File › Open Workspace › a workspace (the menu bar and the ⋮ menu).
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = tabs, no_json)]
+pub struct OpenWorkspaceById {
+    pub id: String,
+}
+
+/// The ⋮ button's width with its gap, in the tab row of Linux and Windows.
+const APP_BUTTON: f32 = TAB_HEIGHT + 6.;
+
+/// Linux and Windows have no menu bar: the ⋮ button at the end of the tab
+/// row has the app's items. GIT_COWORK_APP_BUTTON=1 shows it on a Mac too,
+/// to see it there; =open also opens its menu at launch (screenshots).
+fn app_button_shown() -> bool {
+    !cfg!(target_os = "macos") || std::env::var_os("GIT_COWORK_APP_BUTTON").is_some()
+}
+
 pub fn bind_tab_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-t"), NewTab, Some("Tabs")),
@@ -249,6 +266,8 @@ pub struct TabsView {
     clone: Option<(Entity<WelcomeView>, Subscription)>,
     /// Close Tab / Close Other Tabs, for the tab at this index.
     menu: Option<(usize, Point<Pixels>)>,
+    /// The ⋮ menu is open.
+    app_menu: bool,
     /// Scan Folder…: the sheet over the window.
     scan: Option<(Entity<super::scan::ScanSheet>, Subscription)>,
     title: String,
@@ -389,6 +408,7 @@ impl TabsView {
             hovered: None,
             clone: None,
             menu: None,
+            app_menu: std::env::var("GIT_COWORK_APP_BUTTON").as_deref() == Ok("open"),
             scan: None,
             title: String::new(),
             press: None,
@@ -636,6 +656,7 @@ impl TabsView {
 
     /// Lists and trees show the workspaces as saved now, in every window.
     fn workspaces_changed(&mut self, cx: &mut Context<Self>) {
+        crate::app_menu::refresh(cx);
         let windows: Vec<Entity<TabsView>> = cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default();
         for w in windows {
             if w.entity_id() == cx.entity_id() {
@@ -1867,6 +1888,107 @@ impl TabsView {
     }
 }
 
+impl TabsView {
+    /// The ⋮ button at the end of the tab row (Linux, Windows).
+    fn app_button(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hover_fill = if p.dark { theme::white(1., 0.07) } else { theme::white(0., 0.07) };
+        let open = self.app_menu;
+        div()
+            .id("app-menu")
+            .flex_none()
+            .size(px(TAB_HEIGHT))
+            .ml(px(2.))
+            .mr(px(4.))
+            .my_auto()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(open, |d| d.bg(hover_fill))
+            .hover(move |s| s.bg(hover_fill))
+            .tooltip(super::help::help(tr("Menu"), p.dark))
+            // A click, not a window move (frame::title_bar).
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(icon("ellipsis-vertical", 14., p.text))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.app_menu = !this.app_menu;
+                cx.notify();
+            }))
+    }
+
+    /// The ⋮ menu: what the menu bar's app and File menus have on a Mac,
+    /// apart from what the tab row and the repository menu already offer.
+    fn app_menu_card(&self, at: Point<Pixels>, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let accent = p.accent;
+        let item = |id: SharedString, title: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px(px(9.))
+                .rounded(px(5.))
+                .whitespace_nowrap()
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
+                .child(div().text_size(px(13.)).child(title))
+        };
+        // Runs `action` as if its shortcut was pressed, then closes the menu.
+        let run = |action: Box<dyn Action>| {
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.app_menu = false;
+                window.dispatch_action(action.boxed_clone(), cx);
+                cx.notify();
+            })
+        };
+        let separator = || div().h(px(1.)).my(px(5.)).mx(px(9.)).bg(p.separator);
+        let workspaces = git_cowork_core::workspace::sorted(git_cowork_core::workspace::load());
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .min_w(px(200.))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(p.menu)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .font_family(theme::FONT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(item("app-menu-scan".into(), tr("Scan Folder…").into()).on_click(run(Box::new(ScanFolder))));
+        if !workspaces.is_empty() {
+            card = card.child(separator()).child(
+                div().h(px(22.)).px(px(9.)).flex().items_center().child(text(tr("Open Workspace"), 11., p.secondary)),
+            );
+            for w in workspaces {
+                let id = SharedString::from(format!("app-menu-ws-{}", w.id));
+                card = card.child(item(id, w.name.clone()).on_click(run(Box::new(OpenWorkspaceById { id: w.id.clone() }))));
+            }
+        }
+        card = card
+            .child(separator())
+            .child(item("app-menu-settings".into(), tr("Settings…").into()).on_click(run(Box::new(super::OpenSettings))))
+            .child(item("app-menu-updates".into(), tr("Check for Updates…").into()).on_click(run(Box::new(super::CheckForUpdates))))
+            .child(separator())
+            .child(item("app-menu-quit".into(), tr("Quit").into()).on_click(run(Box::new(crate::Quit))));
+        div()
+            .id("app-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.app_menu = false;
+                cx.notify();
+            }))
+            .child(deferred(anchored().anchor(Anchor::TopRight).position(at).child(card)))
+            .into_any_element()
+    }
+}
+
 /// TabGroupColor.title, for the color buttons' help.
 fn color_title(c: tab_groups::Color) -> &'static str {
     use tab_groups::Color::*;
@@ -1911,7 +2033,8 @@ impl Render for TabsView {
         // Without the frame and the window buttons, where the desktop leaves them to us.
         let width = f32::from(window.viewport_size().width)
             - super::frame::horizontal_inset(window)
-            - super::frame::buttons_width(window, cx);
+            - super::frame::buttons_width(window, cx)
+            - if app_button_shown() { APP_BUTTON } else { 0. };
         // Each group's label takes its room before the group's first tab.
         let labels: Vec<(String, f32)> = self
             .groups
@@ -1977,6 +2100,12 @@ impl Render for TabsView {
             Some(Content::Unloaded(_)) | None => div().size_full().bg(p.content).into_any_element(),
         };
         let menu = self.menu.map(|(ix, at)| self.tab_menu(ix, at, &p, cx));
+        // Under the ⋮ button, its right edge on the button's.
+        let app_menu = self.app_menu.then(|| {
+            let right = window.viewport_size().width - px(super::frame::right_end(window, cx) + 4.);
+            let below = super::frame::top_inset(window) + crate::theme::metrics::TABBAR + 2.;
+            self.app_menu_card(point(right, px(below)), &p, cx)
+        });
         let editor = self.group_editor(&p, cx);
         let clone = self.clone.as_ref().map(|(v, _)| v.clone());
         let scan = self.scan.as_ref().map(|(v, _)| v.clone());
@@ -2009,6 +2138,7 @@ impl Render for TabsView {
                         .h_full()
                         .child(self.strip(&p, tab_w, &labels, window, cx)),
                 )
+                .children(app_button_shown().then(|| self.app_button(&p, cx)))
                 .children(super::frame::window_buttons(false, &p, window, cx)),
             window,
         );
@@ -2036,6 +2166,21 @@ impl Render for TabsView {
             })
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
+            // The menu bar (Window, File › Open Workspace) and the ⋮ menu.
+            .on_action(cx.listener(|this, a: &OpenWorkspaceById, window, cx| this.open_workspace(a.id.clone(), None, window, cx)))
+            .on_action(|_: &crate::app_menu::Minimize, window, _| window.minimize_window())
+            .on_action(|_: &crate::app_menu::Zoom, window, _| window.zoom_window())
+            // File › Open Repository… on a welcome tab (a repository tab
+            // takes it first and opens the folder next to itself).
+            .on_action(cx.listener(|_, _: &super::OpenRepository, window, cx| {
+                let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("Open").into()) });
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = rx.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    this.update_in(cx, |this, window, cx| this.open_in_tab(path, None, window, cx)).ok();
+                })
+                .detach();
+            }))
             .on_action(cx.listener(|this, _: &CloneRepository, window, cx| this.show_clone(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
             // Tabs in collapsed groups are skipped, as in Chrome.
@@ -2062,6 +2207,7 @@ impl Render for TabsView {
             }))
             .children(scan)
             .children(menu)
+            .children(app_menu)
             .children(editor);
         super::frame::frame(root.into_any_element(), &p, window)
     }
