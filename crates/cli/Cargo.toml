@@ -1,6 +1,6 @@
 [package]
 name = "git-cowork-cli"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
 description = "`git cowork`: the team's shared tasks and review requests from the terminal"
