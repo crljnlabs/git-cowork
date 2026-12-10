@@ -49,7 +49,7 @@ stage() {
   fi
   install -Dm644 "$root/packaging/git-cowork.desktop" "$d/usr/share/applications/git-cowork.desktop"
   for s in 16 24 32 48 64 128 256 512; do
-    install -Dm644 "$root/packaging/icons/git-cowork-$s.png" "$d/usr/share/icons/hicolor/${s}x${s}/apps/git-cowork.png"
+    install -Dm644 "$root/packaging/icons/git-cowork-$s.png" "$d/usr/share/icons/hicolor/${s}x${s}/apps/io.github.crljnlabs.GitCowork.png"
   done
   install -Dm644 "$root/LICENSE" "$d/usr/share/doc/git-cowork/LICENSE"
   install -Dm644 "$root/THIRD-PARTY.md" "$d/usr/share/doc/git-cowork/THIRD-PARTY.md"
@@ -125,7 +125,7 @@ cp -a $top/tree/. %{buildroot}/
 /usr/lib/git-cowork
 /usr/bin/git-cowork
 /usr/share/applications/git-cowork.desktop
-/usr/share/icons/hicolor/*/apps/git-cowork.png
+/usr/share/icons/hicolor/*/apps/io.github.crljnlabs.GitCowork.png
 %doc /usr/share/doc/git-cowork
 EOF
   rpmbuild --quiet --define "_topdir $top" --define "debug_package %{nil}" --define "__strip /bin/true" \
@@ -142,7 +142,7 @@ appimage() {
   cp "$root/packaging/git-cowork.desktop" "$d/git-cowork.desktop"
   # In the AppImage the app isn't in /usr/lib: AppRun starts it.
   sed -i 's|^Exec=.*|Exec=git-cowork %f|' "$d/git-cowork.desktop"
-  cp "$root/packaging/icons/git-cowork-256.png" "$d/git-cowork.png"
+  cp "$root/packaging/icons/git-cowork-256.png" "$d/io.github.crljnlabs.GitCowork.png"
   cat > "$d/AppRun" <<'EOF'
 #!/bin/sh
 # `git-cowork-x86_64.AppImage cli …` runs the command line tool instead.
