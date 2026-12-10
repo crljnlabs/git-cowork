@@ -73,11 +73,15 @@ impl Updater {
             async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(15)).await;
                 loop {
-                    if git_cowork_core::settings::current().check_updates && now().saturating_sub(last_check()) > 24 * 3600 {
+                    // While the first-launch setup is open, its answer to
+                    // "Check for updates automatically" isn't in yet.
+                    let asking = cx.update(|cx| super::settings_window::onboarding_open(cx));
+                    if !asking && git_cowork_core::settings::current().check_updates && now().saturating_sub(last_check()) > 24 * 3600 {
                         let check = cx.update(|cx| Updater::check(&this, cx));
                         check.await;
                     }
-                    cx.background_executor().timer(Duration::from_secs(3600)).await;
+                    // While the setup is open, look again in a minute.
+                    cx.background_executor().timer(Duration::from_secs(if asking { 60 } else { 3600 })).await;
                 }
             }
         });

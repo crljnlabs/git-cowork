@@ -8,6 +8,42 @@
 "not on this computer" = "nicht auf diesem Computer";
 "Restart git-cowork to use it." = "Starte git-cowork neu, um sie zu verwenden.";
 
+/* First-launch setup (Linux addition: the Mac app has none). */
+"Welcome to git-cowork" = "Willkommen bei git-cowork";
+"A small, fast git client with a task board and code reviews that live inside your repository." = "Ein kleiner, schneller Git-Client mit einem Board für Aufgaben und mit Reviews, die direkt in deinem Repository liegen.";
+"Link your GitHub account" = "Deinen GitHub-Account verbinden";
+"Link your company's own GitLab or Gitea server" = "Den eigenen GitLab- oder Gitea-Server deiner Firma verbinden";
+"Pick a few settings" = "Ein paar Einstellungen wählen";
+"Every step can be skipped. You can change all of it later in Settings, and open this setup again there." = "Jeden Schritt kannst du überspringen. Alles lässt sich später in den Einstellungen ändern, und dort kannst du diese Einrichtung auch wieder öffnen.";
+"Skip Setup" = "Einrichtung überspringen";
+"Back" = "Zurück";
+"Next" = "Weiter";
+"Get Started" = "Loslegen";
+"Link GitHub" = "GitHub verbinden";
+"With your account, git-cowork pushes and pulls over HTTPS without asking for a password, and lists your repositories when you clone." = "Mit deinem Account pusht und pullt git-cowork über HTTPS, ohne nach einem Passwort zu fragen, und zeigt beim Klonen deine Repositorys.";
+"Use the GitHub CLI's login" = "Anmeldung der GitHub CLI übernehmen";
+"gh is installed. Take over its sign-in with one click, nothing to type." = "gh ist installiert. Übernimm seine Anmeldung mit einem Klick, ohne etwas einzutippen.";
+"Asking gh for its sign-ins…" = "Frage gh nach seinen Anmeldungen …";
+"Or sign in another way:" = "Oder melde dich anders an:";
+"Sign in with the browser" = "Im Browser anmelden";
+"Needs the client ID of an OAuth app that you register on GitHub once." = "Braucht die Client-ID einer OAuth-App, die du einmal auf GitHub registrierst.";
+"Sign In…" = "Anmelden …";
+"Access token" = "Zugriffstoken";
+"Quicker: create a token on GitHub and paste it here." = "Schneller: Erstelle auf GitHub ein Token und füge es hier ein.";
+"Link Your Own Server" = "Eigenen Server verbinden";
+"Does your company run its own GitLab or Gitea? Link it too, so git-cowork can push, pull and clone there." = "Betreibt deine Firma ein eigenes GitLab oder Gitea? Verbinde es auch, dann kann git-cowork dort pushen, pullen und klonen.";
+"Server type" = "Servertyp";
+"Access token (easiest)" = "Zugriffstoken (am einfachsten)";
+"Create a personal access token in your profile on the server's website and paste it. The form that opens has a link to the right page." = "Erstelle auf der Website des Servers in deinem Profil ein persönliches Zugriffstoken und füge es ein. Das Formular, das sich dann öffnet, verlinkt die richtige Seite.";
+"Works once someone, usually the server's admin, has registered git-cowork as an application there and given you its client ID." = "Klappt, sobald jemand, meist der Admin des Servers, git-cowork dort als Anwendung registriert und dir die Client-ID gegeben hat.";
+"A Few Settings" = "Ein paar Einstellungen";
+"Everything else is in Settings, where you can change these too." = "Alles andere findest du in den Einstellungen. Dort kannst du auch diese hier ändern.";
+"Linked: %@ on %@" = "Verbunden: %1$@ auf %2$@";
+"First-launch setup" = "Ersteinrichtung";
+"Show Again…" = "Erneut zeigen …";
+"Asking the server…" = "Frage den Server …";
+"Checking the token…" = "Prüfe das Token …";
+
 /* From git-cowork pull requests ported before they were merged (#45, #54, #55, #57, #59). */
 "Show the current branch" = "Aktuellen Branch anzeigen";
 "Each repository and worktree in the workspace tree shows the branch it has checked out as a badge." = "Jedes Repository und jeder Worktree im Projektmappen-Baum zeigt den ausgecheckten Branch als Badge.";
