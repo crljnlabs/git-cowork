@@ -69,17 +69,22 @@ pub fn status_chip(s: TaskStatus, p: &Palette) -> Div {
 }
 
 /// PersonAvatar: initials on the person's color, or a grey "nobody" icon.
+/// Linux addition: their profile picture over the initials, once found.
 pub fn avatar(person: Option<&TeamMember>, size: f32, p: &Palette) -> Div {
     match person {
-        Some(m) => div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(size))
-            .rounded_full()
-            .bg(theme::person(&m.email))
-            .child(text(git::initials(&display_name(m)), size * 0.4, theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD)),
+        Some(m) => crate::avatars::over(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(size))
+                .rounded_full()
+                .bg(theme::person(&m.email))
+                .child(text(git::initials(&display_name(m)), size * 0.4, theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD)),
+            &m.email,
+            size,
+        ),
         None => div().flex().flex_none().items_center().justify_center().size(px(size)).child(icon("circle-user", size * 0.9, p.tertiary)),
     }
 }
