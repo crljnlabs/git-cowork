@@ -78,9 +78,8 @@ Section: vcs
 Priority: optional
 Homepage: https://github.com/crljnlabs/git-cowork
 Description: $summary
- Linux port of git-cowork: history graph, branches, worktrees and stashes,
- with tasks, reviews and comments stored in the repository and shared with
- the Mac app. \`git cowork open\` starts it; \`git cowork\` is also a command
+ History graph, branches, worktrees and stashes, with tasks, reviews and
+ comments stored in the repository, for Linux, macOS and Windows. \`git cowork open\` starts it; \`git cowork\` is also a command
  line tool for the same tasks and reviews.
 EOF
   dpkg-deb --root-owner-group -Zxz --build "$d" "$out/git-cowork_${pkgver}_${debarch}.deb" >/dev/null

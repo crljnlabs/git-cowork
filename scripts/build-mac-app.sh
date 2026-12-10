@@ -1,9 +1,10 @@
 #!/bin/bash
-# Builds dist/git-cowork-linux.app on macOS (release, this Mac's architecture)
+# Builds dist/git-cowork.app on macOS (release, this Mac's architecture)
 # and signs it ad-hoc, like the Mac app's Scripts/build-app.sh. Apps you
 # build yourself aren't quarantined, so it opens without a developer account.
-# For trying the port on a Mac; the native app stays the one to use there.
-# Its own bundle id, so macOS doesn't mix it up with the native git-cowork.
+# The bundle id stays com.crljnlabs.git-cowork-linux from before the rename
+# (the app was git-cowork-linux.app): macOS keeps its keychain access and
+# permissions, and it stays apart from the former Swift app (ai.smao.git-cowork).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -17,7 +18,7 @@ if ! command -v cargo >/dev/null; then
 fi
 command -v cargo >/dev/null || { echo "cargo is missing: install Rust with rustup (brew install rustup, then rustup default stable)"; exit 1; }
 
-APP="dist/git-cowork-linux.app"
+APP="dist/git-cowork.app"
 echo "→ Building release binary"
 cargo build --release -p git-cowork
 BIN="target/release/git-cowork"
@@ -39,8 +40,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>git-cowork-linux</string>
-  <key>CFBundleDisplayName</key><string>git-cowork-linux</string>
+  <key>CFBundleName</key><string>git-cowork</string>
+  <key>CFBundleDisplayName</key><string>git-cowork</string>
   <key>CFBundleIdentifier</key><string>com.crljnlabs.git-cowork-linux</string>
   <key>CFBundleExecutable</key><string>git-cowork</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

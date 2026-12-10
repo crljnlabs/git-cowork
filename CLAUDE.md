@@ -1,10 +1,12 @@
-# git-cowork-linux
+# git-cowork
 
-A Linux version of [git-cowork](https://github.com/michael-smao/git-cowork)
-(native Mac git client with a task board and reviews stored in the repo),
-written in Rust with GPUI (via `gpui-kit`). Goal: the same features and the
-same clean look as the Mac app, and full compatibility with it on the shared
-data in `refs/cowork/main`.
+The git client with a task board and reviews stored in the repo, for Linux,
+macOS and Windows, written in Rust with GPUI (via `gpui-kit`). It began as
+the Linux port of the Swift Mac app
+([michael-smao/git-cowork](https://github.com/michael-smao/git-cowork), no
+longer developed) and is now git-cowork itself (until 2026-12-10 the app
+was called git-cowork-linux). It keeps the Mac app's features and clean
+look, and full compatibility on the shared data in `refs/cowork/main`.
 
 ## Layout
 
@@ -15,7 +17,7 @@ data in `refs/cowork/main`.
 | `crates/app` | The GPUI app. Theme values in `theme.rs` come from `Theme.swift` / `GraphStyle.swift`. |
 | `scripts/demo-repo.sh DIR` | Builds the demo repository of the Mac screenshots (the Mac app's `docs/images/history.webp`); `docs/images/history.webp` is this app on it (README). |
 | `scripts/snapshot.sh OUT.png [--scale 2] [--size WxH] -- ARGS` | Screenshot of the app in a hidden KWin. Opens nothing on the desktop. |
-| `scripts/build-mac-app.sh` | macOS only: `dist/git-cowork-linux.app`, to try the port on a Mac. |
+| `scripts/build-mac-app.sh` | macOS only: `dist/git-cowork.app` (bundle id still `com.crljnlabs.git-cowork-linux`). |
 | `scripts/package.sh` / `package-mac.sh` / `package-windows.ps1` | Installers: .deb/.rpm/AppImage; signed and notarized .dmg; Inno Setup .exe and .zip. CI: `.github/workflows/packages.yml` (Linux, Windows). |
 | `scripts/release.sh [VERSION] [--prerelease\|--stable] [--dry-run]` | macOS: a whole release. Version commit on `main`, tag `vX.Y.Z` (the Packages workflow makes the release), notarized .dmg added to it, marked as pre-release or normal (asked), cask in the Homebrew tap updated. |
 | `install.sh` / `install.ps1` | One-line install from the newest release (like the Mac app's install.sh). Live on `main`: people run them from there. |

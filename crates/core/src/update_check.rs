@@ -1,6 +1,6 @@
 //! GitHubRelease.swift, and what Updater.swift decides without a window:
-//! which release is new, and how this copy gets it. The Mac app installs
-//! the update itself (its bundled install.sh). git-cowork-linux shows a
+//! which release is new, and how this copy gets it. The former Swift app
+//! installed the update itself (its bundled install.sh). git-cowork shows a
 //! command to paste into a terminal instead, picked by where the running
 //! copy was installed, so the update replaces it rather than putting a
 //! second copy somewhere else.
@@ -14,7 +14,7 @@ pub const REPOSITORY: &str = "crljnlabs/git-cowork";
 /// trusts it by itself and refreshes the tap first (a bare `brew upgrade`
 /// may not see a new version for a day). `--force` replaces an app that
 /// is already in /Applications but wasn't installed with Homebrew.
-pub const HOMEBREW_COMMAND: &str = "brew install --cask --force crljnlabs/tap/git-cowork-linux";
+pub const HOMEBREW_COMMAND: &str = "brew install --cask --force crljnlabs/tap/git-cowork";
 
 const INSTALL_SH: &str = "https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.sh";
 const INSTALL_PS1: &str = "https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1";
@@ -84,7 +84,7 @@ impl System {
 /// The file install.sh (or install.ps1) downloads for this system.
 pub fn asset(system: System, version: &SemanticVersion) -> String {
     match system {
-        System::MacOS => format!("git-cowork-linux-{version}-macos-arm64.dmg"),
+        System::MacOS => format!("git-cowork-{version}-macos-arm64.dmg"),
         System::Linux => format!("git-cowork-{version}-linux-x86_64.tar.gz"),
         System::Windows => format!("git-cowork-{version}-windows-x86_64-setup.exe"),
     }
@@ -154,7 +154,7 @@ pub fn update_way(i: &Install) -> UpdateWay {
     match i.system {
         System::MacOS => {
             let Some(app) = exe.strip_suffix("/Contents/MacOS/git-cowork") else { return UpdateWay::Development };
-            let Some(dir) = app.strip_suffix("/git-cowork-linux.app") else { return UpdateWay::Download };
+            let Some(dir) = app.strip_suffix("/git-cowork.app") else { return UpdateWay::Download };
             if dir == "/Applications" && i.homebrew {
                 return UpdateWay::Command(Shell::Homebrew, HOMEBREW_COMMAND.into());
             }
@@ -241,7 +241,7 @@ mod tests {
         let json = format!(
             "[{},{},{}]",
             release("v0.2.0", &["git-cowork-0.2.0-linux-x86_64.tar.gz", "git-cowork-0.2.0-windows-x86_64-setup.exe"]),
-            release("v0.1.0", &["git-cowork-0.1.0-linux-x86_64.tar.gz", "git-cowork-linux-0.1.0-macos-arm64.dmg"]),
+            release("v0.1.0", &["git-cowork-0.1.0-linux-x86_64.tar.gz", "git-cowork-0.1.0-macos-arm64.dmg"]),
             r#"{"name":"not a release"}"#
         );
         let list = GitHubRelease::parse_list(json.as_bytes()).unwrap();
@@ -267,14 +267,14 @@ mod tests {
 
     #[test]
     fn mac() {
-        assert_eq!(way(System::MacOS, "/Applications/git-cowork-linux.app/Contents/MacOS/git-cowork"), UpdateWay::Command(Shell::Homebrew, HOMEBREW_COMMAND.into()));
-        let no_brew = update_way(&Install { system: System::MacOS, exe: "/Applications/git-cowork-linux.app/Contents/MacOS/git-cowork", home: None, local_app_data: None, appimage: false, homebrew: false });
+        assert_eq!(way(System::MacOS, "/Applications/git-cowork.app/Contents/MacOS/git-cowork"), UpdateWay::Command(Shell::Homebrew, HOMEBREW_COMMAND.into()));
+        let no_brew = update_way(&Install { system: System::MacOS, exe: "/Applications/git-cowork.app/Contents/MacOS/git-cowork", home: None, local_app_data: None, appimage: false, homebrew: false });
         assert_eq!(cmd(no_brew), format!("curl -fsSL {INSTALL_SH} | bash"));
-        assert_eq!(cmd(way(System::MacOS, "/Users/ann/Applications/git-cowork-linux.app/Contents/MacOS/git-cowork")), format!("curl -fsSL {INSTALL_SH} | GIT_COWORK_PREFIX=/Users/ann/Applications bash"));
-        assert_eq!(cmd(way(System::MacOS, "/Users/ann/My Apps/git-cowork-linux.app/Contents/MacOS/git-cowork")), format!("curl -fsSL {INSTALL_SH} | GIT_COWORK_PREFIX='/Users/ann/My Apps' bash"));
+        assert_eq!(cmd(way(System::MacOS, "/Users/ann/Applications/git-cowork.app/Contents/MacOS/git-cowork")), format!("curl -fsSL {INSTALL_SH} | GIT_COWORK_PREFIX=/Users/ann/Applications bash"));
+        assert_eq!(cmd(way(System::MacOS, "/Users/ann/My Apps/git-cowork.app/Contents/MacOS/git-cowork")), format!("curl -fsSL {INSTALL_SH} | GIT_COWORK_PREFIX='/Users/ann/My Apps' bash"));
         // Renamed: install.sh would put a second app next to it.
         assert_eq!(way(System::MacOS, "/Applications/Git Cowork.app/Contents/MacOS/git-cowork"), UpdateWay::Download);
-        assert_eq!(way(System::MacOS, "/Users/ann/src/git-cowork-linux/target/release/git-cowork"), UpdateWay::Development);
+        assert_eq!(way(System::MacOS, "/Users/ann/src/git-cowork/target/release/git-cowork"), UpdateWay::Development);
         assert_eq!(way(System::MacOS, "/usr/local/bin/git-cowork"), UpdateWay::Development);
     }
 
@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(way(System::Linux, "/usr/local/lib/git-cowork/git-cowork"), UpdateWay::Download);
         let appimage = Install { system: System::Linux, exe: "/tmp/.mount_gitcoXYZ/usr/lib/git-cowork/git-cowork", home: Some("/home/ann"), local_app_data: None, appimage: true, homebrew: false };
         assert_eq!(update_way(&appimage), UpdateWay::Download);
-        assert_eq!(way(System::Linux, "/home/ann/git-cowork-linux/target/release/git-cowork"), UpdateWay::Development);
+        assert_eq!(way(System::Linux, "/home/ann/git-cowork/target/release/git-cowork"), UpdateWay::Development);
     }
 
     #[test]
@@ -297,13 +297,13 @@ mod tests {
         );
         assert_eq!(way(System::Windows, r"C:\Program Files\git-cowork\lib\git-cowork\git-cowork.exe"), UpdateWay::Download);
         assert_eq!(way(System::Windows, r"D:\tools\git-cowork-0.1.0-windows-x86_64\lib\git-cowork\git-cowork.exe"), UpdateWay::Download);
-        assert_eq!(way(System::Windows, r"C:\src\git-cowork-linux\target\release\git-cowork.exe"), UpdateWay::Development);
+        assert_eq!(way(System::Windows, r"C:\src\git-cowork\target\release\git-cowork.exe"), UpdateWay::Development);
     }
 
     #[test]
     fn assets_match_the_packaging_scripts() {
         let v = SemanticVersion::new("0.1.0").unwrap();
-        assert_eq!(asset(System::MacOS, &v), "git-cowork-linux-0.1.0-macos-arm64.dmg");
+        assert_eq!(asset(System::MacOS, &v), "git-cowork-0.1.0-macos-arm64.dmg");
         assert_eq!(asset(System::Linux, &v), "git-cowork-0.1.0-linux-x86_64.tar.gz");
         assert_eq!(asset(System::Windows, &v), "git-cowork-0.1.0-windows-x86_64-setup.exe");
     }

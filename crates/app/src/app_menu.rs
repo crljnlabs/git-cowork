@@ -55,18 +55,18 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
         .disabled(sorted.is_empty());
     vec![
         // The app menu's title is the app's name, whatever is given here.
-        Menu::new("git-cowork-linux").items([
+        Menu::new("git-cowork").items([
             item(tr("Check for Updates…"), CheckForUpdates),
             MenuItem::separator(),
             item(tr("Settings…"), OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu(tr("Services"), SystemMenuType::Services),
             MenuItem::separator(),
-            item(tr("Hide git-cowork-linux"), HideApp),
+            item(tr("Hide git-cowork"), HideApp),
             item(tr("Hide Others"), HideOthers),
             item(tr("Show All"), ShowAll),
             MenuItem::separator(),
-            item(tr("Quit git-cowork-linux"), Quit),
+            item(tr("Quit git-cowork"), Quit),
         ]),
         Menu::new(tr("File")).items([
             item(tr("New Tab"), NewTab),
@@ -152,10 +152,10 @@ mod tests {
     fn the_menu_bar_has_the_mac_apps_menus() {
         let m = menus(&[]);
         let titles: Vec<String> = m.iter().map(|m| m.name.to_string()).collect();
-        assert_eq!(titles, ["git-cowork-linux", "File", "Edit", "View", "Repository", "Window"]);
+        assert_eq!(titles, ["git-cowork", "File", "Edit", "View", "Repository", "Window"]);
         let app = names(&m[0].items);
         assert_eq!(&app[..3], ["Check for Updates…", "-", "Settings…"]);
-        assert_eq!(app.last().map(String::as_str), Some("Quit git-cowork-linux"));
+        assert_eq!(app.last().map(String::as_str), Some("Quit git-cowork"));
         assert!(names(&m[1].items).contains(&"Open Workspace ▸".to_string()));
         assert!(names(&m[4].items).contains(&"Reveal in Finder".to_string()));
     }
