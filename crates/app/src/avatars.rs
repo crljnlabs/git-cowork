@@ -400,7 +400,8 @@ pub fn over(under: Div, email: &str, size: f32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: GPUI's prelude brings its own `test` macro.
+    use super::{Cursor, Path, PathBuf, av, download, hide, picture, show, shrink};
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(w, h, image::Rgba([200, 40, 40, 255]));
@@ -431,16 +432,15 @@ mod tests {
         assert!(picture("").is_none());
     }
 
-    /// A real curl against a local server: a redirect is followed to the
-    /// picture, with no token on the way.
+    /// A real curl against a local server: the picture comes without any
+    /// token and is shrunk; a redirect to plain http isn't followed.
     #[test]
-    fn follows_redirects_to_the_picture() {
+    fn downloads_without_a_token_and_never_to_plain_http() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let picture = png(8, 8);
-        let body = picture.clone();
+        let body = png(8, 8);
         let server = std::thread::spawn(move || {
             let mut heads = Vec::new();
             for answer in 0..2 {
@@ -449,24 +449,20 @@ mod tests {
                 let n = sock.read(&mut buf).unwrap();
                 heads.push(String::from_utf8_lossy(&buf[..n]).to_string());
                 if answer == 0 {
-                    sock.write_all(b"HTTP/1.1 302 Found\r\nLocation: /real.png\r\nContent-Length: 0\r\n\r\n").unwrap();
-                } else {
                     sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).unwrap();
                     sock.write_all(&body).unwrap();
+                } else {
+                    sock.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/a.png\r\nContent-Length: 0\r\n\r\n").as_bytes()).unwrap();
                 }
             }
             heads
         });
-        // av::redirect only follows https; the test server speaks http, so
-        // the hop is checked by hand here and the download by `download`.
-        assert_eq!(av::redirect("https://h/a.png", "/real.png").as_deref(), Some("https://h/real.png"));
-        let first = crate::net::send(&Request::get(format!("http://127.0.0.1:{port}/a.png"))).unwrap();
-        assert_eq!(first.status, 302);
-        let got = download(&format!("http://127.0.0.1:{port}{}", first.header("location").unwrap())).unwrap().unwrap();
-        let heads = server.join().unwrap();
-        assert!(heads.iter().all(|h| !h.to_ascii_lowercase().contains("authorization")), "{heads:?}");
+        let got = download(&format!("http://127.0.0.1:{port}/a.png")).unwrap().unwrap();
         let back = image::load_from_memory(&got).unwrap();
         assert_eq!((back.width(), back.height()), (av::PIXELS, av::PIXELS));
-        let _ = picture;
+        assert_eq!(download(&format!("http://127.0.0.1:{port}/moved.png")), Ok(None));
+        let heads = server.join().unwrap();
+        assert_eq!(heads.len(), 2);
+        assert!(heads.iter().all(|h| !h.to_ascii_lowercase().contains("authorization")), "{heads:?}");
     }
 }
