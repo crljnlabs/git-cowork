@@ -92,6 +92,9 @@ pub struct HistoryView {
     refresh_task: Option<Task<()>>,
     /// This tab's worktree vanished and the window was asked to leave it (once).
     left_vanished: bool,
+    /// Runs once "Open Here" has loaded this worktree (and no other): what a
+    /// pull there found, shown in it (merge or rebase acts on it).
+    after_open: Option<(std::path::PathBuf, Box<dyn FnOnce(&mut HistoryView, &mut Context<HistoryView>)>)>,
     diff_task: Option<Task<()>>,
     /// Status of other worktrees, loaded when their WIP row is selected.
     wt_status: HashMap<std::path::PathBuf, WorkingStatus>,
@@ -622,6 +625,7 @@ impl HistoryView {
             action_task: None,
             refresh_task: None,
             left_vanished: false,
+            after_open: None,
             diff_task: None,
             wt_status: HashMap::new(),
             review_ahead: None,
@@ -711,6 +715,12 @@ impl HistoryView {
                 // WorktreeCheckout sends it (git-cowork PR #61).
                 let name = d["checkout:".len()..].to_string();
                 view.checkout_local(name, window, cx);
+            }
+            // checkout-pull:REMOTE/BRANCH: a double-click on that remote
+            // branch (checkoutAndPull), e.g. from a linked worktree.
+            Some(d) if d.starts_with("checkout-pull:") => {
+                let name = d["checkout-pull:".len()..].to_string();
+                view.checkout_and_pull(name, window, cx);
             }
             Some("worktree-picker") => {
                 let items = view.worktree_menu();
