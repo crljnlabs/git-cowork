@@ -71,25 +71,11 @@ impl HistoryView {
             top.extend(recents);
         }
         let root = self.repo.path.clone();
-        // File › Open Workspace.
-        let workspaces: Vec<MenuItem> = git_cowork_core::workspace::sorted(git_cowork_core::workspace::load())
-            .into_iter()
-            .map(|w| {
-                let id = w.id.clone();
-                MenuItem::new(w.name, move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenWorkspace(id)))
-            })
-            .collect();
-        let open_workspace = if workspaces.is_empty() { MenuItem::disabled(tr("Open Workspace")) } else { MenuItem::Submenu { title: tr("Open Workspace").into(), items: workspaces } };
         sections(vec![
             top,
             vec![
                 MenuItem::new(tr("Open Repository…"), |this, _, cx| this.choose_repository(cx)),
                 MenuItem::new(tr("Clone Repository…"), |_, _, cx| cx.emit(super::tabs::TabEvent::ShowClone)),
-                MenuItem::new(tr("Scan Folder…"), |_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
-                open_workspace,
-                MenuItem::new(tr("Settings…"), |this, _, cx| super::settings_window::open_settings(this.force_dark, cx)),
-                // AppCommands: Help › Check for Updates… on the Mac.
-                MenuItem::new(tr("Check for Updates…"), |this, _, cx| this.check_for_updates(cx)),
             ],
             vec![MenuItem::new(tr("Show in Files"), move |_, _, _| {
                 let _ = external::open(&root.to_string_lossy());
@@ -151,7 +137,12 @@ impl HistoryView {
             top.push(MenuItem::Submenu { title: tr("Open in New Tab").into(), items: others });
         }
         let base = self.repo.status.branch.clone();
-        sections(vec![top, vec![MenuItem::new(tr("Add Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base }, window, cx))]])
+        // Linux, as the sidebar's worktree menu (SidebarMenu: Reveal in Finder).
+        let here = self.repo.path.clone();
+        let show = MenuItem::new(tr("Show in Files"), move |_, _, _| {
+            let _ = external::open(&here.to_string_lossy());
+        });
+        sections(vec![top, vec![show], vec![MenuItem::new(tr("Add Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base }, window, cx))]])
     }
 
     pub(super) fn branch_title(&self) -> String {
