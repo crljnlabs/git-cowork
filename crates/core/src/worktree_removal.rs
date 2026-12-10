@@ -93,8 +93,11 @@ impl WorktreeRemoval {
             if seen.contains(&canonical(&repo)) {
                 continue;
             }
+            // --bare: its core.worktree may name a folder that is gone (the
+            // branch no longer has the submodule), and git would stop at it
+            // ("cannot chdir"); counting commits needs no files.
             let git_dir_arg = format!("--git-dir={}", repo.display());
-            let args: Vec<&str> = std::iter::once(git_dir_arg.as_str()).chain(ONLY_HERE).collect();
+            let args: Vec<&str> = [git_dir_arg.as_str(), "--bare"].into_iter().chain(ONLY_HERE).collect();
             let n: usize = line(path, &args)?.parse().ok()?;
             if n > 0 {
                 let name = repo.strip_prefix(&modules).unwrap_or(&repo);
@@ -373,6 +376,27 @@ mod tests {
         g(&f.dir, &[&format!("--git-dir={lib_git_dir}"), "tag", "-d", "mine"]);
         assert_eq!(f.check(), with_submodules(false, &[]));
         f.remove(true).unwrap();
+        assert!(!f.wt.exists());
+    }
+
+    #[test]
+    fn submodule_dropped_by_the_branch() {
+        // The branch in the worktree no longer has the submodule (it was
+        // removed on main and the branch rebased): its folder is gone, its
+        // repository stays in the worktree's git dir, and that repository's
+        // core.worktree names the missing folder. The check stopped there,
+        // and the app then ran git without --force, which refuses.
+        let f = Fixture::new("dropped", true);
+        g(&f.wt, &["rm", "-q", "lib"]);
+        g(&f.wt, &["commit", "-qm", "drop lib"]);
+        assert!(!f.lib().exists());
+        assert!(refused_for_submodules(f.remove(false)));
+
+        assert_eq!(f.check(), with_submodules(false, &[]));
+        let plan = RemovalPlan::look(&f.wt, false);
+        assert!(plan.force && plan.loses_nothing());
+        assert!(plan.still_loses_nothing(&f.wt));
+        f.remove(plan.force).unwrap();
         assert!(!f.wt.exists());
     }
 

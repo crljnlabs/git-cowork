@@ -546,7 +546,18 @@ impl HistoryView {
                         }
                     }
                     Err(e) => {
-                        let (_, message, info, actions) = this.describe("Remove worktree", &e);
+                        let (_, mut message, info, mut actions) = this.describe("Remove worktree", &e);
+                        // git refuses every worktree with submodules unless
+                        // forced. Asked without --force only when the look
+                        // before couldn't tell what is in it: the user may
+                        // still remove it, told what goes with it.
+                        if !force && e.message.contains("submodules cannot be moved or removed") {
+                            message = tr("Git doesn't remove a worktree that holds submodules. Remove Anyway deletes its folder with everything in it, uncommitted changes and the submodules' own commits too.").into();
+                            let (p, m) = (path.clone(), main.clone());
+                            actions.push(super::parts::AlertButton::new(tr("Remove Anyway"), super::parts::Role::Destructive, move |this, window, cx| {
+                                this.remove_in_background(p, true, m, false, then, window, cx)
+                            }));
+                        }
                         let command = Some(format!("git {}", e.args.join(" ")));
                         this.problem(tr("Remove worktree failed").into(), message, info, Some((command, e.message)), actions, cx);
                     }
