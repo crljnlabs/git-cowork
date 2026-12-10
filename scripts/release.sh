@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes a release of git-cowork-linux, all the way to Homebrew:
+# Makes a release of git-cowork, all the way to Homebrew:
 #
 #   scripts/release.sh [VERSION] [--prerelease | --stable] [--dry-run]
 #
@@ -17,9 +17,9 @@
 #    it marked as asked: a pre-release, or a normal release that GitHub shows
 #    as "Latest". (The workflow makes every release a pre-release, so it is
 #    never "Latest" without its .dmg.)
-# 6. Writes Casks/git-cowork-linux.rb in the Homebrew tap with the version
+# 6. Writes Casks/git-cowork.rb in the Homebrew tap with the version
 #    and the .dmg's checksum, commits and pushes it. From then on:
-#    brew install --cask --force crljnlabs/tap/git-cowork-linux (the same line updates)
+#    brew install --cask --force crljnlabs/tap/git-cowork (the same line updates)
 #
 # --dry-run: checks everything and shows the version change and the cask,
 # changes nothing.
@@ -36,7 +36,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 REPO="crljnlabs/git-cowork"
-CASK="git-cowork-linux"
+CASK="git-cowork"
 TAP_CONFIG="$HOME/.config/crljnlabs/homebrew-tap"
 TAP_DEFAULT="$HOME/Coding/homebrew-tap"
 CRATES=(crates/app/Cargo.toml crates/cli/Cargo.toml crates/core/Cargo.toml)

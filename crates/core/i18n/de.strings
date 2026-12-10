@@ -206,7 +206,7 @@
 "Update in PowerShell:" = "Aktualisiere in PowerShell:";
 "Download the new version from the release page." = "Lade die neue Version von der Versionsseite herunter.";
 "Open Release Page" = "Versionsseite öffnen";
-"Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork-linux folder." = "Mit cargo gebaute Versionen aktualisieren sich nicht selbst. Nutze git pull und cargo build in deinem git-cowork-linux-Ordner.";
+"Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork folder." = "Mit cargo gebaute Versionen aktualisieren sich nicht selbst. Nutze git pull und cargo build in deinem git-cowork-Ordner.";
 "Once a day, git-cowork asks GitHub for the newest release. Nothing about you or your repositories is sent. When there's a new version, the status bar shows how to install it." = "Einmal am Tag fragt git-cowork bei GitHub nach der neuesten Version. Dabei wird nichts über dich oder deine Repositories gesendet. Gibt es eine neue Version, zeigt die Statusleiste, wie du sie installierst.";
 
 /* Only on Linux: collapsed tab groups (Chrome), which the Mac app does not have. */
@@ -226,10 +226,10 @@
 "Edit" = "Bearbeiten";
 "Window" = "Fenster";
 "Services" = "Dienste";
-"Hide git-cowork-linux" = "git-cowork-linux ausblenden";
+"Hide git-cowork" = "git-cowork ausblenden";
 "Hide Others" = "Andere ausblenden";
 "Show All" = "Alle einblenden";
-"Quit git-cowork-linux" = "git-cowork-linux beenden";
+"Quit git-cowork" = "git-cowork beenden";
 "Quit" = "Beenden";
 "Cut" = "Ausschneiden";
 "Paste" = "Einsetzen";

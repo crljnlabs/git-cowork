@@ -1,15 +1,15 @@
 # Maintainer: crljn.labs <crljn.labs@gmail.com>
 #
-# Builds the newest commit of git-cowork-linux. One command on PATH, like the
+# Builds the newest commit of git-cowork. One command on PATH, like the
 # Mac app: `git-cowork` is the command line tool (so `git cowork list` works),
 # and `git cowork open` starts the app, which lives in /usr/lib/git-cowork/
 # (also in the application menu).
 
 pkgname=git-cowork-git
-_name=git-cowork-linux
+_name=git-cowork
 pkgver=r0
 pkgrel=1
-pkgdesc='Git client with a task board and code reviews that live in the repository (Linux port of git-cowork)'
+pkgdesc='Git client with a task board and code reviews that live in the repository '
 arch=(x86_64 aarch64)
 url=https://github.com/crljnlabs/git-cowork
 license=(MIT)

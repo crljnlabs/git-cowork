@@ -143,7 +143,7 @@ fn fetch(current: &SemanticVersion) -> Result<Option<GitHubRelease>, String> {
     let api = env("GIT_COWORK_API_BASE").unwrap_or_else(|| format!("https://api.github.com/repos/{}", update_check::REPOSITORY));
     let mut request = Request::get(format!("{api}/releases?per_page=10"));
     request.headers.push(("Accept".into(), "application/vnd.github+json".into()));
-    request.headers.push(("User-Agent".into(), format!("git-cowork-linux/{current}")));
+    request.headers.push(("User-Agent".into(), format!("git-cowork/{current}")));
     request.timeout_secs = 20;
     let answer = crate::net::send(&request)?;
     let list = (answer.status == 200).then(|| GitHubRelease::parse_list(&answer.body)).flatten();
@@ -171,7 +171,7 @@ fn way() -> UpdateWay {
     };
     let fake = |system, exe| Install { system, exe, home: Some("/home/me"), local_app_data: Some("C:/Users/me/AppData/Local"), appimage: false, homebrew: true };
     match env("GIT_COWORK_DEBUG_UPDATE_WAY").as_deref() {
-        Some("homebrew") => install = fake(System::MacOS, "/Applications/git-cowork-linux.app/Contents/MacOS/git-cowork"),
+        Some("homebrew") => install = fake(System::MacOS, "/Applications/git-cowork.app/Contents/MacOS/git-cowork"),
         Some("terminal") => install = fake(System::Linux, "/home/me/.local/lib/git-cowork/git-cowork"),
         Some("powershell") => install = fake(System::Windows, "C:/Users/me/AppData/Local/Programs/git-cowork/lib/git-cowork/git-cowork.exe"),
         Some("download") => install = fake(System::Linux, "/usr/lib/git-cowork/git-cowork"),
@@ -222,7 +222,7 @@ pub fn check_and_prompt(cx: &mut App) {
     if !updater.read(cx).can_update() {
         prompt(
             tr("Updates aren't available for this build").into(),
-            tr("Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork-linux folder.").into(),
+            tr("Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork folder.").into(),
             vec![tr("OK")],
             cx,
         );
@@ -394,7 +394,7 @@ impl HistoryView {
         if !updater.read(cx).can_update() {
             self.inform(
                 tr("Updates aren't available for this build").into(),
-                tr("Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork-linux folder.").into(),
+                tr("Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork folder.").into(),
                 cx,
             );
             return;

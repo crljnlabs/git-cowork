@@ -1,12 +1,12 @@
 #!/bin/bash
-# Installs or updates git-cowork-linux from the newest GitHub release, as the
+# Installs or updates git-cowork from the newest GitHub release, as the
 # Mac app's install.sh does:
 #
 #   curl -fsSL https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.sh | bash
 #
 # Linux (x86_64): the app, the `git cowork` command, a menu entry and icons
 #   in ~/.local (no root needed).
-# macOS (Apple Silicon): git-cowork-linux.app in /Applications, or
+# macOS (Apple Silicon): git-cowork.app in /Applications, or
 #   ~/Applications if you can't write there. Downloading with curl (not a
 #   browser) means macOS doesn't quarantine it; it is notarized anyway.
 # Windows: install.ps1.
@@ -157,30 +157,34 @@ install_mac() {
     if [ -w /Applications ]; then PREFIX=/Applications; else PREFIX="$HOME/Applications"; fi
   fi
   mkdir -p "$PREFIX" 2>/dev/null || fail "couldn't create $PREFIX. Install somewhere you can write: GIT_COWORK_PREFIX=~/Applications"
-  local APP="$PREFIX/git-cowork-linux.app"
+  local APP="$PREFIX/git-cowork.app"
   if [ ! -w "$PREFIX" ] || { [ -e "$APP" ] && [ ! -w "$APP" ]; }; then
     fail "can't write to $APP (it may belong to another user). Install into your own folder instead: GIT_COWORK_PREFIX=~/Applications"
   fi
 
-  local dmg="git-cowork-linux-$VERSION-macos-arm64.dmg"
+  local dmg="git-cowork-$VERSION-macos-arm64.dmg"
   fetch "$dmg"
   local mnt="$WORK/mnt"
   mkdir -p "$mnt"
   hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$WORK/$dmg" || fail "couldn't open the disk image."
   CLEANUP_MOUNT="$mnt"
-  [ -d "$mnt/git-cowork-linux.app" ] || fail "the download doesn't contain git-cowork-linux.app."
-  codesign --verify --deep --strict "$mnt/git-cowork-linux.app" 2>/dev/null || fail "the app's signature doesn't verify."
+  [ -d "$mnt/git-cowork.app" ] || fail "the download doesn't contain git-cowork.app."
+  codesign --verify --deep --strict "$mnt/git-cowork.app" 2>/dev/null || fail "the app's signature doesn't verify."
 
   # Swap in the new app: copy it next to the old one first, then two renames.
   # Until the last rename the old app stays where it is.
-  local NEW="$PREFIX/.git-cowork-linux.app.new" OLD="$PREFIX/.git-cowork-linux.app.old"
+  local NEW="$PREFIX/.git-cowork.app.new" OLD="$PREFIX/.git-cowork.app.old"
   CLEANUP_NEW="$NEW" CLEANUP_OLD="$OLD" CLEANUP_APP="$APP"
   rm -rf "$NEW" "$OLD"
-  ditto "$mnt/git-cowork-linux.app" "$NEW" || fail "couldn't write to $PREFIX. Install somewhere you can write: GIT_COWORK_PREFIX=~/Applications"
+  ditto "$mnt/git-cowork.app" "$NEW" || fail "couldn't write to $PREFIX. Install somewhere you can write: GIT_COWORK_PREFIX=~/Applications"
   xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
   if [ -e "$APP" ]; then
+    # The Swift app of the same name, no longer developed: this one follows it.
+    if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)" = ai.smao.git-cowork ]; then
+      say "→ Replacing the former Swift git-cowork (no longer developed; tasks and reviews in your repositories stay)"
+    fi
     say "→ Replacing $APP"
-    mv "$APP" "$OLD" || fail "couldn't move the old $APP aside. Quit git-cowork-linux, or install with GIT_COWORK_PREFIX=~/Applications"
+    mv "$APP" "$OLD" || fail "couldn't move the old $APP aside. Quit git-cowork, or install with GIT_COWORK_PREFIX=~/Applications"
   else
     say "→ Installing to $APP"
   fi
@@ -188,13 +192,12 @@ install_mac() {
   CLEANUP_OLD=""   # done: the old app is not restored any more
   rm -rf "$OLD"
 
-  say "✓ git-cowork-linux $VERSION installed in $APP"
-  say "  It is the Linux port; the Mac app (git-cowork.app) is a separate install."
+  say "✓ git-cowork $VERSION installed in $APP"
   if ! xcode-select -p >/dev/null 2>&1; then
     say "  git-cowork needs git. Install Apple's command line tools:  xcode-select --install"
   fi
-  if pgrep -f "git-cowork-linux.app/Contents/MacOS/" >/dev/null 2>&1; then
-    say "  git-cowork-linux is running; quit and reopen it to use the new version."
+  if pgrep -f "git-cowork.app/Contents/MacOS/" >/dev/null 2>&1; then
+    say "  git-cowork is running; quit and reopen it to use the new version."
   fi
 }
 

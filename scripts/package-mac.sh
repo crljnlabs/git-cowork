@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds the macOS installer: a disk image with git-cowork-linux.app, signed
+# Builds the macOS installer: a disk image with git-cowork.app, signed
 # with a Developer ID and notarized by Apple, so it opens without a warning
 # on any Mac (offline too: the ticket is stapled to it).
 #
 #   scripts/package-mac.sh [VERSION] [OUTDIR] [--no-notarize] [--upload]
-#   -> OUTDIR/git-cowork-linux-VERSION-macos-ARCH.dmg and .dmg.sha256
+#   -> OUTDIR/git-cowork-VERSION-macos-ARCH.dmg and .dmg.sha256
 #
 # VERSION defaults to crates/app/Cargo.toml's, OUTDIR to dist.
 #
@@ -81,7 +81,7 @@ or build with --no-notarize"
 fi
 
 VERSION="$version" scripts/build-mac-app.sh
-app="dist/git-cowork-linux.app"
+app="dist/git-cowork.app"
 
 # Hardened runtime and Apple's timestamp: both required for notarization. The
 # app needs no entitlements: no JIT, no plug-ins, it only starts programs.
@@ -90,7 +90,7 @@ codesign --force --options runtime --timestamp --sign "$sha1" "$app"
 codesign --verify --deep --strict --verbose=1 "$app"
 
 mkdir -p "$out"
-dmg="$out/git-cowork-linux-$version-macos-$arch.dmg"
+dmg="$out/git-cowork-$version-macos-$arch.dmg"
 say "Making $dmg"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
@@ -98,7 +98,7 @@ cp -R "$app" "$stage/"
 # Drag the app onto this to install.
 ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
-hdiutil create -quiet -volname "git-cowork-linux $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+hdiutil create -quiet -volname "git-cowork $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
 codesign --force --timestamp --sign "$sha1" "$dmg"
 
 if [ $notarize = 1 ]; then

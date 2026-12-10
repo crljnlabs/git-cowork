@@ -2,11 +2,11 @@
   <img src="packaging/icons/git-cowork-128.png" width="128" height="128" alt="git-cowork icon">
 </p>
 
-<h1 align="center">git-cowork-linux</h1>
+<h1 align="center">git-cowork</h1>
 
 <p align="center">
-  <a href="https://github.com/michael-smao/git-cowork">git-cowork</a> for Linux, Windows and Mac: the small, fast git client with a task board and code reviews that live inside your repo.<br>
-  Same tasks and reviews as the Mac app, in the same repository. Work in progress.
+  The small, fast git client with a task board and code reviews that live inside your repo, for Linux, Windows and Mac.<br>
+  It continues the <a href="https://github.com/michael-smao/git-cowork">Swift Mac app</a>, which is no longer developed: same tasks and reviews, in the same repository. Work in progress.
 </p>
 
 <p align="center">
@@ -28,11 +28,24 @@
 **Mac** (Apple Silicon, macOS 14 or newer), with Homebrew:
 
 ```bash
-brew install --cask --force crljnlabs/tap/git-cowork-linux
+brew install --cask --force crljnlabs/tap/git-cowork
 ```
 
-The same line updates, and `--force` replaces a `git-cowork-linux.app` that
+The same line updates, and `--force` replaces a `git-cowork.app` that
 was installed another way.
+
+**Switching from the Swift Mac app or from `git-cowork-linux`** (this app's
+name until version 0.1.4): remove them first, then install as above. Tasks
+and reviews live in your repositories and stay, and so do git-cowork-linux's
+settings.
+
+```bash
+brew uninstall --cask michael-smao/tap/git-cowork
+```
+
+```bash
+brew uninstall --cask crljnlabs/tap/git-cowork-linux
+```
 
 **Without Homebrew**, one line as for the Mac app: it downloads the newest
 release, checks its checksum and installs the app (on Linux and Windows also
@@ -52,9 +65,8 @@ irm https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1 | ie
 - **Linux**: into `~/.local`: the app in `lib/git-cowork`, `git cowork` in
   `bin`, a menu entry and icons. Needs glibc 2.35 or newer (Debian 12,
   Ubuntu 22.04, Fedora 36 and newer).
-- **macOS**: `git-cowork-linux.app` in `/Applications` (or `~/Applications`),
-  signed and notarized. The Mac app itself is
-  [git-cowork](https://github.com/michael-smao/git-cowork); this is the port.
+- **macOS**: `git-cowork.app` in `/Applications` (or `~/Applications`),
+  signed and notarized. It replaces the former Swift app of the same name.
 - **Windows**: for your user in `%LOCALAPPDATA%\Programs\git-cowork`, with a
   Start menu entry and `git cowork` on PATH. Remove it in Settings › Apps.
 
@@ -132,7 +144,7 @@ It does, in order:
    workflow is done, adds it to the release. Only then marks it as asked
    (the workflow makes every release a pre-release, so it is never "Latest"
    without its `.dmg`).
-4. Writes `Casks/git-cowork-linux.rb` in the Homebrew tap
+4. Writes `Casks/git-cowork.rb` in the Homebrew tap
    ([crljnlabs/homebrew-tap](https://github.com/crljnlabs/homebrew-tap)) with
    the new version and the `.dmg`'s checksum, and pushes it. The tap folder is
    asked once and remembered, like Anydeck's.
