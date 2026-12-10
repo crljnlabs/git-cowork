@@ -699,7 +699,9 @@ impl WelcomeView {
         div()
             .id(id)
             .flex_1()
-            .min_w_0()
+            // Three side by side at the content's width; a narrower window
+            // (one made smaller from outside) puts them below each other.
+            .min_w(px(200.))
             .flex()
             .items_start()
             .gap(px(12.))
@@ -891,8 +893,9 @@ impl Render for WelcomeView {
             .map(|k| super::text_width(&git_cowork_core::shortcuts::labels(tr(k)), 11., FontWeight::NORMAL, window))
             .into_iter()
             .fold(0., f32::max);
+        let content_width = 640. + 3. * (longest - 29.).max(0.);
         let content = div()
-            .w(px(640. + 3. * (longest - 29.).max(0.)))
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(24.))
@@ -907,6 +910,7 @@ impl Render for WelcomeView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     // HStack(spacing: Theme.Space.l)
                     .gap(px(12.))
                     .child(self.tile("welcome-open", tr("Open Repository…"), tr("A repository or worktree folder"), "folder", git_cowork_core::shortcuts::labels(tr("Ctrl+O")), &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
@@ -960,7 +964,9 @@ impl Render for WelcomeView {
                     this.open(p.clone(), window, cx);
                 }
             }))
-            .when(!self.only_clone, |d| d.child(div().pt(px(72.)).px(px(32.)).pb(px(32.)).child(content)))
+            // As wide as WelcomeView.Layout.contentWidth, narrower when the
+            // window is: then nothing is cut off at the left.
+            .when(!self.only_clone, |d| d.child(div().w_full().max_w(px(content_width + 64.)).pt(px(72.)).px(px(32.)).pb(px(32.)).child(content)))
             .children(clone)
             .children(menu)
             .children(delete)
