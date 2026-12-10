@@ -301,6 +301,10 @@ impl TabsView {
     ) -> Self {
         let mut v = Self::empty(force_dark);
         Self::register(cx);
+        // --demo clone:URL: the clone sheet with URL typed in (snapshots).
+        if let Some(url) = start.demo.as_deref().and_then(|d| d.strip_prefix("clone:")).map(str::to_string) {
+            cx.defer_in(window, move |this, window, cx| this.show_clone_with(url, window, cx));
+        }
         let here = TabTarget::path(git_cowork_core::session::real(&repo.path));
         let tab = v.repo_tab(repo, start, None, window, cx);
         let mut tab = Some(tab);
@@ -906,6 +910,14 @@ impl TabsView {
         let at = (self.active + 1).min(self.tabs.len());
         self.insert_tab(at, tab);
         self.select(at, window, cx);
+    }
+
+    /// The clone sheet with `url` typed in (--demo clone:URL, snapshots).
+    fn show_clone_with(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_clone(window, cx);
+        if let Some((v, _)) = &self.clone {
+            v.update(cx, |v, cx| v.set_clone_url(url, window, cx));
+        }
     }
 
     fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2191,6 +2203,8 @@ impl Render for TabsView {
             .flex()
             .flex_col()
             .font_family(theme::FONT)
+            // Text fields in overlays draw in the inherited color.
+            .text_color(p.text)
             .bg(p.toolbar)
             .child(strip)
             .child(div().flex_1().min_h_0().child(content))

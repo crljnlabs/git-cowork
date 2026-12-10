@@ -67,11 +67,15 @@ pub struct Settings {
     /// History columns the user hid from the header menu: "author", "date",
     /// "sha" (Prefs.historyHiddenColumns; Author and SHA when never set).
     pub history_hidden_columns: Vec<String>,
+    /// The folder the last clone went into; empty: none yet. Linux: the
+    /// clone sheet offers it again (git-cowork starts at ~/Documents/GitHub
+    /// or home every time).
+    pub clone_parent: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()] }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new() }
     }
 }
 
@@ -117,6 +121,7 @@ impl Settings {
                     }
                 }
                 "editor" => s.editor = v,
+                "clone_parent" => s.clone_parent = v,
                 "terminal" => s.terminal = v,
                 "host_overrides" => s.host_overrides = v,
                 "cowork_auto_sync" => s.cowork_auto_sync = flag(&v).unwrap_or(true),
@@ -175,7 +180,7 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\ncheck_updates = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\ncheck_updates = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\nclone_parent = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -194,7 +199,8 @@ impl Settings {
                 let mut h = self.history_hidden_columns.clone();
                 h.sort();
                 h.join(",")
-            }
+            },
+            escape(&self.clone_parent)
         )
     }
 }
@@ -270,6 +276,7 @@ mod tests {
             inspector_width: 600.,
             command_log_height: 320.5,
             history_hidden_columns: vec!["date".into()],
+            clone_parent: "C:\\new\\repos".into(),
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
         // All shown is kept, not mistaken for "never set".

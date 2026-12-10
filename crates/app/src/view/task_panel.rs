@@ -1010,6 +1010,8 @@ pub fn editor_box(focused: bool, p: &Palette) -> Div {
     div()
         .rounded(px(6.))
         .bg(p.content)
+        // Typed text inherits its color (see sheets::field).
+        .text_color(p.text)
         .border(px(if focused { 2. } else { 1. }))
         .border_color(if focused { alpha(p.accent, 0.8) } else { p.separator })
 }
