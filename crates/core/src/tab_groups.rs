@@ -6,7 +6,10 @@
 //! Saved beside the session in $XDG_STATE_HOME/git-cowork/tab-groups: per
 //! group a line "group\t<id>\t<color>\t<title>", then its tabs, one per line
 //! as in the session file. Keyed by what the tabs show, so a version that
-//! saves only the session can't shift them onto other tabs.
+//! saves only the session can't shift them onto other tabs. A collapsed
+//! group has a line "collapsed" right after its own (Linux only: the user
+//! wanted Chrome's collapsing, which the Mac app doesn't have; a version
+//! without it reads the line as a tab that matches no tab, and ignores it).
 
 use std::path::PathBuf;
 
@@ -42,6 +45,20 @@ impl Color {
         Color::Orange,
     ];
 
+    /// The order new groups take them in (Linux: the user wanted a real
+    /// color first, the Mac starts with grey).
+    pub const NEW: [Color; 9] = [
+        Color::Blue,
+        Color::Red,
+        Color::Yellow,
+        Color::Green,
+        Color::Pink,
+        Color::Purple,
+        Color::Cyan,
+        Color::Orange,
+        Color::Grey,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Color::Grey => "grey",
@@ -64,12 +81,14 @@ impl Color {
     }
 }
 
-/// TabGroup: a name (may be empty: the label then shows just the color) and a color.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// TabGroup: a name (may be empty: the label then shows just the color) and
+/// a color; collapsed, only its label shows (Chrome, not the Mac app).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Group {
     pub id: String,
     pub title: String,
     pub color: Color,
+    pub collapsed: bool,
 }
 
 /// SavedTabGroup: a group and its tabs, in tab order.
@@ -79,9 +98,10 @@ pub struct Saved {
     pub tabs: Vec<TabTarget>,
 }
 
-/// nextColor: the first color no group has yet, else the one fewest groups have.
+/// nextColor: the first color no group has yet, else the one fewest groups
+/// have; in the order of `Color::NEW`.
 pub fn next_color(used: &[Color]) -> Color {
-    Color::ALL
+    Color::NEW
         .into_iter()
         .min_by_key(|c| used.iter().filter(|u| *u == c).count())
         .unwrap_or_default()
@@ -222,19 +242,36 @@ pub fn positions(
     spacing: f64,
     label_width: impl Fn(&str) -> f64,
 ) -> Vec<f64> {
+    positions_collapsed(row, &[], tab_width, spacing, label_width)
+}
+
+/// positions, with the tabs of the groups in `collapsed` not shown: they
+/// take no room and sit where the next item starts.
+pub fn positions_collapsed(
+    row: &[Option<String>],
+    collapsed: &[String],
+    tab_width: f64,
+    spacing: f64,
+    label_width: impl Fn(&str) -> f64,
+) -> Vec<f64> {
     let mut x = 0.;
     items(row)
         .iter()
         .map(|item| {
             let at = x;
-            x += spacing
-                + match item {
-                    Item::Label(g) => label_width(g),
-                    Item::Tab(_) => tab_width,
-                };
+            x += match item {
+                Item::Label(g) => spacing + label_width(g),
+                Item::Tab(i) if hidden(row, collapsed, *i) => 0.,
+                Item::Tab(_) => spacing + tab_width,
+            };
             at
         })
         .collect()
+}
+
+/// Whether tab `i` is in one of the `collapsed` groups.
+pub fn hidden(row: &[Option<String>], collapsed: &[String], i: usize) -> bool {
+    row.get(i).and_then(|g| g.as_ref()).is_some_and(|g| collapsed.contains(g))
 }
 
 /// Each tab's leading x, for dragging.
@@ -244,9 +281,20 @@ pub fn slots(
     spacing: f64,
     label_width: impl Fn(&str) -> f64,
 ) -> Vec<f64> {
+    slots_collapsed(row, &[], tab_width, spacing, label_width)
+}
+
+/// slots, with the groups in `collapsed` showing only their labels.
+pub fn slots_collapsed(
+    row: &[Option<String>],
+    collapsed: &[String],
+    tab_width: f64,
+    spacing: f64,
+    label_width: impl Fn(&str) -> f64,
+) -> Vec<f64> {
     items(row)
         .iter()
-        .zip(positions(row, tab_width, spacing, label_width))
+        .zip(positions_collapsed(row, collapsed, tab_width, spacing, label_width))
         .filter_map(|(item, x)| matches!(item, Item::Tab(_)).then_some(x))
         .collect()
 }
@@ -305,6 +353,9 @@ pub fn serialize(saved: &[Saved]) -> String {
             s.group.color.name(),
             one_line(&s.group.title)
         ));
+        if s.group.collapsed {
+            out.push_str("collapsed\n");
+        }
         for t in &s.tabs {
             out.push_str(&t.line());
             out.push('\n');
@@ -323,9 +374,13 @@ pub fn parse(text: &str) -> Vec<Saved> {
             let title = parts.next().unwrap_or_default().to_string();
             if !id.is_empty() {
                 saved.push(Saved {
-                    group: Group { id, title, color },
+                    group: Group { id, title, color, collapsed: false },
                     tabs: vec![],
                 });
+            }
+        } else if line == "collapsed" && saved.last().is_some_and(|s| s.tabs.is_empty()) {
+            if let Some(s) = saved.last_mut() {
+                s.group.collapsed = true;
             }
         } else if let (Some(s), Some(tab)) = (saved.last_mut(), TabTarget::parse(line)) {
             s.tabs.push(tab);
@@ -369,13 +424,14 @@ mod tests {
 
     #[test]
     fn new_groups_take_an_unused_color() {
-        assert_eq!(next_color(&[]), Color::Grey);
+        // A real color first (Linux; the Mac starts with grey).
+        assert_eq!(next_color(&[]), Color::Blue);
         assert_eq!(next_color(&[Color::Grey, Color::Blue]), Color::Red);
         // All taken once: the first again; then the one used least.
-        assert_eq!(next_color(&Color::ALL), Color::Grey);
+        assert_eq!(next_color(&Color::ALL), Color::Blue);
         let mut used = Color::ALL.to_vec();
-        used.push(Color::Grey);
-        assert_eq!(next_color(&used), Color::Blue);
+        used.push(Color::Blue);
+        assert_eq!(next_color(&used), Color::Red);
     }
 
     #[test]
@@ -532,6 +588,7 @@ mod tests {
             id: "1".into(),
             title: "Work\tday".into(),
             color: Color::Blue,
+            collapsed: false,
         };
         let groups = [
             work.clone(),
@@ -539,6 +596,7 @@ mod tests {
                 id: "2".into(),
                 title: String::new(),
                 color: Color::Red,
+                collapsed: false,
             },
         ];
         let s = saved(
@@ -581,6 +639,7 @@ mod tests {
             id: id.into(),
             title: String::new(),
             color: Color::Red,
+            collapsed: false,
         };
         let (groups, members) = restored(&[
             Saved {
@@ -594,5 +653,31 @@ mod tests {
         ]);
         assert_eq!(members, [(a, "1".to_string())]);
         assert_eq!(groups.len(), 2);
+    }
+
+    #[test]
+    fn a_collapsed_group_is_saved_and_read_back() {
+        let a = TabTarget::path("/a");
+        let g = Group { id: "1".into(), title: "K".into(), color: Color::Green, collapsed: true };
+        let text = serialize(&saved(&[a.clone()], &row(&[Some("1")]), &[g.clone()]));
+        assert_eq!(text, "group\t1\tgreen\tK\ncollapsed\n/a\n");
+        let (groups, members) = restored(&parse(&text));
+        assert_eq!(groups, [g]);
+        assert_eq!(members, [(a, "1".to_string())]);
+        // Only right after the group's line; elsewhere it is a tab's path.
+        assert!(!parse("group\t1\tgreen\tK\n/a\ncollapsed\n")[0].group.collapsed);
+    }
+
+    #[test]
+    fn collapsed_groups_take_only_their_label() {
+        // label(10) a b, label(10) c d (collapsed), e; tabs 100 wide, spacing 4.
+        let r = row(&[Some("1"), Some("1"), Some("2"), Some("2"), None]);
+        let w = |_: &str| 10.;
+        assert_eq!(slots(&r, 100., 4., w), [14., 118., 236., 340., 444.]);
+        let collapsed = ["2".to_string()];
+        // c and d sit where e starts, right after their label.
+        assert_eq!(slots_collapsed(&r, &collapsed, 100., 4., w), [14., 118., 236., 236., 236.]);
+        assert!(hidden(&r, &collapsed, 2) && hidden(&r, &collapsed, 3));
+        assert!(!hidden(&r, &collapsed, 0) && !hidden(&r, &collapsed, 4));
     }
 }
