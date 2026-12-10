@@ -297,27 +297,52 @@ impl HistoryView {
     }
 
     /// Alert over a dimmed window: title, message, details, buttons.
-    pub(super) fn confirm_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn confirm_overlay(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
         let problem = c.problem;
-        let mut row = div().flex().justify_end().items_center().gap(px(8.)).pt(px(if problem.is_some() { 0. } else { 8. }));
+        let card_w = if problem.is_some() { 520. } else if c.buttons.len() > 2 { 420. } else { 320. };
+        let padding = if problem.is_some() { 24. } else { 18. };
+        // As NSAlert lays out RepoView's .alert: the buttons side by side
+        // while they fit, else one under the other at full width, the
+        // default on top and Cancel at the bottom. Side by side, long
+        // titles ran out of the card on the left and hid Cancel.
+        let button_w = |title: &str, weight: FontWeight| super::text_width(title, 11., weight, window) + 2. * 10. + 2.;
+        let weight = |role: Role| if matches!(role, Role::Cancel | Role::Normal) { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD };
+        let mut need = c.buttons.iter().map(|b| button_w(&b.title, weight(b.role)) + 8.).sum::<f32>() - 8.;
         if problem.is_some() {
-            row = row
-                .child(neutral_button("alert-log", tr("Command Log"), p).on_click(cx.listener(|this, _, _, cx| {
-                    this.confirm = None;
-                    this.show_log = true;
-                    cx.notify();
-                })))
-                .child(div().flex_1());
+            need += button_w(tr("Command Log"), FontWeight::MEDIUM) + 8.;
         }
-        for (ix, b) in c.buttons.iter().enumerate() {
+        let stacked = need > card_w - 2. * padding - 2.;
+        let log_button = |cx: &mut Context<Self>| {
+            neutral_button("alert-log", tr("Command Log"), p).on_click(cx.listener(|this, _, _, cx| {
+                this.confirm = None;
+                this.show_log = true;
+                cx.notify();
+            }))
+        };
+        let top = if problem.is_some() { 0. } else { 8. };
+        let mut row = if stacked {
+            div().flex().flex_col().gap(px(8.)).pt(px(top))
+        } else {
+            div().flex().justify_end().items_center().gap(px(8.)).pt(px(top))
+        };
+        if problem.is_some() && !stacked {
+            row = row.child(log_button(cx)).child(div().flex_1());
+        }
+        let order: Vec<usize> = if stacked { (0..c.buttons.len()).rev().collect() } else { (0..c.buttons.len()).collect() };
+        for ix in order {
+            let b = &c.buttons[ix];
             let id = SharedString::from(format!("alert-button-{ix}"));
             let el = match b.role {
                 Role::Cancel | Role::Normal => neutral_button(id, b.title.clone(), p),
                 Role::Primary => primary_button(id, b.title.clone(), None, p.accent, p),
                 Role::Destructive => primary_button(id, b.title.clone(), None, p.deleted, p),
             };
+            let el = if stacked { el.w_full().justify_center() } else { el };
             row = row.child(el.on_click(cx.listener(move |this, _, window, cx| this.press(ix, window, cx))));
+        }
+        if problem.is_some() && stacked {
+            row = row.child(log_button(cx).w_full().justify_center());
         }
         let details = c.details.as_ref().map(|(command, output)| {
             let open = c.show_details;
@@ -355,11 +380,11 @@ impl HistoryView {
             });
         let card = div()
             .id("confirm-card")
-            .w(px(if problem.is_some() { 520. } else if c.buttons.len() > 2 { 420. } else { 320. }))
+            .w(px(card_w))
             .flex()
             .flex_col()
             .gap(px(if problem.is_some() { 12. } else { 8. }))
-            .p(px(if problem.is_some() { 24. } else { 18. }))
+            .p(px(padding))
             .rounded(px(12.))
             .bg(p.content)
             .border_1()

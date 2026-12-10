@@ -775,7 +775,11 @@ impl HistoryView {
             }
             Some("sheet-branch") => view.open_sheet(sheets::SheetKind::NewBranch { from: "main".into(), label: "main".into() }, window, cx),
             Some("sheet-worktree") => view.open_sheet(sheets::SheetKind::AddWorktree { base: Some("main".into()) }, window, cx),
-            Some("sheet-push") => view.open_sheet(sheets::SheetKind::PushTarget { branch: "feature/login".into() }, window, cx),
+            Some("push-where") => view.ask_push_target("feat/analysis-authoring".into(), "origin/development".into(), "origin".into(), false, cx),
+            // `push-where:BRANCH`: a long name stacks the buttons.
+            Some(d) if d.starts_with("push-where:") => view.ask_push_target(d["push-where:".len()..].into(), "origin/development".into(), "origin".into(), false, cx),
+            Some("sheet-push-other") => view.open_sheet(sheets::SheetKind::PushTarget { branch: "feat/analysis-authoring".into(), force: false, other: true }, window, cx),
+            Some("sheet-push") => view.open_sheet(sheets::SheetKind::PushTarget { branch: "feature/login".into(), force: false, other: false }, window, cx),
             Some("sheet-stash") => view.open_sheet(sheets::SheetKind::Stash, window, cx),
             Some("sheet-tag") => {
                 let sha = view.repo.head_id.clone();
@@ -1656,7 +1660,7 @@ impl HistoryView {
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
             .children(self.menu_overlay(&p, window, cx))
-            .children(self.confirm_overlay(&p, cx))
+            .children(self.confirm_overlay(&p, window, cx))
             .into_any_element()
     }
 
@@ -1891,7 +1895,7 @@ impl Render for HistoryView {
             .children(self.inbox_overlay(&p, cx))
             .children(self.update_overlay(&p, cx))
             .children(self.menu_overlay(&p, window, cx))
-            .children(self.confirm_overlay(&p, cx))
+            .children(self.confirm_overlay(&p, window, cx))
             .into_any_element()
     }
 }

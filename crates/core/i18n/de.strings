@@ -175,3 +175,12 @@
 
 /* Only on Linux: collapsed tab groups (Chrome), which the Mac app does not have. */
 "%lld tabs" = "%lld Tabs";
+
+/* Linux: "Where should … go?" offers any branch on the remote. */
+"Other…" = "Anderer…";
+"%@ follows %@, a branch with another name. Push your commits to a new branch %@/%@ that it follows from now on, or pick another one." = "%@ folgt %@, einem Branch mit anderem Namen. Pushe deine Commits in einen neuen Branch %@/%@, dem er ab jetzt folgt, oder wähle einen anderen.";
+"Pick a branch on the remote or type a new name. %@ follows it from now on." = "Wähle einen Branch auf dem Remote oder gib einen neuen Namen ein. %@ folgt ihm ab jetzt.";
+
+/* Linux: a push refused after a rebase or amend. */
+"The server has older versions of your commits" = "Auf dem Server liegen ältere Versionen deiner Commits";
+"%@ on the server still has your commits from before a rebase or an amend. Your branch has all of them in their newer form, so nothing is lost: Force Push replaces them. Pulling would bring the old ones back next to the new." = "%@ auf dem Server hat noch deine Commits von vor einem Rebase oder Amend. Dein Branch hat sie alle in neuerer Form, es geht also nichts verloren: Force Push ersetzt sie. Ein Pull würde die alten neben die neuen zurückholen.";
