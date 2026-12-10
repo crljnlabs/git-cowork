@@ -76,7 +76,7 @@ Depends: git, libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libv
 Recommends: libnotify-bin, xdg-utils, libsecret-tools, curl, openssh-client
 Section: vcs
 Priority: optional
-Homepage: https://github.com/crljnlabs/git-cowork-linux
+Homepage: https://github.com/crljnlabs/git-cowork
 Description: $summary
  Linux port of git-cowork: history graph, branches, worktrees and stashes,
  with tasks, reviews and comments stored in the repository and shared with
@@ -97,7 +97,7 @@ Version:        $pkgver
 Release:        1
 Summary:        $summary
 License:        MIT
-URL:            https://github.com/crljnlabs/git-cowork-linux
+URL:            https://github.com/crljnlabs/git-cowork
 Requires:       git
 Requires:       libxcb
 Requires:       libxkbcommon

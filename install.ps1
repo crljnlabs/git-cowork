@@ -1,7 +1,7 @@
 # Installs or updates git-cowork on Windows from the newest GitHub release,
 # like install.sh on Linux and the Mac app's one-line install. In PowerShell:
 #
-#   irm https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1 | iex
 #
 # Downloads the setup .exe, checks its checksum and runs it for this user
 # (no administrator): %LOCALAPPDATA%\Programs\git-cowork, a Start menu entry,
@@ -22,7 +22,7 @@ function Install-GitCowork {
     # GitHub needs TLS 1.2, which Windows PowerShell 5.1 doesn't always offer by itself.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $repo = if ($env:GIT_COWORK_REPO) { $env:GIT_COWORK_REPO } else { "crljnlabs/git-cowork-linux" }
+    $repo = if ($env:GIT_COWORK_REPO) { $env:GIT_COWORK_REPO } else { "crljnlabs/git-cowork" }
     # For testing against a local copy of the release files.
     $downloads = if ($env:GIT_COWORK_DOWNLOAD_BASE) { $env:GIT_COWORK_DOWNLOAD_BASE } else { "https://github.com/$repo/releases/download" }
     $api = if ($env:GIT_COWORK_API_BASE) { $env:GIT_COWORK_API_BASE } else { "https://api.github.com/repos/$repo" }

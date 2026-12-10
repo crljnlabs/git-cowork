@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/crljnlabs/git-cowork-linux/releases"><img src="https://img.shields.io/github/v/release/crljnlabs/git-cowork-linux?include_prereleases&label=release" alt="Newest release"></a>
+  <a href="https://github.com/crljnlabs/git-cowork/releases"><img src="https://img.shields.io/github/v/release/crljnlabs/git-cowork?include_prereleases&label=release" alt="Newest release"></a>
   <img src="https://img.shields.io/badge/Linux-x86__64-black?logo=linux&logoColor=white" alt="Linux x86_64">
   <img src="https://img.shields.io/badge/Windows-x86__64-black" alt="Windows x86_64">
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14+">
@@ -41,12 +41,12 @@ updates.
 
 ```bash
 # Linux (x86_64) and macOS (Apple Silicon), in a terminal
-curl -fsSL https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.sh | bash
 ```
 
 ```powershell
 # Windows, in PowerShell
-irm https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1 | iex
 ```
 
 - **Linux**: into `~/.local`: the app in `lib/git-cowork`, `git cowork` in

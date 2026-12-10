@@ -11,7 +11,7 @@
 
 #define AppName "git-cowork"
 #define AppPublisher "crljn.labs"
-#define AppUrl "https://github.com/crljnlabs/git-cowork-linux"
+#define AppUrl "https://github.com/crljnlabs/git-cowork"
 #define AppExe "{app}\lib\git-cowork\git-cowork.exe"
 
 [Setup]

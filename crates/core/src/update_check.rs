@@ -8,7 +8,7 @@
 use crate::semantic_version::SemanticVersion;
 
 /// Where the releases are ("owner/name" on GitHub).
-pub const REPOSITORY: &str = "crljnlabs/git-cowork-linux";
+pub const REPOSITORY: &str = "crljnlabs/git-cowork";
 
 /// The Homebrew command, with the tap's full name: so Homebrew taps and
 /// trusts it by itself and refreshes the tap first (a bare `brew upgrade`
@@ -16,8 +16,8 @@ pub const REPOSITORY: &str = "crljnlabs/git-cowork-linux";
 /// is already in /Applications but wasn't installed with Homebrew.
 pub const HOMEBREW_COMMAND: &str = "brew install --cask --force crljnlabs/tap/git-cowork-linux";
 
-const INSTALL_SH: &str = "https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.sh";
-const INSTALL_PS1: &str = "https://raw.githubusercontent.com/crljnlabs/git-cowork-linux/main/install.ps1";
+const INSTALL_SH: &str = "https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.sh";
+const INSTALL_PS1: &str = "https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1";
 
 /// One release from GitHub's `GET /repos/{owner}/{repo}/releases`.
 #[derive(Debug, Clone, PartialEq, Eq)]
