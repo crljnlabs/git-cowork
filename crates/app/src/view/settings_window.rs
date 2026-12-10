@@ -1175,6 +1175,8 @@ impl SettingsView {
             .flex()
             .flex_col()
             .font_family(theme::FONT)
+            // Text fields draw in the inherited color (HistoryView's root too).
+            .text_color(p.text)
             .key_context("SettingsWindow")
             .track_focus(&self.focus)
             // Esc closes an open sheet (SheetScaffold's Cancel).

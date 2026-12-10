@@ -119,7 +119,12 @@ pub fn clone_folder_name(url: &str) -> String {
 }
 
 /// CloneSheet.defaultParent: ~/Documents/GitHub when it exists, else home.
+/// Linux: the folder of the last clone first, while it still exists.
 fn default_parent() -> PathBuf {
+    let last = PathBuf::from(git_cowork_core::settings::current().clone_parent);
+    if !last.as_os_str().is_empty() && last.is_dir() {
+        return last;
+    }
     let home = git_cowork_core::dirs::home().unwrap_or_else(|| PathBuf::from("/"));
     let gh = home.join("Documents").join("GitHub");
     if gh.is_dir() { gh } else { home }
@@ -213,6 +218,13 @@ impl WelcomeView {
     pub fn only_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.only_clone = true;
         self.show_clone(window, cx);
+    }
+
+    /// Types `url` into the open clone sheet (TabsView::show_clone_with).
+    pub fn set_clone_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = &self.clone {
+            c.url.update(cx, |s, cx| s.set_value(url, window, cx));
+        }
     }
 
     fn show_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,6 +342,7 @@ impl WelcomeView {
         let picked = c.list.as_ref().and_then(|l| l.picked.clone());
         let pick_arg = picked.filter(|a| crate::accounts::all().iter().filter(|b| b.host == a.host).count() > 1).map(|a| format!("{}={}", git_cowork_core::host::repo_accounts::config_key(&a.host), a.username));
         let _ = window;
+        let folder = parent.to_string_lossy().into_owned();
         self._task = Some(cx.spawn(async move |this, cx| {
             let d = dest.clone();
             let r = cx
@@ -350,6 +363,10 @@ impl WelcomeView {
                 }
                 match r {
                     Ok(()) => {
+                        // The next clone starts in the same folder.
+                        if let Err(e) = git_cowork_core::settings::update(|s| s.clone_parent = folder) {
+                            eprintln!("could not save the settings: {e}");
+                        }
                         this.clone = None;
                         this.pending_open = Some(dest);
                     }
@@ -678,7 +695,7 @@ impl WelcomeView {
             .bg(p.control)
             .text_size(px(13.))
             .child(icon("search", 13., p.secondary))
-            .child(div().flex_1().min_w_0().overflow_hidden().child(Input::new(&input)))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_color(p.text).child(Input::new(&input)))
             .when(filtering, |d| {
                 d.child(
                     div()
@@ -732,18 +749,30 @@ impl WelcomeView {
         let name = clone_folder_name(&c.url.read(cx).value());
         let ok = !name.is_empty() && !c.running;
         let small = |t: String, col: Rgba| text(t, 11., col).line_height(px(14.));
+        let label = |t: &'static str| text(t, 11., p.secondary).font_weight(FontWeight::MEDIUM);
         let mut body = div().flex().flex_col().gap(px(10.));
         if let Some(l) = &c.list {
-            body = body.child(self.repo_list(l, p, cx)).child(text(tr("Or Enter a URL"), 11., p.secondary).font_weight(FontWeight::MEDIUM));
+            body = body.child(self.repo_list(l, p, cx));
         }
-        body = body.child(field(&c.url, p)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(div().flex_1().min_w_0().child(small(tilde(&c.parent), p.secondary).truncate()))
-                .child(push_button("clone-choose", tr("Choose…"), false, !c.running, p).on_click(cx.listener(|this, _, _, cx| this.choose_parent(cx)))),
-        );
+        // Linux (the user asked for it): labelled URL and folder fields of
+        // one height, the folder a field with Choose… at its end, in place of
+        // CloneSheet's path in small print beside a button.
+        let choose = !c.running;
+        let folder = super::sheets::field_frame(p)
+            .id("clone-folder")
+            .h(px(30.))
+            .pl(px(8.))
+            .pr(px(3.))
+            .gap(px(6.))
+            .child(icon("folder", 14., p.secondary))
+            // A long path loses its middle: its start and the folder stay.
+            .child(div().flex_1().min_w_0().child(text(tilde(&c.parent), 13., p.text).whitespace_nowrap().overflow_hidden().text_ellipsis_middle()))
+            // The whole field picks the folder, its button too.
+            .child(push_button("clone-choose", tr("Choose…"), false, choose, p).rounded(px(4.)))
+            .when(choose, |d| d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.choose_parent(cx))));
+        body = body
+            .child(div().flex().flex_col().gap(px(6.)).child(label(if c.list.is_some() { tr("Or Enter a URL") } else { tr("URL") })).child(field(&c.url, p).h(px(30.)).px(px(8.))))
+            .child(div().flex().flex_col().gap(px(6.)).child(label(tr("Folder"))).child(folder));
         if let Some(existing) = c.existing.clone() {
             let e2 = existing.clone();
             body = body.child(
@@ -762,7 +791,21 @@ impl WelcomeView {
                     }))),
             );
         } else if !name.is_empty() {
-            body = body.child(small(trf("Clones into %@", &[&tilde(&Self::clone_destination(&c.parent, &name))]), p.secondary));
+            // "Clones into" as text, the folder it makes stands out.
+            let dest = tilde(&Self::clone_destination(&c.parent, &name));
+            let marked = trf("Clones into %@", &[&"\u{0}"]);
+            let (before, after) = marked.split_once('\u{0}').unwrap_or((marked.as_str(), ""));
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(icon("folder-down", 14., p.secondary))
+                    .when(!before.trim().is_empty(), |d| d.child(text(before.trim().to_string(), 13., p.secondary).flex_none()))
+                    .child(text(dest, 13., p.text).font_weight(FontWeight::MEDIUM).min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis_middle())
+                    .when(!after.trim().is_empty(), |d| d.child(text(after.trim().to_string(), 13., p.secondary).flex_none())),
+            );
         }
         let card = div()
             .id("clone-card")
@@ -954,6 +997,8 @@ impl Render for WelcomeView {
             .relative()
             .size_full()
             .font_family(theme::FONT)
+            // Text fields draw in the inherited color (HistoryView's root too).
+            .text_color(p.text)
             // Only the clone sheet: over the repository tab, which stays visible.
             .when(!self.only_clone, |d| d.bg(p.content))
             .flex()

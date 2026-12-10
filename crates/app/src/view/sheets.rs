@@ -1786,18 +1786,26 @@ mod tests {
     }
 }
 
-/// NSTextField, rounded border.
-pub(super) fn field(state: &Entity<InputState>, p: &Palette) -> Div {
+/// NSTextField's box: a rounded border on the field color.
+pub(super) fn field_frame(p: &Palette) -> Div {
     div()
         .flex()
         .items_center()
-        .h(px(24.))
-        .px(px(7.))
         .rounded(px(6.))
         .bg(if p.dark { theme::white(1., 0.06) } else { theme::white(1., 1.) })
         .border_1()
         .border_color(if p.dark { theme::white(1., 0.15) } else { theme::white(0., 0.15) })
+}
+
+/// NSTextField, rounded border.
+pub(super) fn field(state: &Entity<InputState>, p: &Palette) -> Div {
+    field_frame(p)
+        .h(px(24.))
+        .px(px(7.))
         .text_size(px(13.))
+        // Typed text inherits its color: set here, a field shows it on any
+        // background, in any window (welcome, settings, overlays).
+        .text_color(p.text)
         .child(div().flex_1().min_w_0().child(Input::new(state)))
 }
 
