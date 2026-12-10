@@ -27,9 +27,13 @@ const SERVER: usize = 2;
 const SETTINGS: usize = 3;
 pub const STEPS: usize = 4;
 
-/// The window's size: every step fits without scrolling, in English and German.
+/// The window's size: every step fits without scrolling, in English and
+/// German, with gh signed in and an account linked (seen on macOS, where the
+/// title bar is outside it). Anything taller scrolls.
 const WIDTH: f32 = 580.;
 const HEIGHT: f32 = 600.;
+/// Linux: the title bar the app draws itself (`window_root`) is inside the window.
+const LINUX_TITLE_BAR: f32 = 38.;
 
 /// The app icon (the packages' 128 px one, shown at 72).
 static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../../../../packaging/icons/git-cowork-128.png").to_vec())));
@@ -357,7 +361,8 @@ pub fn open_onboarding(force_dark: Option<bool>, step: usize, cx: &mut App) {
     {
         return;
     }
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let height = HEIGHT + if cfg!(target_os = "linux") { LINUX_TITLE_BAR } else { 0. };
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(tr("Welcome to git-cowork").into()), ..Default::default() }),

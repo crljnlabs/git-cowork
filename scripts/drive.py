@@ -54,6 +54,11 @@ def main():
                 if not v or v.startswith(home):
                     sys.exit("DRIVE_PERSIST needs %s set to a scratch folder" % var)
             env.pop("GIT_COWORK_NO_RECENT")
+            # Without GIT_COWORK_NO_RECENT a fresh state folder would open the
+            # first-launch setup over the click targets: mark it as shown.
+            state = os.path.join(env["XDG_STATE_HOME"], "git-cowork")
+            os.makedirs(state, exist_ok=True)
+            open(os.path.join(state, "onboarding"), "a").close()
         else:
             # Settings and state of its own (kept in OUT to look at): never the user's.
             for var, sub in [("XDG_CONFIG_HOME", "xdg-config"), ("XDG_STATE_HOME", "xdg-state")]:
