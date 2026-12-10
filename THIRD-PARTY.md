@@ -10,7 +10,8 @@
 | serde_json, sha2 (core: reading host API answers, credential socket names) | Cargo dependencies | MIT or Apache-2.0 |
 
 The Lucide icons are placeholders until git-cowork-linux has its own SVG
-icons. Apple's SF Symbols and SF fonts are not used: their license only
+icons. The first of those, `crates/app/assets/icons/git-branch.svg`, is Lucide's
+git-branch (ISC) with a third dot. Apple's SF Symbols and SF fonts are not used: their license only
 allows them on Apple platforms.
 
 Run `cargo tree` for all Rust dependencies.
