@@ -92,10 +92,6 @@ sudo dnf install gcc gcc-c++ make pkgconf-pkg-config cmake libxcb-devel \
 sudo pacman -S --needed base-devel cmake libxcb libxkbcommon libxkbcommon-x11 wayland fontconfig freetype2
 ```
 
-The Mac app is a submodule (its translations are built in):
-`git clone --recurse-submodules`, or `git submodule update --init` in a
-clone.
-
 ```bash
 cargo build --release
 scripts/package.sh 0.1.0 dist deb       # or rpm, appimage

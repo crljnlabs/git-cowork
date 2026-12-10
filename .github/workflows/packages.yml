@@ -27,9 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The Mac app: its German strings are built in (core::i18n), and the
-          # graph tests read its history.
-          submodules: true
+          # The graph tests read this repository's own history.
           fetch-depth: 0
 
       - name: Build dependencies
@@ -128,7 +126,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true
           fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable

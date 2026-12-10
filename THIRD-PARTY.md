@@ -2,7 +2,7 @@
 
 | What | Where | License |
 |---|---|---|
-| git-cowork (Mac app): ported code, design values, app icon | `git-cowork/` submodule, ports in `crates/`, icon sizes in `packaging/icons/` | MIT, © smao GmbH |
+| git-cowork (Mac app): ported code, design values, app icon, German translations | [michael-smao/git-cowork](https://github.com/michael-smao/git-cowork) (a submodule until 2026-12-10), ports in `crates/`, translations in `crates/core/i18n/mac-de.strings`, icon sizes in `packaging/icons/` | MIT, © smao GmbH |
 | Inter typeface | `crates/app/assets/fonts/` | SIL Open Font License 1.1 (`Inter-LICENSE.txt`) |
 | JetBrains Mono typeface (2.304) | `crates/app/assets/fonts/` | SIL Open Font License 1.1 (`JetBrainsMono-LICENSE.txt`) |
 | GPUI | via `gpui-kit` | Apache-2.0, © Zed Industries |

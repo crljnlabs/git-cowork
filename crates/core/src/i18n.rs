@@ -1,7 +1,7 @@
 //! The UI text in German (Localizable.strings). Keys are the English text
 //! from the code, the same keys as the Mac app's, so its translations are
-//! used as they are: `git-cowork/Resources/de.lproj/Localizable.strings`,
-//! read at build time. Text only the Linux app shows, or shows differently,
+//! used as they are: `crates/core/i18n/mac-de.strings`, its
+//! Localizable.strings, read at build time. Text only the Linux app shows, or shows differently,
 //! is in `crates/core/i18n/de.strings`, which wins over the Mac's.
 //!
 //! The language is chosen once at launch (AppLanguage.atLaunch): Settings ›
@@ -14,7 +14,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use crate::settings::Language;
 
-static MAC_DE: &str = include_str!("../../../git-cowork/Resources/de.lproj/Localizable.strings");
+static MAC_DE: &str = include_str!("../i18n/mac-de.strings");
 static LINUX_DE: &str = include_str!("../i18n/de.strings");
 
 static DE: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
