@@ -11,6 +11,7 @@
 
 pub mod account;
 pub mod api;
+pub mod avatars;
 pub mod ci;
 pub mod credentials;
 pub mod device_flow;
