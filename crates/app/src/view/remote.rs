@@ -131,13 +131,129 @@ impl HistoryView {
             }
             return;
         }
+        if !force && let Some((remote, upstream_branch)) = remote::split_remote(&upstream, &remotes) {
+            let (remote, upstream_branch) = (remote.to_string(), upstream_branch.to_string());
+            self.push_checked(branch, remote, upstream_branch, window, cx);
+            return;
+        }
         self.run_git(label, Refresh::All, move |root| remote::push(root, force), |_, _, _, _| {}, window, cx);
+    }
+
+    /// Pushes; when the server's branch has commits this one lacks, it was
+    /// fetched just now and the sheet says what they are and what fits.
+    pub(super) fn push_checked(&mut self, branch: String, remote: String, remote_branch: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (b, r, rb) = (branch.clone(), remote.clone(), remote_branch.clone());
+        self.run_git(
+            tr("Push"),
+            Refresh::All,
+            move |root| remote::push_checked(root, &b, &r, &rb),
+            move |this, step, _, cx| {
+                if let Some(remote::PushStep::Blocked(check, refused)) = step
+                    && let Some((title, message, info, actions)) = this.blocked_push(&branch, &remote, &remote_branch, check, true)
+                {
+                    let details = refused.map(|e| (Some(format!("git {}", e.args.join(" "))), e.message));
+                    this.problem(title, message, info, details, actions, cx);
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Title, message, info-or-warning and buttons for a push the server's
+    /// branch stands in the way of; None when nothing does. `fetched`: the
+    /// check saw the server as it is now, not as last fetched.
+    pub(super) fn blocked_push(&self, branch: &str, remote: &str, remote_branch: &str, check: remote::PushCheck, fetched: bool) -> Option<(String, String, bool, Vec<AlertButton>)> {
+        let target = format!("{remote}/{remote_branch}");
+        let current = self.repo.status.branch.as_deref() == Some(branch);
+        let checked = if fetched { tr("Checked with the server just now.") } else { tr("As of the last fetch.") };
+        let (branch, remote, remote_branch) = (branch.to_string(), remote.to_string(), remote_branch.to_string());
+        match check {
+            remote::PushCheck::Clear => None,
+            remote::PushCheck::OnlyOlder { sha } => Some((
+                tr("Replace the old versions on the server?").into(),
+                format!(
+                    "{checked} {}",
+                    trf("%@ on the server only has your commits from before a rebase or an amend, and your branch has each of them in its new form. Force Push replaces them; nothing is lost.", &[&target])
+                ),
+                true,
+                vec![AlertButton::new(tr("Force Push"), Role::Primary, move |this, window, cx| this.force_push_over(branch, remote, remote_branch, sha, window, cx))],
+            )),
+            remote::PushCheck::Theirs { theirs, older, .. } => {
+                const SHOWN: usize = 5;
+                let mut list: Vec<String> = theirs
+                    .iter()
+                    .take(SHOWN)
+                    .map(|c| {
+                        if c.newer_of_ours {
+                            format!("• {} ({}; {})", c.subject, c.author, tr("a newer version of one of yours"))
+                        } else {
+                            format!("• {} ({})", c.subject, c.author)
+                        }
+                    })
+                    .collect();
+                if theirs.len() > SHOWN {
+                    list.push(format!("• {}", trf("… and %lld more", &[&(theirs.len() - SHOWN)])));
+                }
+                let list = list.join("\n");
+                let title: String = tr("The server has commits you don't have").into();
+                let mut actions = vec![];
+                let advice = if older == 0 {
+                    if current {
+                        actions.push(AlertButton::new(tr("Force Push…"), Role::Destructive, |this, _, cx| this.confirm_force_push(cx)));
+                        actions.push(AlertButton::new(tr("Pull, Then Push"), Role::Primary, |this, window, cx| this.pull_then_push(window, cx)));
+                    }
+                    trf("%@ has commits that aren't on your branch:\n\n%@\n\nPull them first, then push. A force push would delete them on the server.", &[&target, &list])
+                } else {
+                    let mut text = trf(
+                        "Besides older versions of your commits from before a rebase or an amend, %@ has commits that aren't on your branch:\n\n%@\n\nPulling would bring the old versions back next to the new ones, and a force push would delete these. Take them onto your branch first; Force Push then replaces only the old versions.",
+                        &[&target, &list],
+                    );
+                    if theirs.iter().any(|c| c.merge || c.newer_of_ours) {
+                        text.push_str("\n\n");
+                        text.push_str(tr("Some of them can't simply be taken over (a merge, or one of your commits changed elsewhere): look at them in the history first."));
+                    } else if current {
+                        let shas: Vec<String> = theirs.iter().map(|c| c.sha.clone()).collect();
+                        actions.push(AlertButton::new(tr("Take Them Over"), Role::Primary, move |this, window, cx| this.take_over(shas, window, cx)));
+                    }
+                    text
+                };
+                Some((title, format!("{checked} {advice}"), false, actions))
+            }
+        }
+    }
+
+    /// Force push that insists on `expect`, the server's branch as checked.
+    fn force_push_over(&mut self, branch: String, remote: String, remote_branch: String, expect: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git("Force push", Refresh::All, move |root| remote::force_push_over(root, &branch, &remote, &remote_branch, &expect), |_, _, _, _| {}, window, cx);
+    }
+
+    /// Cherry-picks the server's other commits onto this branch, then
+    /// pushes again, which checks once more (now only old versions).
+    fn take_over(&mut self, shas: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git(
+            tr("Cherry-pick"),
+            Refresh::All,
+            move |root| remote::take_over(root, &shas),
+            |this, ok, window, cx| {
+                if ok.is_some() {
+                    this.push(false, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// Pushes `branch` to `remote`/`branch` (with lease when `force`), which
     /// it follows from now on.
     fn push_as(&mut self, branch: String, remote: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let label = if force { "Force push" } else { tr("Push") };
+        if !force {
+            let remote_branch = branch.clone();
+            self.push_checked(branch, remote, remote_branch, window, cx);
+            return;
+        }
+        let label = "Force push";
         self.run_git(label, Refresh::All, move |root| remote::push_to_with(root, &branch, &remote, &branch, force), |_, _, _, _| {}, window, cx);
     }
 
@@ -177,7 +293,7 @@ impl HistoryView {
         );
     }
 
-    fn pull_then_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pull_then_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_git(
             tr("Pull"),
             Refresh::All,
@@ -267,21 +383,22 @@ impl HistoryView {
         };
         let failure = GitFailure::classify(&raw);
         let untracked = matches!(failure, GitFailure::UntrackedOverwritten { .. });
-        let older_versions_at = if matches!(failure, GitFailure::PushRejected) && raw.contains("non-fast-forward") {
-            remote::push_destination(&args).or_else(|| self.repo.status.upstream.clone()).filter(|t| remote::only_older_versions(&self.repo.path, &branch, t))
+        // What stands in the way of a refused push, as last fetched (a push
+        // from the toolbar fetched and checked already; this is the sheet's
+        // and the sidebar's). The pushed branch from the refspec: the
+        // sidebar pushes branches that aren't checked out.
+        let blocked = if matches!(failure, GitFailure::PushRejected) {
+            let (pushed, target) = remote::push_refspec(&args).unwrap_or_else(|| (branch.clone(), self.repo.status.upstream.clone().unwrap_or_default()));
+            remote::split_remote(&target, &self.repo.remote_names)
+                .and_then(|(r, rb)| self.blocked_push(&pushed, r, rb, remote::push_check(&self.repo.path, &pushed, &target), false))
         } else {
             None
         };
         match failure {
-            // Linux: after a rebase or amend the server has only the old
-            // versions of the branch's commits. "Pull first" was the wrong
-            // advice then: it brings the old ones back next to the new.
-            // Only for "non-fast-forward": the server's commits are here.
-            GitFailure::PushRejected if older_versions_at.is_some() => {
-                let target = older_versions_at.clone().unwrap_or_default();
-                title = tr("The server has older versions of your commits").into();
-                message = trf("%@ on the server still has your commits from before a rebase or an amend. Your branch has all of them in their newer form, so nothing is lost: Force Push replaces them. Pulling would bring the old ones back next to the new.", &[&target]);
-                actions.push(AlertButton::new(tr("Force Push…"), Role::Primary, |this, _, cx| this.confirm_force_push(cx)));
+            // Linux: what the server's branch has instead of "pull first",
+            // which is the wrong advice after a rebase or an amend.
+            GitFailure::PushRejected if blocked.is_some() => {
+                (title, message, info, actions) = blocked.unwrap_or_default();
             }
             GitFailure::PushRejected => {
                 title = tr("The remote has commits you don't have yet").into();
