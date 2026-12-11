@@ -34,6 +34,36 @@ brew install --cask --force crljnlabs/tap/git-cowork
 The same line updates, and `--force` replaces a `git-cowork.app` that
 was installed another way.
 
+**Windows** (x86_64), in PowerShell, without administrator:
+
+```powershell
+irm https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1 | iex
+```
+
+**Debian and Ubuntu** (x86_64, Debian 12 / Ubuntu 22.04 or newer):
+
+```bash
+curl -fLO https://github.com/crljnlabs/git-cowork/releases/download/v0.1.8/git-cowork_0.1.8_amd64.deb
+sudo apt install ./git-cowork_0.1.8_amd64.deb
+```
+
+**Fedora** (x86_64, Fedora 36 or newer):
+
+```bash
+sudo dnf install https://github.com/crljnlabs/git-cowork/releases/download/v0.1.8/git-cowork-0.1.8-1.x86_64.rpm
+```
+
+**Arch Linux**: builds the newest commit with `makepkg` and installs it
+with pacman (needs `base-devel`):
+
+```bash
+mkdir -p /tmp/git-cowork-pkg && cd /tmp/git-cowork-pkg
+curl -fLO https://raw.githubusercontent.com/crljnlabs/git-cowork/main/packaging/aur/PKGBUILD
+makepkg -si
+```
+
+Running it again updates; `sudo pacman -R git-cowork-git` removes it.
+
 **Switching from the Swift Mac app or from `git-cowork-linux`** (this app's
 name until version 0.1.4): remove them first, then install as above. Tasks
 and reviews live in your repositories and stay, and so do git-cowork-linux's
