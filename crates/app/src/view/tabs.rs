@@ -1803,16 +1803,19 @@ impl TabsView {
                 _ => row = row.child(el),
             }
         }
-        // The dragged group, drawn last, above the others.
+        // The dragged group, drawn last, above the others; on the bar's own
+        // color, so the tabs it passes over don't show through its gaps.
         let group_layer = self.group_drag.as_ref().filter(|_| !lifted_group.is_empty()).map(|d| {
             div()
                 .absolute()
-                .top_0()
-                .h_full()
+                .top(px((STRIP - TAB_HEIGHT) / 2.))
+                .h(px(TAB_HEIGHT))
                 .left(px(ROW_INSET + Self::group_edge(d)))
                 .flex()
                 .items_center()
                 .gap(px(SPACING))
+                .rounded(px(6.))
+                .bg(p.toolbar)
                 .children(lifted_group)
         });
         row.children(lifted).children(group_layer).child(
