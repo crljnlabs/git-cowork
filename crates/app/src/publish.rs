@@ -5,6 +5,7 @@
 
 use git_cowork_core::i18n::trf;
 use std::path::Path;
+use std::sync::Mutex;
 
 use git_cowork_core::host::create_repo::{self, CreateRepoResult, CreatedRepo, NewHostRepo, RepoOwner};
 use git_cowork_core::host::{HostAccount, Request};
@@ -49,6 +50,49 @@ fn create_with(account: &HostAccount, token: &str, owner: &RepoOwner, repo: &New
         CreateRepoResult::SignedOut => Err(accounts::token_rejected(h)),
         CreateRepoResult::Failed(m) => Err(m),
     }
+}
+
+pub enum Failure {
+    /// The server refused or couldn't be reached: its own words.
+    Server(String),
+    Git(GitError),
+}
+
+/// Where Publish puts the new repository.
+pub struct Target<'a> {
+    pub root: &'a Path,
+    pub account: &'a HostAccount,
+    /// All signed-in accounts (for `link`).
+    pub accounts: &'a [HostAccount],
+    pub remote: &'a str,
+    /// Pushed there, with upstream; None: nothing to push yet.
+    pub branch: Option<&'a str>,
+}
+
+/// What an earlier try made, by account id.
+pub type Made = Mutex<Option<(String, CreatedRepo)>>;
+
+/// Publish: `create` the repository unless an earlier try with this
+/// account made it already (its push failed, say), add it as the remote,
+/// push the branch. A retry never makes a second repository on the server.
+pub fn publish(t: &Target, made: &Made, create: impl FnOnce() -> Result<CreatedRepo, String>) -> Result<CreatedRepo, Failure> {
+    let id = t.account.id();
+    let earlier = made.lock().ok().and_then(|m| m.as_ref().filter(|(a, _)| *a == id).map(|(_, c)| c.clone()));
+    let created = match earlier {
+        Some(c) => c,
+        None => {
+            let c = create().map_err(Failure::Server)?;
+            if let Ok(mut m) = made.lock() {
+                *m = Some((id, c.clone()));
+            }
+            c
+        }
+    };
+    link(t.root, t.remote, &created.repo.clone_url, t.account, t.accounts).map_err(Failure::Git)?;
+    if let Some(b) = t.branch {
+        git_cowork_core::remote::push_to(t.root, b, t.remote, b).map_err(Failure::Git)?;
+    }
+    Ok(created)
 }
 
 /// Adds `url` as `remote` (unless it is that already, from an earlier
@@ -151,6 +195,51 @@ mod tests {
         assert_eq!(git(&repo, &["config", "--get", "cowork.git.example.com.account"]), "anna");
         // A remote of that name with another URL: git says so.
         assert!(link(&repo, "origin", "https://elsewhere.example/x.git", &a, std::slice::from_ref(&a)).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A push that fails keeps what was made: the next try only adds and
+    /// pushes, and asks the server for nothing.
+    #[test]
+    fn a_retry_never_makes_it_twice() {
+        let base = std::env::temp_dir().join(format!("gc-publish-retry-{}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos()));
+        let (repo, server) = (base.join("repo"), base.join("server.git"));
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "first"]);
+        let a = gitlab();
+        let made_on_server = |url: &str| match create_repo::parse_created_repo(201, format!(r#"{{"path":"app","path_with_namespace":"anna/app","http_url_to_repo":"{url}"}}"#).as_bytes(), HostKind::Gitlab, "git.example.com") {
+            // The app builds the URL from host and path; here it's a
+            // bare repository on disk standing in for the server.
+            CreateRepoResult::Created(mut c) => {
+                c.repo.clone_url = url.to_string();
+                c
+            }
+            _ => panic!("not made"),
+        };
+        let url = server.to_str().unwrap().to_string();
+        let target = Target { root: &repo, account: &a, accounts: std::slice::from_ref(&a), remote: "origin", branch: Some("main") };
+        let made = Made::default();
+        let calls = std::cell::Cell::new(0);
+        // The server "made" it, but nothing is there to push to yet.
+        let first = publish(&target, &made, || {
+            calls.set(calls.get() + 1);
+            Ok(made_on_server(&url))
+        });
+        assert!(matches!(first, Err(Failure::Git(_))));
+        assert_eq!(calls.get(), 1);
+        git(&base, &["init", "-q", "--bare", "-b", "main", &url]);
+        let second = publish(&target, &made, || {
+            calls.set(calls.get() + 1);
+            Err("made twice".into())
+        });
+        assert!(second.is_ok());
+        assert_eq!(calls.get(), 1);
+        assert_eq!(git(&server, &["rev-parse", "main"]), git(&repo, &["rev-parse", "main"]));
+        // Another account: that's a new repository, so it asks again.
+        let b = HostAccount::new("github.com", HostKind::Github, "anna", AuthMethod::Token, None);
+        let other = Target { account: &b, accounts: std::slice::from_ref(&b), ..target };
+        assert!(matches!(publish(&other, &made, || Err("no".into())), Err(Failure::Server(m)) if m == "no"));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

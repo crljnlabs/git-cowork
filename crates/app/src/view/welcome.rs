@@ -72,6 +72,8 @@ struct NewRepo {
     target: Option<Target>,
     /// README, .gitignore and license for the first commit (as GitHub offers).
     starter: Starter,
+    /// Of those, what the folder has already (kept as it is).
+    kept: Vec<&'static str>,
     running: bool,
     error: Option<String>,
     _sub: Subscription,
@@ -84,7 +86,9 @@ impl NewRepo {
     }
 
     fn update_target(&mut self, cx: &App) {
-        self.target = self.dest(cx).map(|d| new_repo::target(&d));
+        let dest = self.dest(cx);
+        self.target = dest.as_deref().map(new_repo::target);
+        self.kept = dest.map(|d| self.starter.kept(&d)).unwrap_or_default();
         self.error = None;
     }
 }
@@ -282,7 +286,7 @@ impl WelcomeView {
         });
         name.update(cx, |s, cx| s.focus(window, cx));
         let parent = folder.as_ref().and_then(|f| f.parent()).map(Path::to_path_buf).unwrap_or_else(default_parent);
-        let mut n = NewRepo { name, parent, target: None, starter: Starter::default(), running: false, error: None, _sub: sub };
+        let mut n = NewRepo { name, parent, target: None, starter: Starter::default(), kept: Vec::new(), running: false, error: None, _sub: sub };
         n.update_target(cx);
         self.new_repo = Some(n);
         self.note = None;
@@ -650,6 +654,7 @@ impl WelcomeView {
                                     } else {
                                         n.starter.license = pick;
                                     }
+                                    n.update_target(cx);
                                 }
                                 cx.notify();
                             })),
@@ -1045,7 +1050,7 @@ impl WelcomeView {
     /// New Repository: name, folder, and what Create will do there.
     /// "Start with": README, .gitignore and license, as GitHub offers them
     /// when it makes a repository; they make up the first commit.
-    fn starter_options(&self, n: &NewRepo, dest: &Path, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn starter_options(&self, n: &NewRepo, p: &Palette, cx: &mut Context<Self>) -> Div {
         let s = n.starter;
         let label = |t: &'static str| div().w(px(72.)).flex_none().child(text(t, 13., p.text));
         let gitignore = s.gitignore.and_then(|i| GITIGNORES.get(i)).map(|(n, _)| n.to_string()).unwrap_or_else(|| tr("None").into());
@@ -1061,10 +1066,11 @@ impl WelcomeView {
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(n) = this.new_repo.as_mut() {
                     n.starter.readme = !n.starter.readme;
+                    n.update_target(cx);
                 }
                 cx.notify();
             }));
-        let kept = s.kept(dest);
+        let kept = &n.kept;
         div()
             .flex()
             .flex_col()
@@ -1158,8 +1164,8 @@ impl WelcomeView {
             (Some(Target::Refused(why)), _) => body = body.child(small(why.clone(), p.deleted)),
             _ => {}
         }
-        if ok && let Some(d) = &dest {
-            body = body.child(self.starter_options(n, d, p, cx));
+        if ok {
+            body = body.child(self.starter_options(n, p, cx));
         }
         let ok = ok && !n.running;
         let card = div()

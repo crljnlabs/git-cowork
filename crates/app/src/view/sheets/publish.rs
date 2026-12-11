@@ -14,7 +14,7 @@ use git_cowork_core::host::create_repo::{self, CreatedRepo, NewHostRepo, RepoOwn
 use git_cowork_core::host::HostAccount;
 use git_cowork_core::names;
 use git_cowork_core::refs;
-use git_cowork_core::run::GitError;
+use crate::publish::Failure;
 
 use super::{Sheet, SheetKind, checkbox, field, popup};
 use crate::theme::{self, Palette};
@@ -259,23 +259,8 @@ pub(super) fn submit(this: &mut HistoryView, window: &mut Window, cx: &mut Conte
         let result = cx
             .background_executor()
             .spawn(async move {
-                let id = account.id();
-                let earlier = made.lock().ok().and_then(|m| m.as_ref().filter(|(a, _)| *a == id).map(|(_, c)| c.clone()));
-                let created = match earlier {
-                    Some(c) => c,
-                    None => {
-                        let c = crate::publish::create(&account, &owner, &repo).map_err(Failure::Server)?;
-                        if let Ok(mut m) = made.lock() {
-                            *m = Some((id, c.clone()));
-                        }
-                        c
-                    }
-                };
-                crate::publish::link(&root, &r2, &created.repo.clone_url, &account, &accounts).map_err(Failure::Git)?;
-                if let Some(b) = &branch {
-                    git_cowork_core::remote::push_to(&root, b, &r2, b).map_err(Failure::Git)?;
-                }
-                Ok::<_, Failure>(created)
+                let target = crate::publish::Target { root: &root, account: &account, accounts: &accounts, remote: &r2, branch: branch.as_deref() };
+                crate::publish::publish(&target, &made, || crate::publish::create(&account, &owner, &repo))
             })
             .await;
         this.update_in(cx, |this, window, cx| {
@@ -310,11 +295,6 @@ pub(super) fn submit(this: &mut HistoryView, window: &mut Window, cx: &mut Conte
     }));
 }
 
-enum Failure {
-    /// The server refused or couldn't be reached: its own words.
-    Server(String),
-    Git(GitError),
-}
 
 impl HistoryView {
     /// Push without a remote (Linux: also the branch menu's Push): Publish

@@ -287,6 +287,7 @@
 "Use only letters, digits, - _ and . in the name." = "Im Namen nur Buchstaben, Ziffern, - _ und . verwenden.";
 "%@ made the repository but didn't say where it is. Look for it on the website." = "%@ hat das Repository angelegt, aber nicht gesagt, wo es liegt. Sieh auf der Website nach.";
 "%@ didn't allow it: %@" = "%@ hat es nicht erlaubt: %@";
+"Check that the account may make repositories there, and that its token has %@." = "Prüfe, ob das Konto dort Repositorys anlegen darf und ob sein Token %@ hat.";
 "Publish" = "Veröffentlichen";
 "Publish Repository" = "Repository veröffentlichen";
 "Publish and Push" = "Veröffentlichen und pushen";

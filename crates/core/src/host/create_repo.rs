@@ -164,8 +164,13 @@ pub fn parse_created_repo(status: u16, data: &[u8], kind: HostKind, host: &str) 
             let why = error_message(data).filter(|m| !m.trim().is_empty()).unwrap_or_else(|| format!("HTTP {status}"));
             CreateRepoResult::Failed(match status {
                 // No permission for that owner (GitHub answers 404 for an
-                // organization the token can't create in).
-                403 | 404 => trf("%@ didn't allow it: %@", &[&host, &why]),
+                // organization the token can't create in), or the token
+                // lacks a scope: say what it needs, the server's words first.
+                403 | 404 => format!(
+                    "{}\n{}",
+                    trf("%@ didn't allow it: %@", &[&host, &why]),
+                    trf("Check that the account may make repositories there, and that its token has %@.", &[&kind.scopes().join(", ")])
+                ),
                 _ => why,
             })
         }
@@ -299,7 +304,7 @@ mod tests {
         assert_eq!(parse_created_repo(409, br#"{"message":"The repository with the same name already exists."}"#, HostKind::Gitea, "codeberg.org"), CreateRepoResult::Failed("The repository with the same name already exists.".into()));
         assert_eq!(parse_created_repo(401, br#"{"message":"Bad credentials"}"#, HostKind::Github, "github.com"), CreateRepoResult::SignedOut);
         match parse_created_repo(404, br#"{"message":"Not Found"}"#, HostKind::Github, "github.com") {
-            CreateRepoResult::Failed(m) => assert!(m.contains("Not Found") && m.contains("github.com")),
+            CreateRepoResult::Failed(m) => assert!(m.contains("Not Found") && m.contains("github.com") && m.contains("repo, workflow, read:org")),
             other => panic!("{other:?}"),
         }
         assert_eq!(parse_created_repo(500, b"oops", HostKind::Github, "github.com"), CreateRepoResult::Failed("HTTP 500".into()));
