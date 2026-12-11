@@ -200,6 +200,39 @@ struct TabDrag {
     changed: std::time::Instant,
 }
 
+/// A group being dragged by its label (its id).
+#[derive(Clone)]
+struct DraggedGroup {
+    id: String,
+}
+
+impl Render for DraggedGroup {
+    /// Nothing: the strip draws the dragged group itself, in the row.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A group dragged by its label: it follows the pointer with its tabs, and
+/// the other tabs and groups step aside by its width, easing like a tab
+/// (Chrome; the Mac app can't drag groups). It lands between them, never
+/// inside another group.
+#[derive(Clone)]
+struct GroupDrag {
+    id: String,
+    /// Its unit (tab_groups::units).
+    from: usize,
+    /// Pointer x minus the label's leading edge when the drag started.
+    grab: f32,
+    /// Each unit's leading x and width with spacing, when the drag started.
+    units: Vec<(f32, f32)>,
+    /// Pointer x in the row.
+    x: f32,
+    to: usize,
+    prev_to: usize,
+    changed: std::time::Instant,
+}
+
 /// TabGroupEditor: name, colors, Ungroup and Close Group, under a group's label.
 struct GroupEditor {
     id: String,
@@ -209,6 +242,17 @@ struct GroupEditor {
 }
 
 const STEP_ASIDE: f32 = 0.2;
+
+/// Under a tab (or a group's tabs) lifted by a drag.
+fn lifted_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0., 0., 0., 0.18),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(4.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
 /// Seconds the tabs take to widen once the mouse leaves the row.
 const WIDEN: f32 = 0.18;
 
@@ -274,6 +318,9 @@ pub struct TabsView {
     /// Left button went down on this tab at this x: where a drag starts.
     press: Option<(usize, f32)>,
     drag: Option<TabDrag>,
+    /// Left button went down on this group's label at this x: where a group drag starts.
+    group_press: Option<(String, f32)>,
+    group_drag: Option<GroupDrag>,
     /// Tab width plus spacing, as last laid out.
     stride: f32,
     /// The mouse is over the tab row (or drags a tab).
@@ -281,6 +328,8 @@ pub struct TabsView {
     hold: WidthHold,
     /// Each tab's leading x in the row, as last laid out (labels take room too).
     slots: Vec<f32>,
+    /// Each unit's (tab_groups::units) leading x and width with spacing, as last laid out.
+    units: Vec<(f32, f32)>,
     /// This window's tab groups (a group belongs to one window).
     groups: Vec<Group>,
     /// The open group editor.
@@ -417,10 +466,13 @@ impl TabsView {
             title: String::new(),
             press: None,
             drag: None,
+            group_press: None,
+            group_drag: None,
             stride: 0.,
             in_strip: false,
             hold: WidthHold::default(),
             slots: vec![],
+            units: vec![],
             groups: vec![],
             editor: None,
         }
@@ -1195,6 +1247,102 @@ impl TabsView {
         cx.notify();
     }
 
+    /// The dragged group's leading edge, kept inside the row.
+    fn group_edge(d: &GroupDrag) -> f32 {
+        let width = d.units.get(d.from).map_or(0., |u| u.1);
+        let end = d.units.last().map_or(0., |u| u.0 + u.1);
+        (d.x - d.grab).max(0.).min((end - width).max(0.))
+    }
+
+    /// A group dragged by its label: the place it hovers over.
+    fn group_drag_moved(&mut self, id: &str, x: f32, cx: &mut Context<Self>) {
+        let x = x - ROW_INSET;
+        let now = std::time::Instant::now();
+        let mut d = match &self.group_drag {
+            Some(d) if d.id == id => d.clone(),
+            _ => {
+                let Some(x0) = self.group_press.as_ref().filter(|(g, _)| g == id).map(|p| p.1) else {
+                    return;
+                };
+                let row = self.group_row();
+                let Some(from) = tab_groups::units(&row)
+                    .iter()
+                    .position(|&(first, _)| row[first].as_deref() == Some(id))
+                else {
+                    return;
+                };
+                let Some(&(start, _)) = self.units.get(from) else {
+                    return;
+                };
+                self.editor = None;
+                self.menu = None;
+                GroupDrag {
+                    id: id.to_string(),
+                    from,
+                    grab: x0 - ROW_INSET - start,
+                    units: self.units.clone(),
+                    x,
+                    to: from,
+                    prev_to: from,
+                    changed: now,
+                }
+            }
+        };
+        d.x = x;
+        let widths: Vec<f64> = d.units.iter().map(|u| u.1 as f64).collect();
+        let to = tab_groups::group_target(&widths, d.from, Self::group_edge(&d) as f64);
+        if to != d.to {
+            d.prev_to = d.to;
+            d.to = to;
+            d.changed = now;
+        }
+        self.group_drag = Some(d);
+        cx.notify();
+    }
+
+    /// The dragged group lands where it hovers, wherever the pointer is let go.
+    fn group_drag_dropped(&mut self, cx: &mut Context<Self>) {
+        self.group_press = None;
+        if let Some(d) = self.group_drag.take() {
+            let row = self.group_row();
+            let units = tab_groups::units(&row);
+            // Unless the row changed under the drag (a tab closed meanwhile).
+            let same = units.len() == d.units.len()
+                && units.get(d.from).is_some_and(|&(first, _)| row[first].as_deref() == Some(d.id.as_str()));
+            if same && d.to != d.from {
+                let order = tab_groups::group_moved(&units, d.from, d.to);
+                let mut old: Vec<Option<Tab>> = std::mem::take(&mut self.tabs).into_iter().map(Some).collect();
+                self.active = order.iter().position(|&i| i == self.active).unwrap_or(0);
+                self.tabs = order.iter().filter_map(|&i| old[i].take()).collect();
+                self.hovered = None;
+                self.save_session(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Where an item of unit `u` goes while a group is dragged: the group's
+    /// own into `lifted`, leaving a gap of `width` in the row; the others
+    /// step aside by the group's width.
+    fn place_in_group_drag(
+        row: Div,
+        el: Stateful<Div>,
+        width: f32,
+        u: usize,
+        d: &GroupDrag,
+        eased: f32,
+        lifted: &mut Vec<Stateful<Div>>,
+    ) -> Div {
+        if u == d.from {
+            lifted.push(el);
+            return row.child(div().flex_none().w(px(width)).h(px(TAB_HEIGHT)));
+        }
+        use git_cowork_core::tab_reorder::shift;
+        let group_width = d.units.get(d.from).map_or(0., |x| x.1);
+        let (a, b) = (shift(u, d.from, d.prev_to) as f32, shift(u, d.from, d.to) as f32);
+        row.child(el.relative().left(px((a + (b - a) * eased) * group_width)))
+    }
+
     /// RepoTabs.drop: the tab at `from` now sits at `to`, in `group`.
     fn drop_tab(&mut self, from: usize, to: usize, group: Option<String>, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(from) else {
@@ -1399,7 +1547,28 @@ impl TabsView {
                     let from = e.drag(cx).from;
                     this.drag_moved(from, f32::from(e.event.position.x), cx)
                 },
+            ))
+            .on_drag_move::<DraggedGroup>(cx.listener(
+                |this, e: &DragMoveEvent<DraggedGroup>, _, cx| {
+                    let id = e.drag(cx).id.clone();
+                    this.group_drag_moved(&id, f32::from(e.event.position.x), cx)
+                },
             ));
+        let group_eased = self.group_drag.as_ref().map(|d| {
+            let t = (d.changed.elapsed().as_secs_f32() / STEP_ASIDE).min(1.);
+            if t < 1. {
+                window.request_animation_frame();
+            }
+            1. - (1. - t).powi(3)
+        });
+        // Each tab's unit (tab_groups::units): a dragged group moves as one.
+        let mut unit_of_tab = vec![0; row_groups.len()];
+        for (u, &(first, last)) in tab_groups::units(&row_groups).iter().enumerate() {
+            for t in &mut unit_of_tab[first..=last] {
+                *t = u;
+            }
+        }
+        let mut lifted_group: Vec<Stateful<Div>> = vec![];
         let items = tab_groups::items(&row_groups);
         for (k, item) in items.iter().enumerate() {
             let ix = match item {
@@ -1416,6 +1585,10 @@ impl TabsView {
                         .find(|(g, _)| g == id)
                         .map_or(LABEL_HEIGHT, |(_, w)| *w);
                     let el = self.group_label(group, w, hover_fill, p, cx);
+                    if let (Some(d), Some(e)) = (&self.group_drag, group_eased) {
+                        row = Self::place_in_group_drag(row, el, w, unit_of_tab[*first], d, e, &mut lifted_group);
+                        continue;
+                    }
                     let alone = row_groups.iter().filter(|g| g.as_ref() == Some(id)).count() == 1;
                     row = match (&self.drag, eased) {
                         // It goes along with its group's only tab.
@@ -1606,6 +1779,11 @@ impl TabsView {
                             .bg(c),
                     )
                 });
+            if let (Some(d), Some(e)) = (&self.group_drag, group_eased) {
+                let el = if unit_of_tab[ix] == d.from { el.shadow(lifted_shadow()) } else { el };
+                row = Self::place_in_group_drag(row, el, tab_w, unit_of_tab[ix], d, e, &mut lifted_group);
+                continue;
+            }
             match (&self.drag, eased) {
                 // Its slot stays empty; the tab itself is drawn last, above the others.
                 (Some(d), _) if d.from == ix => {
@@ -1614,13 +1792,7 @@ impl TabsView {
                         el.absolute()
                             .top(px((STRIP - TAB_HEIGHT) / 2.))
                             .left(px(ROW_INSET + Self::leading_edge(d)))
-                            .shadow(vec![BoxShadow {
-                                color: hsla(0., 0., 0., 0.18),
-                                offset: point(px(0.), px(1.)),
-                                blur_radius: px(4.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }]),
+                            .shadow(lifted_shadow()),
                     );
                 }
                 (Some(d), Some(e)) => {
@@ -1631,7 +1803,19 @@ impl TabsView {
                 _ => row = row.child(el),
             }
         }
-        row.children(lifted).child(
+        // The dragged group, drawn last, above the others.
+        let group_layer = self.group_drag.as_ref().filter(|_| !lifted_group.is_empty()).map(|d| {
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .left(px(ROW_INSET + Self::group_edge(d)))
+                .flex()
+                .items_center()
+                .gap(px(SPACING))
+                .children(lifted_group)
+        });
+        row.children(lifted).children(group_layer).child(
             div()
                 .id("new-tab")
                 .flex_none()
@@ -1667,6 +1851,8 @@ impl TabsView {
             help = format!("{help} · {}", trf("%lld tabs", &[&count]));
         }
         let edit_id = group.id.clone();
+        let press_id = group.id.clone();
+        let drag = DraggedGroup { id: group.id.clone() };
         let el = div()
             .id(SharedString::from(format!("group-label-{}", group.id)))
             .flex_none()
@@ -1680,13 +1866,15 @@ impl TabsView {
             .tooltip(super::help::help(help, p.dark))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    // Not a window move (frame::title_bar).
+                cx.listener(move |this, ev: &MouseDownEvent, window, _| {
+                    // Not a window move (frame::title_bar): a drag moves the group.
                     window.prevent_default();
-                    cx.stop_propagation();
-                    this.toggle_group(&id, window, cx);
+                    this.group_press = Some((press_id.clone(), f32::from(ev.position.x)));
                 }),
             )
+            // A click, not a drag (GPUI sends no click after one).
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_group(&id, window, cx)))
+            .on_drag(drag, |d: &DraggedGroup, _, _, cx| cx.new(|_| d.clone()))
             // The editor on a right click (Chrome), where the Mac opens it on a click.
             .on_mouse_down(
                 MouseButton::Right,
@@ -2057,6 +2245,7 @@ impl Render for TabsView {
         // mouse is no longer over it.
         if self.in_strip
             && self.drag.is_none()
+            && self.group_drag.is_none()
             && f32::from(window.mouse_position().y) > super::frame::top_inset(window) + STRIP
         {
             self.in_strip = false;
@@ -2073,6 +2262,27 @@ impl Render for TabsView {
                 .find(|(g, _)| g == id)
                 .map_or(0., |(_, w)| *w as f64)
         };
+        // Each unit's leading x and width (a group: its label and tabs).
+        self.units = {
+            let row = self.group_row();
+            let collapsed = self.collapsed();
+            let (mut x, mut units) = (0., Vec::<(f32, f32)>::new());
+            for item in tab_groups::items(&row) {
+                let (starts, w) = match item {
+                    tab_groups::Item::Label(g) => (true, SPACING + label_width(&g) as f32),
+                    tab_groups::Item::Tab(i) if tab_groups::hidden(&row, &collapsed, i) => (false, 0.),
+                    tab_groups::Item::Tab(i) => (row[i].is_none(), SPACING + tab_w),
+                };
+                if starts || units.is_empty() {
+                    units.push((x, 0.));
+                }
+                if let Some(u) = units.last_mut() {
+                    u.1 += w;
+                }
+                x += w;
+            }
+            units
+        };
         self.slots = tab_groups::slots_collapsed(
             &self.group_row(),
             &self.collapsed(),
@@ -2086,6 +2296,9 @@ impl Render for TabsView {
         // Let go where nothing takes the drop: GPUI ended the drag without telling.
         if self.drag.is_some() && !cx.has_active_drag() {
             self.drag = None;
+        }
+        if self.group_drag.is_some() && !cx.has_active_drag() {
+            self.group_drag = None;
         }
         // The window title follows the selected tab (RepoTabLabel.title).
         if let Some(tab) = self.tabs.get(self.active) {
@@ -2158,6 +2371,7 @@ impl Render for TabsView {
             .id("tabs")
             .key_context("Tabs")
             .on_drop(cx.listener(|this, _: &DraggedTab, _, cx| this.drag_dropped(cx)))
+            .on_drop(cx.listener(|this, _: &DraggedGroup, _, cx| this.group_drag_dropped(cx)))
             // Let go beyond the tabs, just above the title row or in the
             // frame's shadow: the tab lands all the same, as in
             // RepoTabBar.dragEnded (on_drop only sees a release over them).
@@ -2166,6 +2380,9 @@ impl Render for TabsView {
                 cx.listener(|this, _, _, cx| {
                     if this.drag.is_some() {
                         this.drag_dropped(cx);
+                    }
+                    if this.group_drag.is_some() {
+                        this.group_drag_dropped(cx);
                     }
                 }),
             )
