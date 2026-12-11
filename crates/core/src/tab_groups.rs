@@ -214,6 +214,49 @@ pub fn label_shift(first: usize, from: usize, to: usize) -> i32 {
     tab_reorder::shift(first, from, to)
 }
 
+/// What moves as one when a group is dragged by its label (Chrome; the Mac
+/// app can't drag groups): each group's run of tabs, and each tab outside a
+/// group. The first and last tab of each, in row order.
+pub fn units(row: &[Option<String>]) -> Vec<(usize, usize)> {
+    let mut units: Vec<(usize, usize)> = Vec::new();
+    for (i, group) in row.iter().enumerate() {
+        match units.last_mut() {
+            Some((_, last)) if group.is_some() && row[*last] == *group => *last = i,
+            _ => units.push((i, i)),
+        }
+    }
+    units
+}
+
+/// Where the group of unit `from` lands: the place among the units whose
+/// leading x is nearest its leading edge. `widths`: each unit's width with
+/// the spacing after it. Like `tab_reorder::target`, the result is the
+/// group's index among the units once moved, so `tab_reorder::shift` says
+/// which units step aside, by the group's width.
+pub fn group_target(widths: &[f64], from: usize, leading_edge: f64) -> usize {
+    if from >= widths.len() {
+        return from;
+    }
+    let mut x = 0.;
+    let mut best = (0, f64::INFINITY);
+    for to in 0..widths.len() {
+        if (x - leading_edge).abs() < best.1 {
+            best = (to, (x - leading_edge).abs());
+        }
+        // The next place is past the next unit other than the group itself.
+        let next = if to < from { to } else { to + 1 };
+        x += widths.get(next).copied().unwrap_or(0.);
+    }
+    best.0
+}
+
+/// The tabs' old indices in their new order, the group of unit `from` moved
+/// to `to` (as `group_target` gives it).
+pub fn group_moved(units: &[(usize, usize)], from: usize, to: usize) -> Vec<usize> {
+    let order = tab_reorder::moved(units, from, to);
+    order.iter().flat_map(|&(first, last)| first..=last).collect()
+}
+
 /// TabGroups.Item: what the row shows, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
@@ -574,6 +617,38 @@ mod tests {
         assert_eq!(label_shift(1, 3, 1), 0);
         assert_eq!(label_shift(2, 3, 1), 1);
         assert_eq!(label_shift(3, 3, 1), 0);
+    }
+
+    #[test]
+    fn a_groups_tabs_move_as_one_unit() {
+        let r = row(&[None, Some("a"), Some("a"), None, Some("b"), Some("c"), Some("c")]);
+        assert_eq!(units(&r), [(0, 0), (1, 2), (3, 3), (4, 4), (5, 6)]);
+        assert_eq!(units(&[]), []);
+    }
+
+    #[test]
+    fn a_dragged_group_lands_where_its_edge_is_nearest() {
+        // A tab (100), group a (label 30 + two tabs: 230), a tab (100).
+        let w = [100., 230., 100.];
+        assert_eq!(group_target(&w, 1, 100.), 1);
+        assert_eq!(group_target(&w, 1, 140.), 1);
+        assert_eq!(group_target(&w, 1, 40.), 0);
+        assert_eq!(group_target(&w, 1, 160.), 2);
+        assert_eq!(group_target(&w, 1, 999.), 2);
+        // From the start: the places are 0, 100 (past the tab), 200.
+        assert_eq!(group_target(&[230., 100., 100.], 0, 120.), 1);
+        assert_eq!(group_target(&[230., 100., 100.], 0, 160.), 2);
+        assert_eq!(group_target(&w, 7, 0.), 7);
+    }
+
+    #[test]
+    fn moving_a_group_keeps_its_tabs_together() {
+        let r = row(&[None, Some("a"), Some("a"), None, Some("b")]);
+        let u = units(&r);
+        assert_eq!(group_moved(&u, 1, 0), [1, 2, 0, 3, 4]);
+        assert_eq!(group_moved(&u, 1, 3), [0, 3, 4, 1, 2]);
+        assert_eq!(group_moved(&u, 3, 0), [4, 0, 1, 2, 3]);
+        assert_eq!(group_moved(&u, 1, 1), [0, 1, 2, 3, 4]);
     }
 
     #[test]
