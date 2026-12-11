@@ -201,6 +201,7 @@ fn change(f: impl FnOnce(&mut Settings), cx: &mut App) {
     if let Err(e) = settings::update(f) {
         eprintln!("could not save settings: {e}");
     }
+    theme::apply_appearance(cx);
     cx.refresh_windows();
 }
 
