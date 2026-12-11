@@ -16,6 +16,7 @@ pub mod diff;
 pub mod failure;
 pub mod file_tree;
 pub mod git;
+pub mod git_config;
 pub mod gitignore;
 pub mod graph;
 pub mod history;
