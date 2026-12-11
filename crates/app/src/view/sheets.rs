@@ -23,6 +23,8 @@ use super::menu::MenuItem;
 use super::{HistoryView, icon, text};
 use crate::theme::{self, Palette, alpha};
 
+mod publish;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SheetKind {
     NewBranch { from: String, label: String },
@@ -34,6 +36,9 @@ pub enum SheetKind {
     /// "Where should … go?" (`other`). `force`: a Force Push asked for it.
     PushTarget { branch: String, force: bool, other: bool },
     AddRemote { then_push: Option<String> },
+    /// Publish Repository (this app's own): a new repository on a signed-in
+    /// account's server, added as a remote; `branch` is pushed there.
+    Publish { branch: Option<String> },
     /// EditRemoteSheet: rename a remote and/or change its URL.
     EditRemote { old: String, old_url: String },
     /// NewTaskSheet: title, description, status, assignee, labels.
@@ -83,6 +88,8 @@ pub struct Sheet {
     task: String,
     /// Start Task: the task's repositories (their ids are ticked in `reviewers`).
     start: Vec<super::task_start::StartTarget>,
+    /// Publish Repository: accounts, owners, and what an earlier try made.
+    publish: Option<publish::PublishState>,
     _subs: Vec<Subscription>,
 }
 
@@ -185,6 +192,10 @@ impl HistoryView {
                 vec![field(tr("Name"), free, window, cx), field(tr("git@github.com:org/repo.git or https://…"), "", window, cx)]
             }
             SheetKind::EditRemote { old, old_url } => vec![field(tr("Name"), old, window, cx), field(tr("git@github.com:org/repo.git or https://…"), old_url, window, cx)],
+            SheetKind::Publish { .. } => {
+                let (name, remote) = publish::defaults(self);
+                vec![field(tr("Name"), &name, window, cx), field(tr("Description (optional)"), "", window, cx), field(tr("Remote name"), &remote, window, cx)]
+            }
             SheetKind::NewTask { .. } => vec![field(tr("What needs doing?"), "", window, cx), field(tr("Labels, separated by commas"), "", window, cx)],
             SheetKind::StartTask { worktree, .. } => {
                 check = *worktree;
@@ -299,8 +310,10 @@ impl HistoryView {
             reviewers: Vec::new(),
             task,
             start: Vec::new(),
+            publish: None,
             _subs: subs,
         });
+        publish::opened(self, cx);
         if let Some(SheetKind::StartTask { id, .. }) = self.sheet.as_ref().map(|s| s.kind.clone()) {
             let targets = self.start_targets(&id, cx);
             if let Some(s) = self.sheet.as_mut() {
@@ -416,6 +429,7 @@ impl HistoryView {
                 (problem.is_none(), problem)
             }
             SheetKind::PushTarget { .. } => (names::is_valid(&v0), None),
+            SheetKind::Publish { .. } => publish::state(self, s, cx),
             SheetKind::AddRemote { .. } => {
                 let taken = self.repo.remote_names.contains(&v0);
                 let url = s.value(1, cx).trim().to_string();
@@ -678,6 +692,7 @@ impl HistoryView {
                 let label = if force { "Force push" } else { tr("Push") };
                 self.run_sheet(label, move |root| remote::push_to_with(root, &branch, &remote, &v0, force), |_, _, _| {}, window, cx)
             }
+            SheetKind::Publish { .. } => publish::submit(self, window, cx),
             SheetKind::AddRemote { then_push } => {
                 let url = v1.trim().to_string();
                 let name = v0.clone();
@@ -1021,7 +1036,22 @@ impl HistoryView {
                     .child(field(&s.inputs[0], p))
                     .children(note.clone().map(error_text))
                     .child(field(&s.inputs[1], p));
+                // Publish Repository (this app's own): make one from here.
+                if first && !crate::accounts::all().is_empty() {
+                    let branch = then_push.clone().or_else(|| self.branch_to_publish());
+                    body = body.child(
+                        div()
+                            .id("add-remote-publish")
+                            .cursor_pointer()
+                            .child(text(tr("Or make a new one on GitHub, GitLab or Gitea with a signed-in account…"), 11., p.accent).line_height(px(14.)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_sheet(SheetKind::Publish { branch: branch.clone() }, window, cx))),
+                    );
+                }
                 (tr("Add Remote").into(), if then_push.is_some() { tr("Add and Push") } else { tr("Add") })
+            }
+            SheetKind::Publish { branch } => {
+                body = publish::body(self, s, body, note.clone(), p, cx);
+                (tr("Publish Repository").into(), if branch.is_some() { tr("Publish and Push") } else { tr("Publish") })
             }
             SheetKind::EditRemote { old, .. } => {
                 // Both fields come filled in, so they get labels (like Add Worktree).
@@ -1498,6 +1528,7 @@ impl HistoryView {
             .when(s.running, |d| {
                 let busy = match s.kind {
                     SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } => tr("Creating…"),
+                    SheetKind::Publish { .. } => tr("Publishing…"),
                     SheetKind::StartTask { .. } => tr("Starting…"),
                     _ => tr("Working…"),
                 };
@@ -1512,7 +1543,7 @@ impl HistoryView {
             .child(push_button("sheet-confirm", confirm, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.submit_sheet(window, cx)))));
         let card = div()
             .id("sheet-card")
-            .w(px(if matches!(s.kind, SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. }) { 520. } else { 440. }))
+            .w(px(if matches!(s.kind, SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } | SheetKind::Publish { .. }) { 520. } else { 440. }))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -1855,7 +1886,7 @@ fn popup_with_icon(id: &'static str, value: String, ic: Option<(&'static str, Rg
 }
 
 /// NSButton checkbox square.
-fn check_box(on: bool, p: &Palette) -> Div {
+pub(super) fn check_box(on: bool, p: &Palette) -> Div {
     div()
         .flex_none()
         .size(px(14.))

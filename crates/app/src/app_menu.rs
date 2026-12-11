@@ -10,7 +10,7 @@ use git_cowork_core::workspace::Workspace;
 use gpui_kit::*;
 
 use crate::Quit;
-use crate::view::tabs::{CloneRepository, CloseTab, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
+use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
 use crate::view::{
     CheckForUpdates, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenRepository, OpenSettings, OpenTerminal, PopStash,
     PullAction, PushAction, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
@@ -72,6 +72,7 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("New Tab"), NewTab),
             item(tr("Open Repository…"), OpenRepository),
             item(tr("Clone Repository…"), CloneRepository),
+            item(tr("New Repository…"), NewRepository),
             MenuItem::separator(),
             item(tr("Scan Folder…"), ScanFolder),
             MenuItem::submenu(open_workspace),
@@ -163,12 +164,15 @@ mod tests {
     #[test]
     fn open_workspace_lists_the_workspaces_by_name() {
         let ws = |id: &str, name: &str| Workspace { id: id.into(), name: name.into(), ..Default::default() };
+        fn submenu(m: &[gpui_kit::Menu]) -> &gpui_kit::Menu {
+            m[1].items.iter().find_map(|i| if let gpui_kit::MenuItem::Submenu(s) = i { Some(s) } else { None }).expect("Open Workspace")
+        }
         let m = menus(&[ws("2", "smao"), ws("1", "Apps")]);
-        let gpui_kit::MenuItem::Submenu(open) = &m[1].items[5] else { panic!("Open Workspace") };
+        let open = submenu(&m);
         assert!(!open.disabled);
         assert_eq!(names(&open.items), ["Apps", "smao"]);
         let empty = menus(&[]);
-        let gpui_kit::MenuItem::Submenu(open) = &empty[1].items[5] else { panic!("Open Workspace") };
+        let open = submenu(&empty);
         assert!(open.disabled);
     }
 }

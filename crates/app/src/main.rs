@@ -11,6 +11,7 @@ mod external;
 #[cfg(target_os = "macos")]
 mod login_path;
 mod net;
+mod publish;
 mod accounts;
 mod app_menu;
 mod avatars;

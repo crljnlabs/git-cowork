@@ -84,7 +84,7 @@ pub fn parse_repos(data: &[u8], kind: HostKind, host: &str) -> Option<Vec<HostRe
     Some(objects(&v)?.into_iter().filter_map(|o| repo_from(o, kind, host)).collect())
 }
 
-fn repo_from(obj: &Map<String, Value>, kind: HostKind, host: &str) -> Option<HostRepo> {
+pub(crate) fn repo_from(obj: &Map<String, Value>, kind: HostKind, host: &str) -> Option<HostRepo> {
     let (full_path, name, clone_url, is_private, updated);
     match kind {
         HostKind::Github | HostKind::Gitea => {

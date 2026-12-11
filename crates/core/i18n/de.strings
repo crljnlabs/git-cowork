@@ -264,3 +264,51 @@
 "Config file" = "Konfigurationsdatei";
 "Everything in it" = "Alles darin";
 "In git-cowork" = "In git-cowork";
+
+/* New Repository (this app's own). */
+"Ctrl+N" = "Strg+N";
+"New Repository" = "Neues Repository";
+"New Repository…" = "Neues Repository …";
+"In a new folder or one with files" = "In einem neuen Ordner oder einem mit Dateien";
+"Name, e.g. my-project" = "Name, z. B. mein-projekt";
+"Enter a name." = "Gib einen Namen ein.";
+"A folder name can't contain slashes, or be . or .." = "Ein Ordnername darf keine Schrägstriche enthalten und nicht . oder .. sein.";
+"%@ is a file, not a folder." = "%@ ist eine Datei, kein Ordner.";
+"Choose a folder of its own, not your home folder or a drive." = "Wähle einen eigenen Ordner, nicht deinen Benutzerordner oder ein ganzes Laufwerk.";
+"%@ is inside the repository %@. Choose a folder outside it." = "%@ liegt im Repository %@. Wähle einen Ordner außerhalb davon.";
+"Couldn't make the folder: %@" = "Der Ordner konnte nicht angelegt werden: %@";
+"Creates %@" = "Legt %@ an";
+"Makes %@ a repository" = "Macht %@ zum Repository";
+"The folder exists already. Its files stay as they are and aren't committed." = "Den Ordner gibt es schon. Seine Dateien bleiben, wie sie sind, und werden nicht committet.";
+"After the first commit, Push offers to publish it on GitHub, GitLab or Gitea with a signed-in account." = "Nach dem ersten Commit bietet „Push“ an, es mit einem angemeldeten Konto auf GitHub, GitLab oder Gitea zu veröffentlichen.";
+"Create Repository Here…" = "Hier ein Repository anlegen …";
+
+/* Publish Repository (this app's own). */
+"Use only letters, digits, - _ and . in the name." = "Im Namen nur Buchstaben, Ziffern, - _ und . verwenden.";
+"%@ made the repository but didn't say where it is. Look for it on the website." = "%@ hat das Repository angelegt, aber nicht gesagt, wo es liegt. Sieh auf der Website nach.";
+"%@ didn't allow it: %@" = "%@ hat es nicht erlaubt: %@";
+"Check that the account may make repositories there, and that its token has %@." = "Prüfe, ob das Konto dort Repositorys anlegen darf und ob sein Token %@ hat.";
+"Publish" = "Veröffentlichen";
+"Publish Repository" = "Repository veröffentlichen";
+"Publish and Push" = "Veröffentlichen und pushen";
+"Publishing…" = "Wird veröffentlicht …";
+"Remote name" = "Remote-Name";
+"Owner" = "Besitzer";
+"Groups" = "Gruppen";
+"Organizations" = "Organisationen";
+"Makes a new, empty repository on the server, adds it here as a remote and pushes %@ there." = "Legt auf dem Server ein neues, leeres Repository an, trägt es hier als Remote ein und pusht %@ dorthin.";
+"Makes a new, empty repository on the server and adds it here as a remote. Push your first commit there afterwards." = "Legt auf dem Server ein neues, leeres Repository an und trägt es hier als Remote ein. Pushe deinen ersten Commit danach dorthin.";
+"Couldn't load the organizations or groups: %@" = "Organisationen oder Gruppen konnten nicht geladen werden: %@";
+"Some GitLab servers don't allow public projects; the server says so if this one doesn't." = "Manche GitLab-Server erlauben keine öffentlichen Projekte; dann sagt es der Server.";
+"%@ was made on the last try. Publish adds it and pushes again, without making it twice." = "%@ wurde beim letzten Versuch schon angelegt. „Veröffentlichen“ trägt es ein und pusht erneut, ohne es doppelt anzulegen.";
+"Use the URL of an existing repository instead…" = "Stattdessen die URL eines vorhandenen Repositorys verwenden …";
+"Or make a new one on GitHub, GitLab or Gitea with a signed-in account…" = "Oder mit einem angemeldeten Konto ein neues auf GitHub, GitLab oder Gitea anlegen …";
+"%@ can't make a repository for %@." = "%@ kann für %@ kein Repository anlegen.";
+"Start with" = "Beginnen mit";
+"README.md with the name as its heading" = "README.md mit dem Namen als Überschrift";
+".gitignore" = ".gitignore";
+"License" = "Lizenz";
+"Already there, stays as it is: %@" = "Schon da, bleibt, wie es ist: %@";
+"They make up the first commit, on their own." = "Sie kommen allein in den ersten Commit.";
+"The repository is there, but its first commit didn't work: %@" = "Das Repository ist angelegt, aber sein erster Commit hat nicht geklappt: %@";
+"Couldn't write %@: %@" = "%@ konnte nicht geschrieben werden: %@";

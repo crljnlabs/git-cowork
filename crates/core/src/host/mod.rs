@@ -1,6 +1,6 @@
 //! Accounts/: signed-in accounts on GitHub, GitLab and Gitea/Forgejo, and
 //! the host API calls git-cowork makes with them (sign-in, repo list, pull
-//! requests, CI, releases, SSH keys).
+//! requests, CI, releases, SSH keys, new repositories).
 //!
 //! Nothing here does networking: request builders return a [`Request`] for
 //! the app to send, and parsers take the status and body it got back.
@@ -13,6 +13,7 @@ pub mod account;
 pub mod api;
 pub mod avatars;
 pub mod ci;
+pub mod create_repo;
 pub mod credentials;
 pub mod device_flow;
 pub mod gh_cli;

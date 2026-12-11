@@ -317,8 +317,11 @@ impl HistoryView {
     fn push_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let info = self.repo.branches.get(&name).cloned().unwrap_or_default();
         if info.upstream.is_none() {
-            let kind = if self.repo.remote_names.is_empty() { SheetKind::AddRemote { then_push: Some(name) } } else { SheetKind::PushTarget { branch: name, force: false, other: false } };
-            self.open_sheet(kind, window, cx);
+            if self.repo.remote_names.is_empty() {
+                self.publish_or_add_remote(Some(name), window, cx);
+            } else {
+                self.open_sheet(SheetKind::PushTarget { branch: name, force: false, other: false }, window, cx);
+            }
             return;
         }
         let fallback = self.repo.remote_names.iter().find(|r| *r == "origin").or(self.repo.remote_names.first()).cloned();

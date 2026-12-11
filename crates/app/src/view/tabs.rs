@@ -32,6 +32,8 @@ pub enum TabEvent {
     Dismiss,
     /// "Clone Repository…" from a repository's menu: the sheet over this tab.
     ShowClone,
+    /// "New Repository…" from a repository's menu: the sheet over this tab.
+    ShowNewRepo,
     /// Picked in a workspace tab's tree: show it in this tab.
     ShowInWorkspace(PathBuf),
     /// Open the workspace (its tab comes to the front, or a new one).
@@ -46,7 +48,7 @@ pub enum TabEvent {
     Reveal,
 }
 
-actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository]);
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository, NewRepository]);
 
 /// File › Open Workspace › a workspace (the menu bar and the ⋮ menu).
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -76,6 +78,8 @@ pub fn bind_tab_keys(cx: &mut App) {
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-o"), ScanFolder, Some("Tabs")),
         // Clone Repository… (⇧⌘O) from any tab; the welcome screen has its own.
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-o"), CloneRepository, Some("Tabs")),
+        // New Repository… (⌘N, this app's own) likewise.
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-n"), NewRepository, Some("Tabs")),
     ]);
 }
 
@@ -306,7 +310,8 @@ pub struct TabsView {
     active: usize,
     force_dark: Option<bool>,
     hovered: Option<usize>,
-    /// "Clone Repository…" from a repository tab: the sheet over the window.
+    /// "Clone Repository…" or "New Repository…" from a repository tab: the
+    /// sheet over the window.
     clone: Option<(Entity<WelcomeView>, Subscription)>,
     /// Close Tab / Close Other Tabs, for the tab at this index.
     menu: Option<(usize, Point<Pixels>)>,
@@ -637,6 +642,7 @@ impl TabsView {
                 cx.notify();
             }
             TabEvent::ShowClone => self.show_clone(window, cx),
+            TabEvent::ShowNewRepo => self.show_new_repo(window, cx),
             TabEvent::ShowInWorkspace(path) => {
                 if let Some(ix) = from {
                     self.show_in_workspace(ix, path.clone(), window, cx);
@@ -977,6 +983,19 @@ impl TabsView {
         let view = cx.new(|cx| {
             let mut v = WelcomeView::new(force_dark, window, cx);
             v.only_clone(window, cx);
+            v
+        });
+        let sub = cx.subscribe_in(&view, window, Self::on_tab_event);
+        self.clone = Some((view, sub));
+        cx.notify();
+    }
+
+    /// New Repository… from a repository tab: the sheet over the window.
+    fn show_new_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let force_dark = self.force_dark;
+        let view = cx.new(|cx| {
+            let mut v = WelcomeView::new(force_dark, window, cx);
+            v.only_new_repo(window, cx);
             v
         });
         let sub = cx.subscribe_in(&view, window, Self::on_tab_event);
@@ -2415,6 +2434,7 @@ impl Render for TabsView {
                 .detach();
             }))
             .on_action(cx.listener(|this, _: &CloneRepository, window, cx| this.show_clone(window, cx)))
+            .on_action(cx.listener(|this, _: &NewRepository, window, cx| this.show_new_repo(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)))
             // Tabs in collapsed groups are skipped, as in Chrome.
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.select(this.next_shown(this.active, 1), window, cx)))
