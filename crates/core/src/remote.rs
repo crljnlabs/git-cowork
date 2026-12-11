@@ -138,40 +138,151 @@ pub fn push_to_with(root: &Path, branch: &str, remote: &str, remote_branch: &str
     perform(root, &args)
 }
 
-/// Where a push went: `remote/branch` of its refspec, None for a plain
-/// `git push` (its upstream).
-pub fn push_destination(args: &[String]) -> Option<String> {
-    let at = args.iter().position(|a| a == "--end-of-options")?;
-    let remote = args.get(at + 1)?;
-    let dest = args.get(at + 2)?.split_once(':')?.1;
-    Some(format!("{remote}/{}", dest.strip_prefix("refs/heads/").unwrap_or(dest)))
+/// What a push sent where: the local branch of its refspec and
+/// `remote/branch` it went to; None for a plain `git push` (its upstream).
+/// Both forms the app runs: `push [-u] [--force-with-lease]
+/// [--end-of-options] REMOTE refs/heads/A:refs/heads/B`.
+pub fn push_refspec(args: &[String]) -> Option<(String, String)> {
+    let [.., remote, spec] = args else { return None };
+    if remote.starts_with('-') || remote == "push" {
+        return None;
+    }
+    let (src, dest) = spec.split_once(':')?;
+    let local = src.strip_prefix("refs/heads/").unwrap_or(src);
+    Some((local.to_string(), format!("{remote}/{}", dest.strip_prefix("refs/heads/").unwrap_or(dest))))
 }
 
-/// Whether every commit `target` has and `branch` doesn't is an older
-/// version of one of `branch`'s own: same author, author time and subject,
-/// as a rebase or an amend leaves them, and committed no later than ours.
-/// Then the server only has the commits from before the rewrite, and a
-/// force push loses nothing. (Not by patch: a rebase that had to resolve
-/// a conflict changes it. The commit time tells a rewrite here from one
-/// pushed from elsewhere, whose copy is the newer.)
-pub fn only_older_versions(root: &Path, branch: &str, target: &str) -> bool {
-    let commits = |range: String| -> Vec<(String, i64)> {
-        run::text(root, &["log", "--format=%ae%x1f%at%x1f%s%x1e%ct", &range])
+/// A commit the server's branch has and the pushed one doesn't.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerCommit {
+    pub sha: String,
+    pub subject: String,
+    pub author: String,
+    pub merge: bool,
+    /// One of the branch's own commits, changed and pushed elsewhere:
+    /// same author, author time and subject, committed later than ours.
+    pub newer_of_ours: bool,
+}
+
+/// What the server's branch has that the pushed one doesn't.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PushCheck {
+    /// Nothing (or the branch isn't there): a plain push goes through.
+    Clear,
+    /// Only older versions of the branch's own commits, as a rebase or an
+    /// amend leaves them: a force push loses nothing. `sha`: the server's
+    /// branch as checked, which the force push insists on.
+    OnlyOlder { sha: String },
+    /// Commits that aren't the branch's (oldest first), and how many older
+    /// versions of its own besides.
+    Theirs { sha: String, theirs: Vec<ServerCommit>, older: usize },
+}
+
+/// Compares `branch` with `target` (a remote-tracking branch, as last
+/// fetched). A commit there is an older version of one of the branch's
+/// when author, author time and subject match one of the branch's own
+/// and it was committed no later: what a rebase or an amend leaves. (Not
+/// by patch: a rebase that had to resolve a conflict changes it. The
+/// commit time tells a rewrite here from one pushed from elsewhere, whose
+/// copy is the newer.)
+pub fn push_check(root: &Path, branch: &str, target: &str) -> PushCheck {
+    let local = format!("refs/heads/{branch}");
+    let remote = format!("refs/remotes/{target}");
+    let Some(sha) = crate::branch_changes::sha(root, &remote) else { return PushCheck::Clear };
+    // Author email, author time and subject (the key, \x1f between),
+    // then commit time, sha, author and parents (\x1e between).
+    let commits = |range: String| -> Vec<(String, i64, String, String, bool)> {
+        run::text(root, &["log", "--reverse", "--format=%ae%x1f%at%x1f%s%x1e%ct%x1e%H%x1e%an%x1e%P", &range, "--"])
             .lines()
-            .filter_map(|l| l.rsplit_once('\x1e'))
-            .map(|(key, time)| (key.to_string(), time.trim().parse().unwrap_or(i64::MAX)))
+            .filter_map(|l| {
+                let mut f = l.split('\x1e');
+                let key = f.next()?.to_string();
+                let time = f.next()?.trim().parse().unwrap_or(i64::MAX);
+                let sha = f.next()?.to_string();
+                let author = f.next()?.to_string();
+                let merge = f.next().is_some_and(|p| p.split_whitespace().count() > 1);
+                Some((key, time, sha, author, merge))
+            })
             .collect()
     };
-    let theirs = commits(format!("{branch}..{target}"));
+    let theirs = commits(format!("{local}..{remote}"));
     if theirs.is_empty() {
-        return false;
+        return PushCheck::Clear;
     }
     let mut ours: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    for (key, time) in commits(format!("{target}..{branch}")) {
+    for (key, time, ..) in commits(format!("{remote}..{local}")) {
         let newest = ours.entry(key).or_insert(i64::MIN);
         *newest = (*newest).max(time);
     }
-    theirs.iter().all(|(key, time)| ours.get(key).is_some_and(|ours| ours >= time))
+    let mut older = 0;
+    let mut foreign = vec![];
+    for (key, time, sha, author, merge) in theirs {
+        match ours.get(&key) {
+            Some(mine) if *mine >= time => older += 1,
+            mine => {
+                let subject = key.splitn(3, '\x1f').nth(2).unwrap_or_default().to_string();
+                foreign.push(ServerCommit { sha, subject, author, merge, newer_of_ours: mine.is_some() });
+            }
+        }
+    }
+    if foreign.is_empty() { PushCheck::OnlyOlder { sha } } else { PushCheck::Theirs { sha, theirs: foreign, older } }
+}
+
+/// Fetches just `remote`'s `branch`, so a check sees the server as it is
+/// now. False when the server couldn't be asked.
+pub fn fetch_branch(root: &Path, remote: &str, branch: &str) -> bool {
+    perform(root, &["fetch", "--end-of-options", remote, branch]).is_ok()
+}
+
+/// How a checked push ended.
+#[derive(Debug)]
+pub enum PushStep {
+    Done,
+    /// Not pushed: the server's branch has commits this one lacks, as
+    /// fetched just now. The refusal, when git was asked and said no.
+    Blocked(PushCheck, Option<GitError>),
+}
+
+/// Pushes `branch` to `remote`/`remote_branch` and tracks it. When the
+/// server's branch has commits this one doesn't (known from the last
+/// fetch, or git refuses for that), it fetches that branch and says what
+/// they are instead of pushing. A plain push asks the server nothing more.
+pub fn push_checked(root: &Path, branch: &str, remote: &str, remote_branch: &str) -> Result<PushStep, GitError> {
+    let target = format!("{remote}/{remote_branch}");
+    let tracking = format!("refs/remotes/{target}");
+    let diverged = crate::branch_changes::sha(root, &tracking).is_some() && !crate::branch_changes::is_ancestor(root, &tracking, &format!("refs/heads/{branch}"));
+    if diverged && fetch_branch(root, remote, remote_branch) {
+        let check = push_check(root, branch, &target);
+        if check != PushCheck::Clear {
+            return Ok(PushStep::Blocked(check, None));
+        }
+    }
+    match push_to_with(root, branch, remote, remote_branch, false) {
+        Ok(()) => Ok(PushStep::Done),
+        Err(e) if crate::failure::GitFailure::classify(&e.message) == crate::failure::GitFailure::PushRejected && fetch_branch(root, remote, remote_branch) => {
+            match push_check(root, branch, &target) {
+                PushCheck::Clear => Err(e),
+                check => Ok(PushStep::Blocked(check, Some(e))),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Force push with a lease on exactly `expect`, the server's branch as
+/// checked: refused when anything else is there by now.
+pub fn force_push_over(root: &Path, branch: &str, remote: &str, remote_branch: &str, expect: &str) -> Result<(), GitError> {
+    let spec = format!("refs/heads/{branch}:refs/heads/{remote_branch}");
+    let lease = format!("--force-with-lease=refs/heads/{remote_branch}:{expect}");
+    perform(root, &["push", "-u", &lease, "--end-of-options", remote, &spec])
+}
+
+/// Puts `commits` (oldest first) onto the checked-out branch, as git
+/// cherry-pick does; stops at the first conflict.
+pub fn take_over(root: &Path, commits: &[String]) -> Result<(), GitError> {
+    let mut args = vec!["cherry-pick", "--end-of-options"];
+    args.extend(commits.iter().map(String::as_str));
+    perform(root, &args)
 }
 
 /// The push sheet's suggestions from `remote_branches` ("origin/main"):
@@ -209,16 +320,20 @@ mod tests {
     }
 
     #[test]
-    fn push_destination_from_the_refspec() {
+    fn what_a_push_sent_where() {
         let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(push_destination(&a(&["push", "-u", "--force-with-lease", "--end-of-options", "origin", "refs/heads/a:refs/heads/feat/b"])).as_deref(), Some("origin/feat/b"));
-        assert_eq!(push_destination(&a(&["push", "--force-with-lease"])), None);
+        assert_eq!(push_refspec(&a(&["push", "-u", "--force-with-lease", "--end-of-options", "origin", "refs/heads/a:refs/heads/feat/b"])), Some(("a".into(), "origin/feat/b".into())));
+        // The sidebar's push of another branch.
+        assert_eq!(push_refspec(&a(&["push", "origin", "refs/heads/x:refs/heads/y"])), Some(("x".into(), "origin/y".into())));
+        assert_eq!(push_refspec(&a(&["push", "--force-with-lease"])), None);
+        assert_eq!(push_refspec(&a(&["push"])), None);
     }
 
     /// A branch rebased onto a newer main: the server has only the old
-    /// versions of its commits. Not when someone else pushed one more.
+    /// versions of its commits. The check fetches first, so a commit
+    /// someone pushed meanwhile is never taken for an old version.
     #[test]
-    fn a_rebased_branch_leaves_only_older_versions_on_the_server() {
+    fn a_push_after_a_rebase_is_checked_with_the_server() {
         let base = std::env::temp_dir().join(format!("gc-rewrite-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (bare, a, b) = (base.join("bare.git"), base.join("a"), base.join("b"));
@@ -236,46 +351,89 @@ mod tests {
             g(d, &["add", "."]);
             g(d, &["commit", "-qm", msg]);
         };
+        let server = |r: &str| run::text(&bare, &["rev-parse", r]).trim().to_string();
+        let here = |r: &str| run::text(&a, &["rev-parse", r]).trim().to_string();
         commit(&a, "x.txt", "1\n", "one");
         g(&a, &["push", "-q", "origin", "main"]);
         g(&a, &["switch", "-q", "-c", "feat"]);
         commit(&a, "f.txt", "f\n", "feat one");
         commit(&a, "f.txt", "f2\n", "feat two");
-        g(&a, &["push", "-q", "-u", "origin", "feat"]);
+        // Only ahead: pushed as it is.
+        assert!(matches!(push_checked(&a, "feat", "origin", "feat").unwrap(), PushStep::Done));
+        let old_feat = server("refs/heads/feat");
         g(&a, &["switch", "-q", "main"]);
         commit(&a, "x.txt", "2\n", "main two");
         g(&a, &["push", "-q", "origin", "main"]);
         g(&a, &["switch", "-q", "feat"]);
         g(&a, &["rebase", "-q", "main"]);
-        // The push is refused as the app sees it; the server has only the old two.
-        let err = push_to_with(&a, "feat", "origin", "feat", false).unwrap_err();
-        assert_eq!(crate::failure::GitFailure::classify(&err.message), crate::failure::GitFailure::PushRejected);
-        assert!(err.message.contains("non-fast-forward"), "{}", err.message);
-        assert_eq!(push_destination(&err.args).as_deref(), Some("origin/feat"));
-        assert!(only_older_versions(&a, "feat", "origin/feat"));
-        // Nothing to bring in: no.
-        assert!(!only_older_versions(&a, "main", "origin/main"));
-        // Someone adds a commit of their own on the server: no.
+
+        // Only the old versions there: not pushed, said so.
+        match push_checked(&a, "feat", "origin", "feat").unwrap() {
+            PushStep::Blocked(PushCheck::OnlyOlder { sha }, None) => assert_eq!(sha, old_feat),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(server("refs/heads/feat"), old_feat);
+        assert_eq!(push_check(&a, "main", "origin/main"), PushCheck::Clear);
+
+        // Someone pushes a commit of their own, and this clone hasn't
+        // fetched: the check fetches, so it is no old version.
         g(&b, &["fetch", "-q"]);
         g(&b, &["switch", "-q", "feat"]);
         commit(&b, "g.txt", "g\n", "their commit");
         g(&b, &["push", "-q", "origin", "feat"]);
-        g(&a, &["fetch", "-q"]);
-        assert!(!only_older_versions(&a, "feat", "origin/feat"));
-        // Someone amends "feat two" elsewhere (same author, time and
-        // subject) and force-pushes it: theirs is committed later, the
-        // newer version, so no.
-        g(&b, &["reset", "-q", "--hard", "HEAD~1"]);
+        let theirs_sha = server("refs/heads/feat");
+        match push_checked(&a, "feat", "origin", "feat").unwrap() {
+            PushStep::Blocked(PushCheck::Theirs { sha, theirs, older }, None) => {
+                assert_eq!(sha, theirs_sha);
+                assert_eq!(older, 2);
+                assert_eq!(theirs.len(), 1);
+                assert_eq!((theirs[0].subject.as_str(), theirs[0].author.as_str(), theirs[0].merge, theirs[0].newer_of_ours), ("their commit", "T", false, false));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Took over, the server has only old versions again; the force
+        // push insists on the server's branch as checked.
+        take_over(&a, &[theirs_sha.clone()]).unwrap();
+        let PushCheck::OnlyOlder { sha } = push_check(&a, "feat", "origin/feat") else { panic!() };
+        assert_eq!(sha, theirs_sha);
+        let refused = force_push_over(&a, "feat", "origin", "feat", &old_feat).unwrap_err();
+        assert_eq!(crate::failure::GitFailure::classify(&refused.message), crate::failure::GitFailure::StaleLease, "{}", refused.message);
+        force_push_over(&a, "feat", "origin", "feat", &sha).unwrap();
+        assert_eq!(server("refs/heads/feat"), here("feat"));
+
+        // Someone amends "their commit" elsewhere (same author, time and
+        // subject) and force-pushes it: theirs is the newer version.
+        g(&b, &["fetch", "-q"]);
+        g(&b, &["reset", "-q", "--hard", "origin/feat"]);
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        std::fs::write(b.join("f.txt"), "f3\n").unwrap();
+        std::fs::write(b.join("g.txt"), "g2\n").unwrap();
         g(&b, &["commit", "-qa", "--amend", "--no-edit"]);
         g(&b, &["push", "-q", "--force", "origin", "feat"]);
-        g(&a, &["fetch", "-q"]);
-        assert!(!only_older_versions(&a, "feat", "origin/feat"));
-        // Force Push forces: the server's feat is ours afterwards.
-        push_to_with(&a, "feat", "origin", "feat", true).unwrap();
-        let bare_feat = run::text(&bare, &["rev-parse", "refs/heads/feat"]);
-        assert_eq!(bare_feat.trim(), run::text(&a, &["rev-parse", "feat"]).trim());
+        // (Up to date as last fetched, so git is asked and refuses.)
+        match push_checked(&a, "feat", "origin", "feat").unwrap() {
+            PushStep::Blocked(PushCheck::Theirs { theirs, older, .. }, Some(_)) => {
+                assert_eq!(older, 0);
+                assert!(theirs[0].newer_of_ours);
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Not rebased, just behind: git refuses ("fetch first"), and the
+        // check says whose commit it is.
+        g(&b, &["switch", "-q", "main"]);
+        g(&b, &["pull", "-q"]);
+        commit(&b, "y.txt", "y\n", "their main");
+        g(&b, &["push", "-q", "origin", "main"]);
+        g(&a, &["switch", "-q", "main"]);
+        commit(&a, "z.txt", "z\n", "my main");
+        match push_checked(&a, "main", "origin", "main").unwrap() {
+            PushStep::Blocked(PushCheck::Theirs { theirs, older: 0, .. }, Some(e)) => {
+                assert_eq!(crate::failure::GitFailure::classify(&e.message), crate::failure::GitFailure::PushRejected);
+                assert_eq!(theirs[0].subject, "their main");
+            }
+            other => panic!("{other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
