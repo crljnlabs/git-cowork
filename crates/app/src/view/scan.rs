@@ -162,6 +162,7 @@ impl Render for ScanSheet {
             self.name.update(cx, |s, cx| s.set_value(&n, window, cx));
         }
         let p: Palette = super::palette_for(self.force_dark, window);
+        crate::theme::match_text_fields(&p, cx);
         let small = |t: String, col: Rgba| text(t, 11., col).line_height(px(14.));
         let existing = self.existing();
         let ok = self.can_create(cx);

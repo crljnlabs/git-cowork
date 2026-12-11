@@ -1739,6 +1739,7 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::match_text_fields(&self.palette(window), cx);
         help::menu_shown(window, cx.entity_id(), self.menu.is_some() || self.inbox.open_at.is_some() || self.update_panel_at.is_some());
         help::sheet_shown(window, cx.entity_id(), self.sheet.is_some() || self.confirm.is_some());
         if self.choosing() {

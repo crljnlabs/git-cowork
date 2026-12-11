@@ -854,6 +854,7 @@ impl WelcomeView {
 
 impl Render for WelcomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::theme::match_text_fields(&self.palette(window), cx);
         if let Some(path) = self.pending_open.take() {
             self.open(path, window, cx);
         }

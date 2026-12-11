@@ -185,6 +185,18 @@ pub struct Palette {
     pub untracked: Rgba,
 }
 
+/// Text fields (gpui-base) draw their caret in the base theme's foreground,
+/// which stays on its light palette: a near-black caret on a dark field.
+/// Sets it to the window's text color; written only when it differs, since
+/// every caret's blink observes the theme.
+pub fn match_text_fields(p: &Palette, cx: &mut App) {
+    let ink: Hsla = p.text.into();
+    if cx.try_global::<gpui_kit::base::Theme>().is_some_and(|t| t.tokens.colors.foreground == ink) {
+        return;
+    }
+    gpui_kit::base::Theme::global_mut(cx).tokens.colors.foreground = ink;
+}
+
 impl Palette {
     /// The selected segment of a segmented Picker: white in light mode, a
     /// light grey in dark (#807f7f on git-cowork's Path | Tree).

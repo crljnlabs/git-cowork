@@ -1005,6 +1005,7 @@ fn switch(id: &'static str, on: bool, f: &Form, p: &Palette, toggle: impl Fn(&mu
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = super::palette_for(self.force_dark, window);
+        crate::theme::match_text_fields(&p, cx);
         let f = Form::new(&p);
         if self.onboarding.is_some() {
             let body = self.onboarding_body(&f, &p, window, cx);
