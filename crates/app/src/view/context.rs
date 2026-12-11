@@ -799,6 +799,15 @@ impl HistoryView {
         let sha = c.id.clone();
         let short = c.short().to_string();
         let branches: Vec<_> = c.badges.iter().filter(|b| !b.tag && only_badge.is_none_or(|o| o == b.name)).cloned().collect();
+        // Compare (this app's own): the badge clicked, the one branch here,
+        // else the commit.
+        let compare_side = match only_badge.and_then(|o| c.badges.iter().find(|b| b.name == o)).or_else(|| (branches.len() == 1).then(|| &branches[0])) {
+            Some(b) if b.tag => super::compare::Side::tag(&b.name),
+            Some(b) if b.local => super::compare::Side::branch(&b.name),
+            Some(b) => super::compare::Side::remote_branch(&b.name),
+            None => super::compare::Side::commit(&sha),
+        };
+        let compare = self.compare_items(compare_side);
         let c1 = c.clone();
         let integrate = vec![MenuItem::new(trf("Cherry-pick into %@", &[&current]), move |this, window, cx| this.cherry_pick(&c1, cx, window))];
         let (s1, s2, s3, s4) = (sha.clone(), sha.clone(), sha.clone(), sha.clone());
@@ -862,7 +871,7 @@ impl HistoryView {
             cp.extend(copy);
             let mut collab = b.collaborate;
             collab.extend(releases);
-            return sections(vec![b.branch, int, collab, create, history, cp, b.remove]);
+            return sections(vec![b.branch, int, collab, compare, create, history, cp, b.remove]);
         }
         let subs = branches
             .iter()
@@ -871,7 +880,7 @@ impl HistoryView {
                 MenuItem::Submenu { title: badge.name.clone(), items: sections(vec![b.branch, b.integrate, b.collaborate, b.copy, b.remove]) }
             })
             .collect();
-        sections(vec![subs, integrate, releases, create, history, copy])
+        sections(vec![subs, integrate, releases, compare, create, history, copy])
     }
 
     /// The menu for list row `ix`.
@@ -1018,7 +1027,8 @@ impl HistoryView {
             let n5 = n();
             remove.push(MenuItem::new(tr("Delete…"), move |this, _, cx| this.delete_local_branch(n5, None, cx)));
         }
-        sections(vec![first, integrate, collab, create, copy, remove])
+        let compare = self.compare_items(super::compare::Side::branch(&name));
+        sections(vec![first, integrate, collab, compare, create, copy, remove])
     }
 
     pub(super) fn sidebar_remote_branch_menu(&self, full: String) -> Vec<MenuItem> {
@@ -1046,6 +1056,7 @@ impl HistoryView {
                 }),
             ],
             collab,
+            self.compare_items(super::compare::Side::remote_branch(&full)),
             vec![
                 MenuItem::new(trf("New Branch from %@…", &[&full]), move |this, window, cx| {
                     this.open_sheet(SheetKind::NewBranch { from: c.clone(), label: c }, window, cx)
@@ -1134,6 +1145,7 @@ impl HistoryView {
         sections(vec![
             first,
             release,
+            self.compare_items(super::compare::Side::tag(&name)),
             vec![copy_item(tr("Copy Name"), name.clone())],
             vec![MenuItem::new(tr("Delete…"), move |this, _, cx| {
                 let c2 = c.clone();
