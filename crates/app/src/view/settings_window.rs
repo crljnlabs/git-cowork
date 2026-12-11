@@ -19,6 +19,7 @@ use gpui_kit::base::input::{Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use git_cowork_core::git_config::{self, Scope};
 use git_cowork_core::host::{self, HostAccount};
 use git_cowork_core::remote_links::HostKind;
 use git_cowork_core::settings::{self, Appearance, Language, Settings};
@@ -84,6 +85,11 @@ pub struct SettingsView {
     auto_names: [String; 2],
     hosts: Entity<TextareaState>,
     git_path: String,
+    /// Settings › Git: the global git config as last read, its three text
+    /// fields (key, field), and what went wrong reading or saving it.
+    git_config: git_config::Config,
+    git_fields: Vec<(&'static str, Entity<InputState>)>,
+    git_error: Option<String>,
     /// Add Access Token, while open.
     token_sheet: Option<TokenSheet>,
     /// Sign In to GitHub/GitLab, while open.
@@ -231,8 +237,36 @@ impl SettingsView {
             }),
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
+        // The global git config. Its text fields save on Return, when they
+        // lose focus, on another tab and when the window closes; not on
+        // every key, which would write half-typed names into the file.
+        let (git_cfg, git_error) = match git_config::read(Scope::Global) {
+            Ok(c) => (c, None),
+            Err(e) => (git_config::Config::default(), Some(e)),
+        };
+        let git_fields: Vec<(&'static str, Entity<InputState>)> = [(git_config::NAME, ""), (git_config::EMAIL, ""), (git_config::DEFAULT_BRANCH, "master")]
+            .into_iter()
+            .map(|(key, hint)| (key, cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(git_cfg.text(key).to_string()))))
+            .collect();
+        let mut subs = subs;
+        for (key, st) in &git_fields {
+            let key = *key;
+            subs.push(cx.subscribe_in(st, window, move |this, st, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let v = st.read(cx).value().trim().to_string();
+                    this.save_git_text(key, v, cx);
+                }
+            }));
+        }
+        if step.is_none() {
+            let view = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                view.update(cx, |this, cx| this.save_git_fields(cx)).ok();
+                true
+            });
+        }
         let onboarding = step.map(|_| onboarding::Onboarding::new(window, cx));
-        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
+        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
         if let Some(step) = step {
             this.go_to_step(step, window, cx);
         }
@@ -977,6 +1011,14 @@ fn which(name: &str) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
+/// A path with the home folder as ~.
+fn shown_path(path: &std::path::Path) -> String {
+    match git_cowork_core::dirs::home().and_then(|h| path.strip_prefix(h).ok().map(std::path::Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 fn card(f: &Form) -> Div {
     div().flex().flex_col().rounded(px(6.)).bg(f.card).border_1().border_color(f.border)
 }
@@ -1044,6 +1086,11 @@ fn restart_for_language(s: &Settings) -> bool {
 }
 
 fn switch(id: &'static str, on: bool, f: &Form, p: &Palette, toggle: impl Fn(&mut Settings, bool) + 'static) -> Stateful<Div> {
+    switch_look(id, on, f, p).on_click(move |_, _, cx| change(|s| toggle(s, !on), cx))
+}
+
+/// The switch itself; the caller says what a click does.
+fn switch_look(id: &'static str, on: bool, f: &Form, p: &Palette) -> Stateful<Div> {
     div()
         .id(id)
         .w(px(26.))
@@ -1055,7 +1102,6 @@ fn switch(id: &'static str, on: bool, f: &Form, p: &Palette, toggle: impl Fn(&mu
         .when(!on, |d| d.bg(f.switch_off))
         .cursor_pointer()
         .child(div().size(px(13.)).rounded(px(7.)).bg(white(1., 1.)).shadow_sm())
-        .on_click(move |_, _, cx| change(|s| toggle(s, !on), cx))
 }
 
 impl Render for SettingsView {
@@ -1179,7 +1225,14 @@ impl Render for SettingsView {
             SettingsTab::Apps => vec![apps],
             SettingsTab::Workspaces => vec![workspaces],
             SettingsTab::Cowork => vec![cowork],
-            SettingsTab::Git => vec![git],
+            SettingsTab::Git => {
+                let mut page = vec![section(tr("Global git config"), self.git_config_card(&f, &p, cx), &p).pt(px(0.))];
+                if !self.git_config.entries.is_empty() {
+                    page.push(section(tr("Everything in it"), self.git_config_list(&f, &p), &p));
+                }
+                page.push(section(tr("In git-cowork"), git, &p));
+                page
+            }
         };
         // Open suggestions close on a click anywhere else.
         let backdrop = self.app_menu.is_some().then(|| {
@@ -1345,10 +1398,102 @@ impl SettingsView {
                 .child(super::icon(ic, 18., color))
                 .child(text(label, 11., color).whitespace_nowrap())
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.save_git_fields(cx);
                     this.tab = tab;
                     cx.notify();
                 }))
         }))
+    }
+
+    /// Settings › Git's global git config: name, email and default branch
+    /// as fields, four switches, and where the file is.
+    fn git_config_card(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let labels = [tr("Name"), tr("Email"), tr("Default branch")];
+        let mut card = card(f).children(self.git_error.clone().map(|e| div().px(px(10.)).pt(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))));
+        for (i, ((_, st), label)) in self.git_fields.iter().zip(labels).enumerate() {
+            if i > 0 {
+                card = card.child(separator(f));
+            }
+            card = card.child(row(label, div().w(px(260.)).child(super::sheets::field(st, p)), p));
+        }
+        let switches = [
+            (git_config::PULL_REBASE, tr("Rebase when pulling")),
+            (git_config::PUSH_AUTO_SETUP_REMOTE, tr("Set the upstream on the first push")),
+            (git_config::FETCH_PRUNE, tr("Remove deleted remote branches on fetch")),
+            (git_config::COMMIT_SIGN, tr("Sign commits")),
+        ];
+        for (key, label) in switches {
+            let on = self.git_config.on(key);
+            card = card.child(separator(f)).child(row(
+                label,
+                switch_look(key, on, f, p).on_click(cx.listener(move |this, _, _, cx| {
+                    let r = git_config::write_on(Scope::Global, key, !on);
+                    this.after_git_write(r, cx);
+                })),
+                p,
+            ));
+        }
+        let path = git_config::global_path();
+        let shown = path.as_ref().map(|p| shown_path(p)).unwrap_or_default();
+        let open = path.filter(|p| p.exists()).map(|path| {
+            super::sheets::push_button("git-config-open", tr("Open in Editor"), false, true, p).on_click(cx.listener(move |this, _, _, cx| {
+                this.git_error = crate::external::open_text_file(&path).err();
+                cx.notify();
+            }))
+        });
+        card.child(separator(f))
+            .child(note(tr("For every repository on this computer, unless one sets its own. git-cowork saves it with git config --global, as the terminal would."), p))
+            .child(separator(f))
+            // A long path is cut short, the button stays.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .min_h(px(40.))
+                    .px(px(10.))
+                    .child(text(tr("Config file"), 13., p.text).flex_none())
+                    .child(div().flex_1().min_w_0().flex().justify_end().child(text(shown, 13., p.secondary).min_w_0().truncate()))
+                    .children(open),
+            )
+    }
+
+    /// Every entry of the global config, as git lists it.
+    fn git_config_list(&self, f: &Form, p: &Palette) -> Div {
+        card(f).px(px(10.)).py(px(8.)).font_family(theme::MONO).children(self.git_config.entries.iter().map(|e| {
+            let line = match &e.value {
+                Some(v) => format!("{} = {}", e.key, v.replace('\n', "⏎")),
+                None => e.key.clone(),
+            };
+            div().text_size(px(11.)).line_height(px(16.)).text_color(p.secondary).whitespace_nowrap().truncate().child(line)
+        }))
+    }
+
+    /// A text field of the git config: saved when it differs from the file.
+    fn save_git_text(&mut self, key: &'static str, value: String, cx: &mut Context<Self>) {
+        if self.git_config.text(key) == value {
+            return;
+        }
+        let r = git_config::write(Scope::Global, key, &value);
+        self.after_git_write(r, cx);
+    }
+
+    /// Saves the git config's text fields that changed.
+    fn save_git_fields(&mut self, cx: &mut Context<Self>) {
+        let typed: Vec<(&'static str, String)> = self.git_fields.iter().map(|(k, st)| (*k, st.read(cx).value().trim().to_string())).collect();
+        for (key, value) in typed {
+            self.save_git_text(key, value, cx);
+        }
+    }
+
+    /// Reads the file again after a write, so the page shows what git has.
+    fn after_git_write(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        self.git_error = result.err();
+        match git_config::read(Scope::Global) {
+            Ok(c) => self.git_config = c,
+            Err(e) => self.git_error = Some(e),
+        }
+        cx.notify();
     }
 
     /// The window around `body`: its title bar where it draws its own, Esc,

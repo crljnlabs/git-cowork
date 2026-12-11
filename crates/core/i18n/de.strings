@@ -252,3 +252,15 @@
 "Pick one installed here with the arrows, or type an app's name or a command. Empty: the first one installed." = "Wähle über die Pfeile eine installierte aus oder gib den Namen einer App oder einen Befehl ein. Leer: die erste installierte.";
 "Pick one installed here with the arrows, or type a command name as you would in a terminal. Empty: the first one installed." = "Wähle über die Pfeile eine installierte aus oder gib einen Befehlsnamen ein, wie im Terminal. Leer: die erste installierte.";
 "Automatic: the default app" = "Automatisch: Standard-App";
+
+/* Settings › Git: the global git config (this app's own). */
+"Global git config" = "Globale Git-Konfiguration";
+"Default branch" = "Standard-Branch";
+"Rebase when pulling" = "Beim Pull rebasen";
+"Set the upstream on the first push" = "Upstream beim ersten Push setzen";
+"Remove deleted remote branches on fetch" = "Gelöschte Remote-Branches beim Fetch entfernen";
+"Sign commits" = "Commits signieren";
+"For every repository on this computer, unless one sets its own. git-cowork saves it with git config --global, as the terminal would." = "Gilt für jedes Repository auf diesem Computer, außer es legt selbst etwas fest. git-cowork speichert es mit git config --global, wie im Terminal.";
+"Config file" = "Konfigurationsdatei";
+"Everything in it" = "Alles darin";
+"In git-cowork" = "In git-cowork";

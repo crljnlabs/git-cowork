@@ -294,6 +294,24 @@ pub fn open_editor(dir: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
+/// A text file (the git config) in the editor; without one, on macOS in
+/// the default text editor (`open -t`: a dotfile has no app of its own),
+/// elsewhere in the file's default app.
+pub fn open_text_file(path: &Path) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    if editor_name().is_some() {
+        return open_editor(dir, path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = program("open");
+        c.arg("-t").arg(path);
+        spawn(c, dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    open(&path.to_string_lossy())
+}
+
 /// A folder in the file manager, a link in the browser, a file in its app:
 /// xdg-open, on macOS `open`, on Windows the shell's own handler.
 pub fn open(target: &str) -> Result<(), String> {
