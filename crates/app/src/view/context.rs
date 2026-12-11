@@ -324,6 +324,13 @@ impl HistoryView {
             }
             return;
         }
+        // Checked like the toolbar's push: a branch the server has other
+        // commits on says what they are.
+        if let Some((r, b)) = info.upstream.as_deref().and_then(|u| git_cowork_core::remote::split_remote(u, &self.repo.remote_names)) {
+            let (r, b) = (r.to_string(), b.to_string());
+            self.push_checked(name, r, b, window, cx);
+            return;
+        }
         let fallback = self.repo.remote_names.iter().find(|r| *r == "origin").or(self.repo.remote_names.first()).cloned();
         let Some(args) = branch::push_arguments(&name, info.upstream.as_deref(), &self.repo.remote_names, fallback.as_deref()) else { return };
         self.simple(tr("Push"), move |root| branch::push_args(root, &args), window, cx);
