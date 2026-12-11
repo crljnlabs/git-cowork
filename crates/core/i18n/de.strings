@@ -282,3 +282,8 @@
 "The folder exists already. Its files stay as they are; nothing is committed yet." = "Den Ordner gibt es schon. Seine Dateien bleiben, wie sie sind; committet wird noch nichts.";
 "After the first commit, Push offers to publish it on GitHub, GitLab or Gitea with a signed-in account." = "Nach dem ersten Commit bietet „Push“ an, es mit einem angemeldeten Konto auf GitHub, GitLab oder Gitea zu veröffentlichen.";
 "Create Repository Here…" = "Hier ein Repository anlegen …";
+
+/* Publish Repository (this app's own). */
+"Use only letters, digits, - _ and . in the name." = "Im Namen nur Buchstaben, Ziffern, - _ und . verwenden.";
+"%@ made the repository but didn't say where it is. Look for it on the website." = "%@ hat das Repository angelegt, aber nicht gesagt, wo es liegt. Sieh auf der Website nach.";
+"%@ didn't allow it: %@" = "%@ hat es nicht erlaubt: %@";
