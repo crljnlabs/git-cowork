@@ -2215,6 +2215,7 @@ impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.retire_gone_choosers(window, cx);
         let p = self.palette(window);
+        crate::theme::match_text_fields(&p, cx);
         super::help::menu_shown(
             window,
             cx.entity_id(),

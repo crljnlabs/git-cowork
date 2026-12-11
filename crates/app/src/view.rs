@@ -805,9 +805,11 @@ impl HistoryView {
                 }
             }
             Some("team") => view.open_sheet(sheets::SheetKind::Team, window, cx),
-            Some("settings") => {
+            Some(d) if d == "settings" || d.starts_with("settings:") => {
                 let dark = view.force_dark;
-                cx.defer(move |cx| settings_window::open_settings(dark, cx));
+                // settings:git opens the Git tab.
+                let tab = d.strip_prefix("settings:").and_then(settings_window::SettingsTab::named);
+                cx.defer(move |cx| settings_window::open_settings_at(dark, tab, cx));
             }
             Some("inbox") => {
                 let w = f32::from(window.viewport_size().width);
@@ -1739,6 +1741,7 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::match_text_fields(&self.palette(window), cx);
         help::menu_shown(window, cx.entity_id(), self.menu.is_some() || self.inbox.open_at.is_some() || self.update_panel_at.is_some());
         help::sheet_shown(window, cx.entity_id(), self.sheet.is_some() || self.confirm.is_some());
         if self.choosing() {
@@ -2917,7 +2920,7 @@ impl HistoryView {
                     .on_click(cx.listener(move |this, _, window, cx| match key {
                         "team" => this.open_sheet(sheets::SheetKind::Team, window, cx),
                         // SidebarLink.signIn: Settings, where the accounts are.
-                        "signIn" => settings_window::open_settings(this.force_dark, cx),
+                        "signIn" => settings_window::open_settings_at(this.force_dark, Some(settings_window::SettingsTab::Accounts), cx),
                         "reviews" => this.set_center(CenterMode::Reviews, window, cx),
                         _ => this.set_center(CenterMode::Board, window, cx),
                     }))

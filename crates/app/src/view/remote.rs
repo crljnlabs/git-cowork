@@ -534,5 +534,5 @@ impl HistoryView {
 /// "Open Accounts" (RepoModel.openAccountsSettings): Settings, where the
 /// accounts are.
 fn open_accounts() -> AlertButton {
-    AlertButton::new(tr("Open Accounts"), Role::Primary, |this, _, cx| super::settings_window::open_settings(this.force_dark, cx))
+    AlertButton::new(tr("Open Accounts"), Role::Primary, |this, _, cx| super::settings_window::open_settings_at(this.force_dark, Some(super::settings_window::SettingsTab::Accounts), cx))
 }

@@ -185,6 +185,48 @@ pub struct Palette {
     pub untracked: Rgba,
 }
 
+/// A test run's --dark / --light, which win over Settings › Appearance.
+static FORCED_DARK: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+
+pub fn set_forced_dark(dark: Option<bool>) {
+    let _ = FORCED_DARK.set(dark);
+}
+
+/// AppAppearance.apply: Settings › Appearance (or --dark / --light) for
+/// the whole app, so macOS draws the title bars, menus and alerts in it
+/// too; System leaves it to macOS. Elsewhere GPUI has nothing to set.
+/// Only tells the platform when it changed.
+pub fn apply_appearance(cx: &mut App) {
+    use git_cowork_core::settings::{Appearance, current};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static APPLIED: AtomicU8 = AtomicU8::new(u8::MAX);
+    let dark = FORCED_DARK.get().copied().flatten().or(match current().appearance {
+        Appearance::System => None,
+        Appearance::Light => Some(false),
+        Appearance::Dark => Some(true),
+    });
+    let code = match dark {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    if APPLIED.swap(code, Ordering::Relaxed) != code {
+        cx.set_window_appearance(dark.map(|d| if d { WindowAppearance::Dark } else { WindowAppearance::Light }));
+    }
+}
+
+/// Text fields (gpui-base) draw their caret in the base theme's foreground,
+/// which stays on its light palette: a near-black caret on a dark field.
+/// Sets it to the window's text color; written only when it differs, since
+/// every caret's blink observes the theme.
+pub fn match_text_fields(p: &Palette, cx: &mut App) {
+    let ink: Hsla = p.text.into();
+    if cx.try_global::<gpui_kit::base::Theme>().is_some_and(|t| t.tokens.colors.foreground == ink) {
+        return;
+    }
+    gpui_kit::base::Theme::global_mut(cx).tokens.colors.foreground = ink;
+}
+
 impl Palette {
     /// The selected segment of a segmented Picker: white in light mode, a
     /// light grey in dark (#807f7f on git-cowork's Path | Tree).

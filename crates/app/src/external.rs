@@ -69,16 +69,44 @@ fn open_with_app(app: &str, path: &Path) -> Result<(), String> {
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
-/// macOS: "<name>.app" in the folders External.applicationURL looks in.
+/// macOS: the folders External.applicationURL looks in for apps.
+#[cfg(target_os = "macos")]
+fn mac_app_dirs() -> Vec<PathBuf> {
+    let home = git_cowork_core::dirs::home().map(|h| h.join("Applications"));
+    ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities"].into_iter().map(PathBuf::from).chain(home).collect()
+}
+
+/// macOS: "<name>.app" in one of those folders.
 #[cfg(target_os = "macos")]
 fn mac_app_installed(name: &str) -> bool {
     let file = if name.ends_with(".app") { name.to_string() } else { format!("{name}.app") };
-    let home = git_cowork_core::dirs::home().map(|h| h.join("Applications"));
-    ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities"]
-        .into_iter()
-        .map(PathBuf::from)
-        .chain(home)
-        .any(|d| d.join(&file).exists())
+    mac_app_dirs().iter().any(|d| d.join(&file).exists())
+}
+
+/// macOS: editors known by how they're built rather than by name: VS Code
+/// and every build of it (VSCodium, Cursor, a team's own fork) has
+/// Resources/app/product.json, a JetBrains IDE Resources/product-info.json.
+/// Looks in the app folders and one folder below (JetBrains Toolbox's).
+#[cfg(target_os = "macos")]
+fn mac_editor_family_apps() -> Vec<String> {
+    let is_editor = |app: &Path| {
+        let res = app.join("Contents/Resources");
+        res.join("app/product.json").is_file() || res.join("product-info.json").is_file()
+    };
+    let apps_in = |dir: &Path| -> Vec<PathBuf> { std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+    let mut found = Vec::new();
+    for dir in mac_app_dirs() {
+        for entry in apps_in(&dir) {
+            let apps = if entry.extension().is_some_and(|e| e == "app") { vec![entry] } else if entry.is_dir() { apps_in(&entry) } else { Vec::new() };
+            for app in apps.into_iter().filter(|a| a.extension().is_some_and(|e| e == "app") && is_editor(a)) {
+                if let Some(name) = app.file_stem().map(|n| n.to_string_lossy().into_owned()) {
+                    found.push(name);
+                }
+            }
+        }
+    }
+    found.sort_by_key(|n| n.to_lowercase());
+    found
 }
 
 /// The Mac app's default terminal (Prefs.terminalApp).
@@ -89,6 +117,36 @@ const MAC_TERMINAL: &str = "Terminal";
 /// (Prefs.editorApp).
 #[cfg(target_os = "macos")]
 const MAC_EDITORS: &[&str] = &["Visual Studio Code", "Zed", "Cursor", "Sublime Text"];
+
+/// More editor apps that open a folder, for Settings › Apps to suggest
+/// when installed (not picked on their own: the default stays MAC_EDITORS).
+#[cfg(target_os = "macos")]
+const MAC_MORE_EDITORS: &[&str] = &[
+    "VSCodium",
+    "Windsurf",
+    "Nova",
+    "BBEdit",
+    "TextMate",
+    "CotEditor",
+    "MacVim",
+    "Fleet",
+    "IntelliJ IDEA",
+    "IntelliJ IDEA CE",
+    "WebStorm",
+    "PyCharm",
+    "PyCharm CE",
+    "RustRover",
+    "GoLand",
+    "CLion",
+    "PhpStorm",
+    "Android Studio",
+    "Xcode",
+];
+
+/// Terminal apps that open a new window in the folder `open -a` hands
+/// them, for Settings › Apps to suggest when installed.
+#[cfg(target_os = "macos")]
+const MAC_TERMINALS: &[&str] = &["Terminal", "iTerm", "Ghostty", "Warp", "WezTerm", "kitty", "Hyper"];
 
 /// Terminals and how each is told the folder (most just take the working directory).
 #[cfg(windows)]
@@ -108,6 +166,15 @@ const TERMINALS: &[(&str, &[&str])] = &[
     ("tilix", &["--working-directory"]),
     ("xterm", &[]),
 ];
+
+/// The terminals installed here, as Settings › Apps can name them: apps on
+/// macOS, else programs on PATH.
+pub fn installed_terminals() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return MAC_TERMINALS.iter().filter(|n| mac_app_installed(n)).map(|n| n.to_string()).collect();
+    #[cfg(not(target_os = "macos"))]
+    TERMINALS.iter().filter(|(n, _)| in_path(n)).map(|(n, _)| n.to_string()).collect()
+}
 
 /// The first terminal installed (what an empty setting means).
 pub fn installed_terminal() -> Option<String> {
@@ -186,6 +253,23 @@ pub fn editor_name() -> Option<String> {
     installed_editor()
 }
 
+/// The editors installed here, as Settings › Apps can name them: programs
+/// on PATH, on macOS also editor apps, the known ones first.
+pub fn installed_editors() -> Vec<String> {
+    #[allow(unused_mut)]
+    let mut found: Vec<String> = EDITORS.iter().filter(|n| in_path(n)).map(|n| n.to_string()).collect();
+    #[cfg(target_os = "macos")]
+    {
+        found.extend(MAC_EDITORS.iter().chain(MAC_MORE_EDITORS).filter(|n| mac_app_installed(n)).map(|n| n.to_string()));
+        for name in mac_editor_family_apps() {
+            if !found.iter().any(|f| f.eq_ignore_ascii_case(&name)) {
+                found.push(name);
+            }
+        }
+    }
+    found
+}
+
 /// The first editor installed (what an empty setting means): a program on
 /// PATH, on macOS else an editor app.
 pub fn installed_editor() -> Option<String> {
@@ -208,6 +292,24 @@ pub fn open_editor(dir: &Path, path: &Path) -> Result<(), String> {
         }
         None => open(&path.to_string_lossy()),
     }
+}
+
+/// A text file (the git config) in the editor; without one, on macOS in
+/// the default text editor (`open -t`: a dotfile has no app of its own),
+/// elsewhere in the file's default app.
+pub fn open_text_file(path: &Path) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    if editor_name().is_some() {
+        return open_editor(dir, path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = program("open");
+        c.arg("-t").arg(path);
+        spawn(c, dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    open(&path.to_string_lossy())
 }
 
 /// A folder in the file manager, a link in the browser, a file in its app:
