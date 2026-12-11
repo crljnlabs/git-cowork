@@ -164,12 +164,15 @@ mod tests {
     #[test]
     fn open_workspace_lists_the_workspaces_by_name() {
         let ws = |id: &str, name: &str| Workspace { id: id.into(), name: name.into(), ..Default::default() };
+        fn submenu(m: &[gpui_kit::Menu]) -> &gpui_kit::Menu {
+            m[1].items.iter().find_map(|i| if let gpui_kit::MenuItem::Submenu(s) = i { Some(s) } else { None }).expect("Open Workspace")
+        }
         let m = menus(&[ws("2", "smao"), ws("1", "Apps")]);
-        let gpui_kit::MenuItem::Submenu(open) = &m[1].items[5] else { panic!("Open Workspace") };
+        let open = submenu(&m);
         assert!(!open.disabled);
         assert_eq!(names(&open.items), ["Apps", "smao"]);
         let empty = menus(&[]);
-        let gpui_kit::MenuItem::Submenu(open) = &empty[1].items[5] else { panic!("Open Workspace") };
+        let open = submenu(&empty);
         assert!(open.disabled);
     }
 }
