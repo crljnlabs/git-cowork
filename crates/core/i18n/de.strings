@@ -249,3 +249,6 @@
 
 /* Settings tabs (this app's own: the Mac shows one form). */
 "General" = "Allgemein";
+"Pick one installed here with the arrows, or type an app's name or a command. Empty: the first one installed." = "Wähle über die Pfeile eine installierte aus oder gib den Namen einer App oder einen Befehl ein. Leer: die erste installierte.";
+"Pick one installed here with the arrows, or type a command name as you would in a terminal. Empty: the first one installed." = "Wähle über die Pfeile eine installierte aus oder gib einen Befehlsnamen ein, wie im Terminal. Leer: die erste installierte.";
+"Automatic: the default app" = "Automatisch: Standard-App";
