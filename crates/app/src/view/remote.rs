@@ -110,13 +110,13 @@ impl HistoryView {
                 self.push_as(branch, r, force, window, cx);
                 return;
             }
-            // Ask where to push first (like GitKraken); without a remote, add one.
-            let kind = if remotes.is_empty() {
-                super::sheets::SheetKind::AddRemote { then_push: Some(branch) }
+            // Ask where to push first (like GitKraken); without a remote,
+            // publish it on a signed-in account's server or add one.
+            if remotes.is_empty() {
+                self.publish_or_add_remote(Some(branch), window, cx);
             } else {
-                super::sheets::SheetKind::PushTarget { branch, force, other: false }
-            };
-            self.open_sheet(kind, window, cx);
+                self.open_sheet(super::sheets::SheetKind::PushTarget { branch, force, other: false }, window, cx);
+            }
             return;
         };
         if let Some((remote, upstream_branch)) = remote::split_remote(&upstream, &remotes)
