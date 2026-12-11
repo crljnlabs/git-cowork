@@ -622,9 +622,10 @@ impl HistoryView {
                 let st = &self.repo.status;
                 st.conflicted.iter().chain(&st.unstaged).chain(&st.untracked).chain(&st.staged).cloned().collect()
             }
-            Some(DiffTarget::Commit { .. }) => match self.selected_stash_contents() {
-                Some(c) => c.files.clone(),
-                None => self.details.as_ref().map(|d| d.files.clone()).unwrap_or_default(),
+            Some(DiffTarget::Commit { id, parent, .. }) => match (self.compare_files(id, parent.as_deref()), self.selected_stash_contents()) {
+                (Some(files), _) => files,
+                (None, Some(c)) => c.files.clone(),
+                (None, None) => self.details.as_ref().map(|d| d.files.clone()).unwrap_or_default(),
             },
             Some(DiffTarget::Worktree { path, .. }) => self.wt_status.get(path).map(worktree_files).unwrap_or_default(),
             None => Vec::new(),
@@ -642,7 +643,7 @@ impl HistoryView {
         let f = files[j as usize].clone();
         let next = match target {
             DiffTarget::Working(_) => DiffTarget::Working(f),
-            DiffTarget::Commit { id, parent, .. } => match self.selected_stash_contents() {
+            DiffTarget::Commit { id, parent, .. } => match self.selected_stash_contents().filter(|_| self.compare_files(&id, parent.as_deref()).is_none()) {
                 // A stash's untracked files live in another commit.
                 Some(c) => {
                     let (id, parent) = c.source(&f);

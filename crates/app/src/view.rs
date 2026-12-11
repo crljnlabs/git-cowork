@@ -2,6 +2,7 @@
 //! commit inspector and status bar. Layout and sizes follow the Mac app.
 
 mod badge_list;
+mod compare;
 mod board;
 mod help;
 mod changes;
@@ -65,6 +66,10 @@ pub struct HistoryView {
     kept: Option<(SelKey, HistoryRow)>,
     details: Option<Details>,
     details_task: Option<Task<()>>,
+    /// Compare (this app's own): two states and what differs between them.
+    compare: Option<compare::CompareState>,
+    /// A side marked for "Compare with …".
+    compare_mark: Option<compare::Side>,
     hovered: Option<usize>,
     /// HistoryBadgeHover: the row whose badges are expanded, and one about
     /// to expand once the mouse has rested on them.
@@ -606,6 +611,8 @@ impl HistoryView {
             kept: None,
             details: None,
             details_task: None,
+            compare: None,
+            compare_mark: None,
             hovered: None,
             badge_list: None,
             badge_pending: None,
@@ -947,6 +954,8 @@ impl HistoryView {
             self.run_history_search(cx);
         }
         self.count_review_ahead(cx);
+        // A fetch may have moved a compared branch.
+        self.load_compare(cx);
         // Worktrees may have come or gone.
         self.restart_watcher(cx);
         self.update_host_status(false, cx);
@@ -999,6 +1008,8 @@ impl HistoryView {
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // Picking one row ends a comparison of two.
+        self.end_compare(cx);
         self.select_row(ix, true, cx);
     }
 
@@ -1089,6 +1100,11 @@ impl HistoryView {
         }
         if self.confirm.is_some() {
             self.confirm_no(window, cx);
+            return;
+        }
+        // The diff first, then the comparison it came from.
+        if self.open_diff.is_none() && self.compare.is_some() {
+            self.end_compare(cx);
             return;
         }
         self.close_diff(cx);
@@ -3172,7 +3188,8 @@ impl HistoryView {
         // Row background, as in HistoryRowView.swift: a capsule from the node
         // to the right edge, its round end centered on the node, plus a wash
         // left of the node on the selected and the checked-out row.
-        let hover_fill = (hovered && !selected).then_some(p.hover);
+        // The other compared commit shows like a hovered row.
+        let hover_fill = ((hovered || self.in_compare(&commit.id)) && !selected).then_some(p.hover);
         let (wash, band_alpha) = if selected {
             (Some((alpha(lane_c, g::band::SELECTED_WASH), false)), g::band::SELECTED)
         } else if is_head {
@@ -3389,6 +3406,10 @@ impl HistoryView {
             }))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
+                // ⌘-click (Ctrl-click) a commit: compare it with the selected one.
+                if ev.modifiers().secondary(cx) && this.compare_click(ix, cx) {
+                    return;
+                }
                 this.select(ix, cx);
                 if ev.click_count() == 2 {
                     this.double_click(ix, window, cx);
@@ -3708,6 +3729,10 @@ impl HistoryView {
             }))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
+                // ⌘-click (Ctrl-click) a commit: compare it with the selected one.
+                if ev.modifiers().secondary(cx) && this.compare_click(ix, cx) {
+                    return;
+                }
                 this.select(ix, cx);
                 if ev.click_count() == 2 {
                     this.double_click(ix, window, cx);
@@ -3737,6 +3762,9 @@ impl HistoryView {
     // ------------------------------------------------------------ inspector
 
     fn inspector(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(panel) = self.compare_panel(p, cx) {
+            return panel;
+        }
         let row = self.selected.and_then(|r| self.rows.rows.get(r)).cloned().or_else(|| self.kept.as_ref().map(|k| k.1.clone()));
         let ix = match row {
             Some(HistoryRow::Commit(i)) => i,
@@ -3894,6 +3922,7 @@ impl HistoryView {
             .px(px(12.))
             .bg(p.bar)
             .child(self.activity(p))
+            .children(self.compare_mark_chip(p, cx))
             .child(div().flex_1())
             .border_t_1()
             .border_color(p.separator)

@@ -9,6 +9,7 @@ pub mod branch;
 pub mod commit_text;
 pub mod command_log_height;
 pub mod branch_changes;
+pub mod compare;
 pub mod branch_double_click;
 pub mod task_start;
 pub mod ignored_paths;

@@ -17,14 +17,14 @@ pub struct BranchChanges {
     pub error: Option<String>,
 }
 
-fn sha(dir: &Path, rev: &str) -> Option<String> {
+pub(crate) fn sha(dir: &Path, rev: &str) -> Option<String> {
     let spec = format!("{rev}^{{commit}}");
     let o = run::execute(dir, &["rev-parse", "--verify", "--quiet", "--end-of-options", &spec], None);
     let s = o.text().trim().to_string();
     (o.ok() && !s.is_empty()).then_some(s)
 }
 
-fn is_ancestor(dir: &Path, a: &str, b: &str) -> bool {
+pub(crate) fn is_ancestor(dir: &Path, a: &str, b: &str) -> bool {
     run::execute(dir, &["merge-base", "--is-ancestor", a, b], None).ok()
 }
 
