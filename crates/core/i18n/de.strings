@@ -279,7 +279,7 @@
 "Couldn't make the folder: %@" = "Der Ordner konnte nicht angelegt werden: %@";
 "Creates %@" = "Legt %@ an";
 "Makes %@ a repository" = "Macht %@ zum Repository";
-"The folder exists already. Its files stay as they are; nothing is committed yet." = "Den Ordner gibt es schon. Seine Dateien bleiben, wie sie sind; committet wird noch nichts.";
+"The folder exists already. Its files stay as they are and aren't committed." = "Den Ordner gibt es schon. Seine Dateien bleiben, wie sie sind, und werden nicht committet.";
 "After the first commit, Push offers to publish it on GitHub, GitLab or Gitea with a signed-in account." = "Nach dem ersten Commit bietet „Push“ an, es mit einem angemeldeten Konto auf GitHub, GitLab oder Gitea zu veröffentlichen.";
 "Create Repository Here…" = "Hier ein Repository anlegen …";
 
@@ -303,3 +303,11 @@
 "Use the URL of an existing repository instead…" = "Stattdessen die URL eines vorhandenen Repositorys verwenden …";
 "Or make a new one on GitHub, GitLab or Gitea with a signed-in account…" = "Oder mit einem angemeldeten Konto ein neues auf GitHub, GitLab oder Gitea anlegen …";
 "%@ can't make a repository for %@." = "%@ kann für %@ kein Repository anlegen.";
+"Start with" = "Beginnen mit";
+"README.md with the name as its heading" = "README.md mit dem Namen als Überschrift";
+".gitignore" = ".gitignore";
+"License" = "Lizenz";
+"Already there, stays as it is: %@" = "Schon da, bleibt, wie es ist: %@";
+"They make up the first commit, on their own." = "Sie kommen allein in den ersten Commit.";
+"The repository is there, but its first commit didn't work: %@" = "Das Repository ist angelegt, aber sein erster Commit hat nicht geklappt: %@";
+"Couldn't write %@: %@" = "%@ konnte nicht geschrieben werden: %@";

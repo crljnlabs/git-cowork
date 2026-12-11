@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use git_cowork_core::git::Repo;
 use git_cowork_core::host::{HostAccount, HostRepo};
 use git_cowork_core::new_repo::{self, Target};
+use git_cowork_core::starter::{self, GITIGNORES, LICENSES, Starter};
 
 use super::pickers::{remove_recent, visible_recents};
 use super::sheets::{field, push_button};
@@ -69,6 +70,8 @@ struct NewRepo {
     parent: PathBuf,
     /// What Create would do, worked out when the name or folder changes.
     target: Option<Target>,
+    /// README, .gitignore and license for the first commit (as GitHub offers).
+    starter: Starter,
     running: bool,
     error: Option<String>,
     _sub: Subscription,
@@ -124,6 +127,10 @@ enum RowMenu {
     Workspace { id: String, name: String, root: Option<String> },
     /// The clone sheet's account picker.
     CloneAccount,
+    /// New Repository's .gitignore template.
+    Gitignore,
+    /// New Repository's license.
+    License,
 }
 
 fn menu_item(id: &'static str, title: &'static str, p: &Palette) -> Stateful<Div> {
@@ -275,7 +282,7 @@ impl WelcomeView {
         });
         name.update(cx, |s, cx| s.focus(window, cx));
         let parent = folder.as_ref().and_then(|f| f.parent()).map(Path::to_path_buf).unwrap_or_else(default_parent);
-        let mut n = NewRepo { name, parent, target: None, running: false, error: None, _sub: sub };
+        let mut n = NewRepo { name, parent, target: None, starter: Starter::default(), running: false, error: None, _sub: sub };
         n.update_target(cx);
         self.new_repo = Some(n);
         self.note = None;
@@ -324,9 +331,21 @@ impl WelcomeView {
         n.running = true;
         n.error = None;
         let folder = n.parent.to_string_lossy().into_owned();
+        let picked = n.starter;
+        let name = n.name.read(cx).value().trim().to_string();
         self._task = Some(cx.spawn(async move |this, cx| {
             let d = dest.clone();
-            let r = cx.background_executor().spawn(async move { new_repo::create(&d) }).await;
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    new_repo::create(&d)?;
+                    if !picked.is_empty() {
+                        // The repository is there: say so with git's words.
+                        starter::write(&d, &name, &picked).map_err(|e| trf("The repository is there, but its first commit didn't work: %@", &[&e]))?;
+                    }
+                    Ok::<_, String>(())
+                })
+                .await;
             this.update(cx, |this, cx| {
                 match r {
                     Ok(()) => {
@@ -340,6 +359,8 @@ impl WelcomeView {
                     Err(e) => {
                         if let Some(n) = this.new_repo.as_mut() {
                             n.running = false;
+                            // Made already? Then the sheet offers to open it.
+                            n.update_target(cx);
                             n.error = Some(e);
                         }
                     }
@@ -596,6 +617,45 @@ impl WelcomeView {
                     );
                 }
                 card
+            }
+            RowMenu::Gitignore | RowMenu::License => {
+                let is_gitignore = matches!(menu, RowMenu::Gitignore);
+                let starter = self.new_repo.as_ref().map(|n| n.starter).unwrap_or_default();
+                let current = if is_gitignore { starter.gitignore } else { starter.license };
+                let names: Vec<String> = if is_gitignore { GITIGNORES.iter().map(|(n, _)| n.to_string()).collect() } else { LICENSES.iter().map(|l| l.name.to_string()).collect() };
+                let accent = p.accent;
+                let mut list = div().id("new-repo-picks").flex().flex_col().max_h(px(320.)).overflow_y_scroll();
+                for (i, label) in std::iter::once(tr("None").to_string()).chain(names).enumerate() {
+                    let pick = i.checked_sub(1);
+                    list = list.child(
+                        div()
+                            .id(("new-repo-pick", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(24.))
+                            .px(px(9.))
+                            .rounded(px(5.))
+                            .whitespace_nowrap()
+                            .text_color(p.text)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
+                            .child(div().w(px(12.)).when(pick == current, |d| d.child(icon("check", 12., p.text))))
+                            .child(div().text_size(px(13.)).child(label))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                if let Some(n) = this.new_repo.as_mut() {
+                                    if is_gitignore {
+                                        n.starter.gitignore = pick;
+                                    } else {
+                                        n.starter.license = pick;
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                card.child(list)
             }
             RowMenu::Workspace { id, name, root } => {
                 let open_id = id.clone();
@@ -983,6 +1043,52 @@ impl WelcomeView {
     }
 
     /// New Repository: name, folder, and what Create will do there.
+    /// "Start with": README, .gitignore and license, as GitHub offers them
+    /// when it makes a repository; they make up the first commit.
+    fn starter_options(&self, n: &NewRepo, dest: &Path, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let s = n.starter;
+        let label = |t: &'static str| div().w(px(72.)).flex_none().child(text(t, 13., p.text));
+        let gitignore = s.gitignore.and_then(|i| GITIGNORES.get(i)).map(|(n, _)| n.to_string()).unwrap_or_else(|| tr("None").into());
+        let license = s.license.and_then(|i| LICENSES.get(i)).map(|l| l.name.to_string()).unwrap_or_else(|| tr("None").into());
+        let readme = div()
+            .id("new-repo-readme")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .child(super::sheets::check_box(s.readme, p))
+            .child(text(tr("README.md with the name as its heading"), 13., p.text))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(n) = this.new_repo.as_mut() {
+                    n.starter.readme = !n.starter.readme;
+                }
+                cx.notify();
+            }));
+        let kept = s.kept(dest);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(text(tr("Start with"), 11., p.secondary).font_weight(FontWeight::MEDIUM))
+            .child(readme)
+            .child(
+                div().flex().items_center().gap(px(8.)).child(label(tr(".gitignore"))).child(super::sheets::popup("new-repo-gitignore", gitignore, p).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    this.menu = Some((RowMenu::Gitignore, ev.position()));
+                    cx.notify();
+                }))),
+            )
+            .child(
+                div().flex().items_center().gap(px(8.)).child(label(tr("License"))).child(super::sheets::popup("new-repo-license", license, p).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    this.menu = Some((RowMenu::License, ev.position()));
+                    cx.notify();
+                }))),
+            )
+            .when(!kept.is_empty(), |d| d.child(text(trf("Already there, stays as it is: %@", &[&kept.join(", ")]), 11., p.secondary).line_height(px(14.))))
+            .when(!s.is_empty() && kept.len() < [s.readme, s.gitignore.is_some(), s.license.is_some()].iter().filter(|b| **b).count(), |d| {
+                d.child(text(tr("They make up the first commit, on their own."), 11., p.secondary).line_height(px(14.)))
+            })
+    }
+
     fn new_repo_sheet(&self, n: &NewRepo, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let small = |t: String, col: Rgba| text(t, 11., col).line_height(px(14.));
         let label = |t: &'static str| text(t, 11., p.secondary).font_weight(FontWeight::MEDIUM);
@@ -1029,7 +1135,7 @@ impl WelcomeView {
             }
             (Some(Target::Existing), Some(d)) => {
                 ok = true;
-                body = body.child(line("Makes %@ a repository", "folder-git", d)).child(small(tr("The folder exists already. Its files stay as they are; nothing is committed yet.").into(), p.secondary));
+                body = body.child(line("Makes %@ a repository", "folder-git", d)).child(small(tr("The folder exists already. Its files stay as they are and aren't committed.").into(), p.secondary));
             }
             (Some(Target::Repository), Some(d)) => {
                 let d2 = d.clone();
@@ -1051,6 +1157,9 @@ impl WelcomeView {
             }
             (Some(Target::Refused(why)), _) => body = body.child(small(why.clone(), p.deleted)),
             _ => {}
+        }
+        if ok && let Some(d) = &dest {
+            body = body.child(self.starter_options(n, d, p, cx));
         }
         let ok = ok && !n.running;
         let card = div()

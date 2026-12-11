@@ -1886,7 +1886,7 @@ fn popup_with_icon(id: &'static str, value: String, ic: Option<(&'static str, Rg
 }
 
 /// NSButton checkbox square.
-fn check_box(on: bool, p: &Palette) -> Div {
+pub(super) fn check_box(on: bool, p: &Palette) -> Div {
     div()
         .flex_none()
         .size(px(14.))
