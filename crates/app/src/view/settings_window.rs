@@ -4,6 +4,9 @@
 //! with the package manager). Accounts (AccountsSettings.swift) has browser
 //! sign-in, Add Token and Create SSH Key; no SSH Host Entry (see ssh_keys).
 //!
+//! The Mac shows one long form; here the sections are split over tabs
+//! (this app's own, asked for by the user), each page scrolling on its own.
+//!
 //! The first-launch setup (Linux addition, `onboarding`) is this view in
 //! another window: steps instead of the form, over the same sign-in sheets.
 
@@ -67,6 +70,8 @@ impl Form {
 
 pub struct SettingsView {
     force_dark: Option<bool>,
+    /// The page shown.
+    tab: SettingsTab,
     editor: Entity<InputState>,
     terminal: Entity<InputState>,
     hosts: Entity<TextareaState>,
@@ -137,6 +142,39 @@ struct GhSheet {
 
 const KINDS: [HostKind; 3] = [HostKind::Github, HostKind::Gitlab, HostKind::Gitea];
 
+/// The pages of Settings, in the order of the tab bar.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Accounts,
+    Apps,
+    Workspaces,
+    Cowork,
+    Git,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 6] = [Self::General, Self::Accounts, Self::Apps, Self::Workspaces, Self::Cowork, Self::Git];
+
+    /// Its icon and label in the tab bar.
+    fn look(self) -> (&'static str, &'static str) {
+        match self {
+            Self::General => ("settings", tr("General")),
+            Self::Accounts => ("user-round", tr("Accounts")),
+            Self::Apps => ("app-window", tr("Apps")),
+            Self::Workspaces => ("folder-tree", tr("Workspaces")),
+            Self::Cowork => ("square-check-big", "Cowork"),
+            Self::Git => ("git-branch", "Git"),
+        }
+    }
+
+    /// "accounts", "git", … (the `--select settings:<tab>` of a test run).
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| format!("{t:?}").eq_ignore_ascii_case(name))
+    }
+}
+
 /// Saves a change and redraws every window (appearance, link labels).
 fn change(f: impl FnOnce(&mut Settings), cx: &mut App) {
     if let Err(e) = settings::update(f) {
@@ -176,7 +214,7 @@ impl SettingsView {
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
         let onboarding = step.map(|_| onboarding::Onboarding::new(window, cx));
-        let mut this = Self { force_dark, editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
+        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, hosts, git_path, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
         if let Some(step) = step {
             this.go_to_step(step, window, cx);
         }
@@ -1110,35 +1148,69 @@ impl Render for SettingsView {
             .child(separator(&f))
             .child(row(tr("Version"), text(env!("CARGO_PKG_VERSION"), 13., p.secondary), &p));
 
+        let tab = self.tab;
+        let page: Vec<Div> = match tab {
+            SettingsTab::General => vec![general, section(tr("Updates"), updates, &p)],
+            SettingsTab::Accounts => vec![accounts_card, section(tr("Self-hosted servers"), servers, &p)],
+            SettingsTab::Apps => vec![apps],
+            SettingsTab::Workspaces => vec![workspaces],
+            SettingsTab::Cowork => vec![cowork],
+            SettingsTab::Git => vec![git],
+        };
         let body = div()
-            .id("settings")
-            .key_context("Settings")
             .w_full()
             .flex_1()
             .min_h_0()
+            .flex()
+            .flex_col()
             .bg(f.window)
-            .overflow_y_scroll()
+            .child(self.tab_bar(&f, &p, cx))
             .child(
+                // Each page keeps its own scroll position.
                 div()
-                    .flex()
-                    .flex_col()
-                    .px(px(20.))
-                    .pt(px(20.))
-                    .pb(px(24.))
-                    .child(general)
-                    .child(section(tr("Accounts"), accounts_card, &p))
-                    .child(section(tr("Apps"), apps, &p))
-                    .child(section(tr("Self-hosted servers"), servers, &p))
-                    .child(section(tr("Workspaces"), workspaces, &p))
-                    .child(section("Cowork", cowork, &p))
-                    .child(section("Git", git, &p))
-                    .child(section(tr("Updates"), updates, &p)),
+                    .id(("settings", tab as usize))
+                    .key_context("Settings")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_col().px(px(20.)).pt(px(20.)).pb(px(24.)).children(page)),
             );
         self.window_root(tr("git-cowork Settings"), body.into_any_element(), &f, &p, window, cx)
     }
 }
 
 impl SettingsView {
+    /// The tabs over the pages: an icon over its name, the one shown tinted
+    /// on a light fill, like a Mac Settings window's toolbar.
+    fn tab_bar(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+        div().flex_none().flex().justify_center().gap(px(2.)).px(px(10.)).py(px(6.)).border_b_1().border_color(p.separator).children(SettingsTab::ALL.into_iter().map(|tab| {
+            let (ic, label) = tab.look();
+            let on = self.tab == tab;
+            let color = if on { p.accent } else { p.secondary };
+            div()
+                .id(("settings-tab", tab as usize))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(3.))
+                .min_w(px(66.))
+                .px(px(6.))
+                .pt(px(5.))
+                .pb(px(4.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(f.segment))
+                .when(!on, |d| d.hover(|s| s.bg(p.hover)))
+                .child(super::icon(ic, 18., color))
+                .child(text(label, 11., color).whitespace_nowrap())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = tab;
+                    cx.notify();
+                }))
+        }))
+    }
+
     /// The window around `body`: its title bar where it draws its own, Esc,
     /// and the open sheet on top.
     fn window_root(&self, title: &'static str, body: AnyElement, f: &Form, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1206,14 +1278,28 @@ impl Global for OpenSettings {}
 
 /// Opens Settings, or brings the open window to the front.
 pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
+    open_settings_at(force_dark, None, cx);
+}
+
+/// Opens Settings at `tab` (None: the page it shows), or brings the open
+/// window to the front there.
+pub fn open_settings_at(force_dark: Option<bool>, tab: Option<SettingsTab>, cx: &mut App) {
     if let Some(h) = cx.try_global::<OpenSettings>().and_then(|o| o.0)
-        && h.update(cx, |_, window, _| window.activate_window()).is_ok()
+        && h
+            .update(cx, |view, window, cx| {
+                if let Some(tab) = tab {
+                    view.tab = tab;
+                    cx.notify();
+                }
+                window.activate_window();
+            })
+            .is_ok()
     {
         return;
     }
     // On Windows the title bar comes on top of this height: leave room for it.
     let room = cx.primary_display().map(|d| d.visible_bounds().size.height - px(48.)).filter(|_| cfg!(windows)).unwrap_or(px(720.));
-    let bounds = Bounds::centered(None, size(px(520.), px(720.).min(room)), cx);
+    let bounds = Bounds::centered(None, size(px(520.), px(640.).min(room)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         // macOS keeps AppKit's title bar here, as the Mac's Settings window.
@@ -1222,7 +1308,14 @@ pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
         app_id: Some("git-cowork".into()),
         ..Default::default()
     };
-    match cx.open_window(options, move |window, cx| cx.new(|cx| SettingsView::new(force_dark, None, window, cx))) {
+    let open = move |window: &mut Window, cx: &mut App| {
+        cx.new(|cx| {
+            let mut view = SettingsView::new(force_dark, None, window, cx);
+            view.tab = tab.unwrap_or_default();
+            view
+        })
+    };
+    match cx.open_window(options, open) {
         Ok(h) => cx.set_global(OpenSettings(Some(h))),
         Err(e) => eprintln!("could not open a window: {e}"),
     }

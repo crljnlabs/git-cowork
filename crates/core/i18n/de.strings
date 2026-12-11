@@ -246,3 +246,6 @@
 /* Removing a worktree that git refuses for its submodules. */
 "Git doesn't remove a worktree that holds submodules. Remove Anyway deletes its folder with everything in it, uncommitted changes and the submodules' own commits too." = "Git entfernt keinen Worktree mit Submodulen. „Trotzdem entfernen“ löscht seinen Ordner mit allem darin, auch nicht committete Änderungen und Commits, die nur in den Submodulen liegen.";
 "Remove Anyway" = "Trotzdem entfernen";
+
+/* Settings tabs (this app's own: the Mac shows one form). */
+"General" = "Allgemein";
