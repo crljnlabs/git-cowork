@@ -76,6 +76,7 @@ impl HistoryView {
             vec![
                 MenuItem::new(tr("Open Repository…"), |this, _, cx| this.choose_repository(cx)),
                 MenuItem::new(tr("Clone Repository…"), |_, _, cx| cx.emit(super::tabs::TabEvent::ShowClone)),
+                MenuItem::new(tr("New Repository…"), |_, _, cx| cx.emit(super::tabs::TabEvent::ShowNewRepo)),
             ],
             vec![MenuItem::new(tr("Show in Files"), move |_, _, _| {
                 let _ = external::open(&root.to_string_lossy());

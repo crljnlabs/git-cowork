@@ -10,7 +10,7 @@ use git_cowork_core::workspace::Workspace;
 use gpui_kit::*;
 
 use crate::Quit;
-use crate::view::tabs::{CloneRepository, CloseTab, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
+use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
 use crate::view::{
     CheckForUpdates, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenRepository, OpenSettings, OpenTerminal, PopStash,
     PullAction, PushAction, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
@@ -72,6 +72,7 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("New Tab"), NewTab),
             item(tr("Open Repository…"), OpenRepository),
             item(tr("Clone Repository…"), CloneRepository),
+            item(tr("New Repository…"), NewRepository),
             MenuItem::separator(),
             item(tr("Scan Folder…"), ScanFolder),
             MenuItem::submenu(open_workspace),
