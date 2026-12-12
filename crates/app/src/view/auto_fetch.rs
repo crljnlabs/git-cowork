@@ -126,6 +126,7 @@ impl HistoryView {
                     Ok(_) => {
                         this.refresh(Refresh::All, cx);
                         this.update_host_status(true, cx);
+                        this.count_submodule_news(true, cx);
                     }
                     Err(e) => {
                         // Offline and other errors stay in the command log; the next tick retries.

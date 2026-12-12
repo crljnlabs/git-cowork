@@ -68,6 +68,10 @@ pub enum SidebarRow {
     /// `full` is the ref's short name: "feature/x" or "origin/feature/x".
     Branch { name: String, full: String, depth: usize, current: bool, remote: bool, ahead: usize },
     Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize, path: PathBuf },
+    /// A submodule of this repository (this app's own).
+    Submodule(crate::submodule::Submodule),
+    /// In a submodule: the repository it belongs to, to go back up.
+    Superproject { name: String, path: PathBuf },
     Stash { index: usize, label: String },
     Tag { name: String },
     Note(&'static str),
@@ -153,6 +157,10 @@ pub struct Repo {
     pub worktrees: Vec<Worktree>,
     /// Local branches with target and upstream.
     pub branches: std::collections::HashMap<String, crate::branch::LocalBranch>,
+    /// Its submodules, sorted by path.
+    pub submodules: Vec<crate::submodule::Submodule>,
+    /// The repository this one is a submodule of.
+    pub superproject: Option<PathBuf>,
 }
 
 /// One entry of `git worktree list --porcelain` (Parsers.parseWorktrees),
@@ -275,8 +283,10 @@ impl Repo {
         // HEAD from git status. Each git call is a process: a few ms on
         // Linux, ~50 ms on Windows.
         let (p, la) = (path.as_path(), limit_arg.as_str());
-        let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out) =
+        let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out, (sub_read, superproject)) =
             std::thread::scope(|s| {
+                // Nothing to run without a .gitmodules file or a .git file.
+                let subs = s.spawn(|| (crate::submodule::read(p), crate::submodule::superproject(p)));
                 let remote_v = s.spawn(|| git(p, &["remote", "-v"]));
                 // Upstream and ahead/behind come from git status, like the
                 // Mac's status bar ("No upstream" when there is none).
@@ -321,6 +331,7 @@ impl Repo {
                     j(refs),
                     stashes.join().expect("stash reader"),
                     j(worktrees),
+                    subs.join().expect("submodule reader"),
                 )
             });
         // What `rev-parse --abbrev-ref HEAD` and `rev-parse HEAD` said: the
@@ -400,6 +411,14 @@ impl Repo {
         tags.sort_by(|a, b| natural_cmp(b, a));
 
         let mut worktrees = parse_worktrees(&worktree_out);
+        // In a submodule git names its git data (.git/modules/x, which has
+        // core.worktree) as the main worktree, not the folder: that is this
+        // checkout, or the history showed a second, phantom WIP row.
+        if superproject.is_some() && !worktrees.iter().any(|w| w.path == path) {
+            if let Some(main) = worktrees.iter_mut().find(|w| w.is_main && crate::submodule::is_git_dir(&w.path)) {
+                main.path = path.clone();
+            }
+        }
         mark_worktree_badges(&mut commits, &worktrees);
         // RepoModel.name: the main checkout's folder, in a linked worktree too.
         let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
@@ -421,6 +440,7 @@ impl Repo {
         }
 
         let has_more = commits.len() >= limit;
+        let submodules = crate::submodule::list(&path, sub_read, &status);
         Repo {
             has_more,
             name,
@@ -439,6 +459,8 @@ impl Repo {
             stashes,
             worktrees,
             branches,
+            submodules,
+            superproject,
         }
     }
 
@@ -448,6 +470,7 @@ impl Repo {
         if let Some(wt) = self.worktrees.iter_mut().find(|w| w.path == self.path) {
             (wt.changes, wt.ahead, wt.behind) = (n, status.ahead, status.behind);
         }
+        crate::submodule::restate(&mut self.submodules, &self.path, &status);
         self.status = status;
     }
 
@@ -510,6 +533,10 @@ impl Repo {
                 });
             }
         }
+        // This app's own (the Mac has no submodules): always there, for its "+".
+        if section(&mut out, "submodules", tr("Submodules"), "ship", self.submodules.len()) {
+            out.extend(self.submodule_rows(|_| true));
+        }
         // Only for a remote on a host of known kind.
         if let Some(h) = host {
             // SidebarView: "Merge Requests" on GitLab.
@@ -551,7 +578,26 @@ impl Repo {
 
     /// SidebarBuilder.totalCount: what "Viewing N" counts.
     pub fn sidebar_total(&self) -> usize {
-        self.locals.len() + self.remotes.len() + self.tags.len() + self.worktrees.len()
+        self.locals.len() + self.remotes.len() + self.tags.len() + self.worktrees.len() + self.submodules.len()
+    }
+
+    /// The Submodules section: the repository above (in a submodule), the
+    /// submodules whose path or URL `keep` keeps, and Update Submodules
+    /// while one of them isn't on its recorded commit.
+    fn submodule_rows(&self, keep: impl Fn(&str) -> bool) -> Vec<SidebarRow> {
+        let mut out = Vec::new();
+        if let Some(top) = &self.superproject {
+            let name = top.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if keep(&name) {
+                out.push(SidebarRow::Superproject { name, path: top.clone() });
+            }
+        }
+        let shown: Vec<&crate::submodule::Submodule> = self.submodules.iter().filter(|s| keep(&s.path) || keep(&s.url)).collect();
+        if shown.iter().any(|s| s.needs_update()) {
+            out.push(SidebarRow::Link { title: tr("Update Submodules"), icon: "refresh-cw", key: "submodulesUpdate" });
+        }
+        out.extend(shown.into_iter().cloned().map(SidebarRow::Submodule));
+        out
     }
 
     /// SidebarBuilder.filtered: flat matches grouped by section, full names,
@@ -602,6 +648,12 @@ impl Repo {
                     }
                 })
                 .collect(),
+        ));
+        groups.push((
+            "submodules",
+            tr("Submodules"),
+            "ship",
+            self.submodule_rows(m).into_iter().filter(|r| !matches!(r, SidebarRow::Link { .. })).collect(),
         ));
         if let Some(h) = host {
             let rows = h.pulls.iter().filter(|p| m(&p.title) || m(&p.branch) || m(&format!("#{}", p.number))).map(|p| h.row(p)).collect();

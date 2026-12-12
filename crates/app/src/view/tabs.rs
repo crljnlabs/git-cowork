@@ -26,6 +26,9 @@ use crate::theme::{self, Palette, alpha};
 pub enum TabEvent {
     /// Open this folder in a tab (the one showing it comes to the front).
     OpenInTab(PathBuf),
+    /// Show this repository in the asking tab instead (a submodule, or the
+    /// repository it belongs to).
+    OpenHere(PathBuf),
     /// A welcome tab loaded a repository: show it here (a clone sheet: in a new tab).
     Loaded(RefCell<Option<Repo>>),
     /// The clone sheet over a repository was cancelled.
@@ -614,6 +617,11 @@ impl TabsView {
                 let except = from.map(|ix| self.tabs[ix].id);
                 self.open_in_tab(path.clone(), except, window, cx)
             }
+            TabEvent::OpenHere(path) => {
+                if let Some(ix) = from {
+                    self.open_here(ix, path.clone(), window, cx);
+                }
+            }
             TabEvent::Reveal => {
                 if let Some(ix) = from {
                     self.select(ix, window, cx);
@@ -894,6 +902,34 @@ impl TabsView {
         if self.editor.as_ref().is_some_and(|e| !used.contains(&e.id)) {
             self.editor = None;
         }
+    }
+
+    /// A submodule or the repository above it in tab `ix`: a new view for
+    /// it, with its own tasks, remotes and watcher (open_worktree_here keeps
+    /// those, as worktrees share them). A workspace tab keeps its tree.
+    fn open_here(&mut self, ix: usize, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        if let Some(ws) = tab.workspace.clone() {
+            ws.update(cx, |w, _| w.pending = Some(path.to_string_lossy().into_owned()));
+            self.show_in_workspace(ix, path, window, cx);
+            return;
+        }
+        let id = tab.id;
+        cx.spawn_in(window, async move |this, cx| {
+            let repo = cx.background_executor().spawn(async move { Repo::load(&path, git_cowork_core::git::FIRST_COMMITS) }).await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(ix) = this.tabs.iter().position(|t| t.id == id) else { return };
+                let tab = this.repo_tab(repo, Start { select_wip: true, ..Default::default() }, None, window, cx);
+                this.replace_tab(ix, tab);
+                if ix == this.active {
+                    this.focus_active(window, cx);
+                }
+                this.save_session(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// RepoWindow.openTab: another tab already showing `path` (of either

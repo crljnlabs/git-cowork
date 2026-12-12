@@ -30,6 +30,7 @@ mod search;
 mod sheets;
 mod parts;
 mod stash;
+mod submodules;
 mod removals;
 pub mod workspace;
 pub mod host;
@@ -103,6 +104,10 @@ pub struct HistoryView {
     diff_task: Option<Task<()>>,
     /// Status of other worktrees, loaded when their WIP row is selected.
     wt_status: HashMap<std::path::PathBuf, WorkingStatus>,
+    /// Commits on each submodule's server it hasn't checked out, by path
+    /// (counted at the start and after fetches, not on every refresh).
+    sub_newer: HashMap<String, usize>,
+    sub_newer_task: Option<Task<()>>,
     /// BranchReviewBar: commits on HEAD that aren't on the base, and the base.
     review_ahead: Option<(usize, String)>,
     review_ahead_task: Option<Task<()>>,
@@ -635,6 +640,8 @@ impl HistoryView {
             after_open: None,
             diff_task: None,
             wt_status: HashMap::new(),
+            sub_newer: HashMap::new(),
+            sub_newer_task: None,
             review_ahead: None,
             review_ahead_task: None,
             stash_conflict: None,
@@ -699,6 +706,7 @@ impl HistoryView {
             view.count_review_ahead(cx);
             view.restart_watcher(cx);
             view.start_auto_fetch(cx);
+            view.count_submodule_news(false, cx);
         }
         if let Some(h) = first {
             view.select(h, cx);
@@ -2507,10 +2515,31 @@ impl HistoryView {
                         .child(side_icon(icon(ic, 14., p.secondary)))
                         // SidebarSectionHeader: Theme.Font.caption (11 semibold), secondary.
                         .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).flex_1())
+                        // Submodules: Update all (submodule update --init --recursive).
+                        .when(key == "submodules" && count > 0, |d| {
+                            d.child(
+                                div()
+                                    .id("submodules-update")
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .tooltip(help::help(tr("Update all submodules to the commits this repository records, loading missing ones (git submodule update --init --recursive)"), p.dark))
+                                    .child(icon("refresh-cw", 12., p.secondary))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.update_submodules(vec![], window, cx);
+                                    })),
+                            )
+                        })
                         .when_some(match key {
                             "remote" => Some(tr("Add remote")),
                             "worktrees" => Some(tr("Add worktree")),
                             "tasks" => Some(tr("New task")),
+                            "submodules" => Some(tr("Add submodule")),
                             _ => None,
                         }, |d, _help| {
                             // HeaderAddButton.
@@ -2530,6 +2559,7 @@ impl HistoryView {
                                         match key {
                                             "remote" => this.open_sheet(sheets::SheetKind::AddRemote { then_push: None }, window, cx),
                                             "worktrees" => this.open_sheet(sheets::SheetKind::AddWorktree { base: None }, window, cx),
+                                            "submodules" => this.open_sheet(sheets::SheetKind::AddSubmodule, window, cx),
                                             _ => this.new_task_sheet(git_cowork_core::cowork::models::TaskStatus::Todo, window, cx),
                                         }
                                     })),
@@ -2788,6 +2818,92 @@ impl HistoryView {
                     .children(counts)
                     .into_any_element()
                 }
+                // This app's own: a submodule, its state at the end.
+                SidebarRow::Submodule(sub) => {
+                    use git_cowork_core::submodule::SubState;
+                    let path = sub.path.clone();
+                    let newer = self.sub_newer.get(&path).copied().unwrap_or(0);
+                    let loaded = sub.loaded();
+                    let mark = match sub.state {
+                        SubState::NotLoaded => Some(("circle-dashed", p.tertiary, tr("Not loaded"))),
+                        SubState::OtherCommit => Some(("git-commit-horizontal", p.modified, tr("On another commit"))),
+                        SubState::Conflict => Some(("triangle-alert", p.deleted, tr("In conflict"))),
+                        SubState::UpToDate => None,
+                    };
+                    let counts = ahead_behind(SharedString::from(format!("side-sub-ab-{path}")), 0, newer, String::new());
+                    div()
+                        .id(SharedString::from(format!("side-sub-{path}")))
+                        .on_mouse_down(MouseButton::Right, cx.listener({
+                            let path = path.clone();
+                            move |this, ev: &MouseDownEvent, _, cx| {
+                                let items = this.sidebar_submodule_menu(path.clone());
+                                this.open_menu(ev.position, items, cx);
+                            }
+                        }))
+                        .on_click(cx.listener({
+                            let path = path.clone();
+                            move |this, ev: &ClickEvent, window, cx| {
+                                if ev.click_count() >= 2 {
+                                    this.open_submodule(path.clone(), window, cx);
+                                }
+                            }
+                        }))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .tooltip(help::help(submodules::row_help(&sub, newer), p.dark))
+                        .flex()
+                        .items_center()
+                        .gap(px(side::GAP))
+                        .h(px(side::BAND_H))
+                        .my(px(side::BAND_Y))
+                        .mx(px(side::BAND))
+                        .pl(px(side::lead(0)))
+                        .pr(px(side::CONTENT - side::BAND))
+                        .rounded(px(side::RADIUS))
+                        .child(side_icon(icon("folder-git-2", 13., if loaded { p.secondary } else { p.tertiary })))
+                        .child(text(path.clone(), 13., if loaded { p.text } else { p.secondary }).flex_1().min_w_0().truncate())
+                        .when(sub.changes, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(p.modified)))
+                        .when_some(mark, |d, (ic, color, label)| {
+                            d.child(div().flex().flex_none().items_center().gap(px(3.)).child(icon(ic, 11., color)).child(text(label, 11., p.secondary)))
+                        })
+                        .children(counts)
+                        .into_any_element()
+                }
+                // In a submodule: the repository above; a double click goes back.
+                SidebarRow::Superproject { name, path } => div()
+                    .id("side-superproject")
+                    .on_mouse_down(MouseButton::Right, cx.listener({
+                        let path = path.clone();
+                        move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.sidebar_superproject_menu(path.clone());
+                            this.open_menu(ev.position, items, cx);
+                        }
+                    }))
+                    .on_click(cx.listener({
+                        let path = path.clone();
+                        move |this, ev: &ClickEvent, _, cx| {
+                            if ev.click_count() >= 2 {
+                                this.open_here(path.clone(), cx);
+                            }
+                        }
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .tooltip(help::help(format!("{}\n{}", path.display(), tr("This repository is a submodule of it. Double-click to go back.")), p.dark))
+                    .flex()
+                    .items_center()
+                    .gap(px(side::GAP))
+                    .h(px(side::BAND_H))
+                    .my(px(side::BAND_Y))
+                    .mx(px(side::BAND))
+                    .pl(px(side::lead(0)))
+                    .pr(px(side::CONTENT - side::BAND))
+                    .rounded(px(side::RADIUS))
+                    .child(side_icon(icon("corner-left-up", 13., p.secondary)))
+                    .child(text(name, 13., p.text).min_w_0().truncate())
+                    .child(div().flex_1())
+                    .child(text(tr("contains this one"), 11., p.tertiary).flex_none())
+                    .into_any_element(),
                 SidebarRow::Stash { index, label } => {
                     let row = self.rows.rows.iter().position(|r| *r == HistoryRow::Stash(index));
                     let selector = self.repo.stashes.get(index).map(|s| s.selector.clone()).unwrap_or_default();
@@ -2921,7 +3037,10 @@ impl HistoryView {
                         .when(pull.is_draft, |d| d.child(text(tr("Draft"), 11., p.tertiary).flex_none()))
                         .into_any_element()
                 }
-                SidebarRow::Link { title, icon: ic, key } => div()
+                SidebarRow::Link { title, icon: ic, key } => {
+                    // Update Submodules stands out: something isn't where the repository says.
+                    let strong = key == "submodulesUpdate";
+                    div()
                     .id(SharedString::from(format!("side-link-{key}")))
                     .flex()
                     .items_center()
@@ -2938,11 +3057,13 @@ impl HistoryView {
                         // SidebarLink.signIn: Settings, where the accounts are.
                         "signIn" => settings_window::open_settings_at(this.force_dark, Some(settings_window::SettingsTab::Accounts), cx),
                         "reviews" => this.set_center(CenterMode::Reviews, window, cx),
+                        "submodulesUpdate" => this.update_submodules(vec![], window, cx),
                         _ => this.set_center(CenterMode::Board, window, cx),
                     }))
-                    .child(side_icon(icon(ic, 13., p.tertiary)))
-                    .child(text(title, 13., p.secondary))
-                    .into_any_element(),
+                    .child(side_icon(icon(ic, 13., if strong { p.accent } else { p.tertiary })))
+                    .child(text(title, 13., if strong { p.accent } else { p.secondary }))
+                    .into_any_element()
+                }
                 // SidebarPersonRow: [avatar] Name @handle ……… you.
                 SidebarRow::Person { member, me } => div()
                     .id(SharedString::from(format!("side-person-{}", member.email)))

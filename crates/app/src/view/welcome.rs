@@ -510,7 +510,15 @@ impl WelcomeView {
                         args.extend(["-c", p.as_str()]);
                     }
                     args.extend(["--end-of-options", &url, &dest]);
-                    git_cowork_core::log::run(&parent, &args, None).map(|_| ())
+                    git_cowork_core::log::run(&parent, &args, None)?;
+                    // Its submodules too, in a second step: one that can't be
+                    // fetched (no access, say) doesn't fail the clone. It then
+                    // shows as not loaded, with Update Submodules, and the
+                    // error is in the command log.
+                    if d.join(".gitmodules").is_file() {
+                        let _ = git_cowork_core::submodule::update(&d, &[], &[]);
+                    }
+                    Ok::<(), git_cowork_core::run::GitError>(())
                 })
                 .await;
             this.update(cx, |this, cx| {

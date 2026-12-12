@@ -18,7 +18,12 @@ use crate::external;
 
 impl HistoryView {
     pub(super) fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(tr("Fetch"), Refresh::All, |root| remote::perform(root, remote::FETCH_ALL), |_, _, _, _| {}, window, cx);
+        // Then the submodules' servers, for "↓N" (they don't move).
+        self.run_git(tr("Fetch"), Refresh::All, |root| remote::perform(root, remote::FETCH_ALL), |this, ok, _, cx| {
+            if ok.is_some() {
+                this.count_submodule_news(true, cx);
+            }
+        }, window, cx);
     }
 
     /// Pull ▾ variants run as chosen. The plain Pull fast-forwards when it can
@@ -26,13 +31,11 @@ impl HistoryView {
     /// user set pull.rebase or pull.ff (then plain `git pull` follows that).
     pub(super) fn pull(&mut self, mode: PullMode, window: &mut Window, cx: &mut Context<Self>) {
         if mode != PullMode::Default || self.repo.status.upstream.is_none() {
-            self.run_git(tr("Pull"), Refresh::All, move |root| remote::perform(root, mode.args()), |_, _, _, _| {}, window, cx);
+            self.run_pull(move |root| remote::perform(root, mode.args()), |_| true, |_, _, _, _| {}, window, cx);
             return;
         }
         let name = self.repo.status.upstream.clone().unwrap_or_default();
-        self.run_git(
-            tr("Pull"),
-            Refresh::All,
+        self.run_pull(
             |root| {
                 if remote::has_pull_preference(root) {
                     remote::perform(root, PullMode::Default.args()).map(|_| PullResult::Done)
@@ -40,6 +43,7 @@ impl HistoryView {
                     remote::pull_catching_up(root)
                 }
             },
+            |r| matches!(r, PullResult::Done),
             move |this, result, _, cx| match result {
                 Some(PullResult::UpstreamGone) => this.inform(
                     trf("%@ doesn't exist anymore", &[&name]),
@@ -70,10 +74,10 @@ impl HistoryView {
             vec![
                 AlertButton::cancel(tr("Cancel")),
                 AlertButton::new(tr("Rebase"), Role::Normal, move |this, window, cx| {
-                    this.run_git(tr("Pull"), Refresh::All, move |root| remote::rebase_onto(root, t2.as_deref().unwrap_or("@{upstream}")), |_, _, _, _| {}, window, cx)
+                    this.run_pull(move |root| remote::rebase_onto(root, t2.as_deref().unwrap_or("@{upstream}")), |_| true, |_, _, _, _| {}, window, cx)
                 }),
                 AlertButton::new(tr("Merge"), Role::Primary, move |this, window, cx| {
-                    this.run_git(tr("Pull"), Refresh::All, move |root| remote::merge_with(root, target.as_deref().unwrap_or("@{upstream}")), |_, _, _, _| {}, window, cx)
+                    this.run_pull(move |root| remote::merge_with(root, target.as_deref().unwrap_or("@{upstream}")), |_| true, |_, _, _, _| {}, window, cx)
                 }),
             ],
             cx,
@@ -294,10 +298,9 @@ impl HistoryView {
     }
 
     pub(super) fn pull_then_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(
-            tr("Pull"),
-            Refresh::All,
+        self.run_pull(
             |root| remote::pull_catching_up(root),
+            |r| matches!(r, PullResult::Done),
             |this, result, window, cx| match result {
                 Some(PullResult::Done) => this.push(false, window, cx),
                 Some(PullResult::Diverged { ahead, behind }) => {

@@ -1311,8 +1311,9 @@ impl HistoryView {
                 if let Some(ix) = this.selected {
                     this.scroll.scroll_to_item(ix, gpui_kit::ScrollStrategy::Nearest);
                 }
-                // Another worktree: its own FETCH_HEAD.
+                // Another worktree: its own FETCH_HEAD, its own submodule checkouts.
                 this.start_auto_fetch(cx);
+                this.count_submodule_news(false, cx);
                 if let Some((_, then)) = this.after_open.take_if(|(p, _)| *p == opened) {
                     then(this, cx);
                 }
