@@ -186,6 +186,11 @@ pub fn superproject(root: &Path) -> Option<PathBuf> {
     (!top.is_empty()).then(|| PathBuf::from(top))
 }
 
+/// A git data folder (HEAD and objects, no .git), not a checkout.
+pub fn is_git_dir(path: &Path) -> bool {
+    path.join("HEAD").is_file() && path.join("objects").is_dir() && !path.join(".git").exists()
+}
+
 /// `git submodule update --init --recursive`: each (all when `paths` is
 /// empty) on the commit the repository records, fetched first if missing.
 /// `env`: extra environment for git.
@@ -492,6 +497,10 @@ mod tests {
         assert!(!s[0].changes);
         let sub = main.join("libs/lib");
         assert_eq!(superproject(&sub).map(|p| std::fs::canonicalize(p).unwrap()), Some(std::fs::canonicalize(main).unwrap()));
+        // Opened by itself: one worktree, this folder (git says .git/modules/…).
+        let inside = crate::git::Repo::load(&sub, 10);
+        assert_eq!(inside.worktrees.len(), 1);
+        assert_eq!(inside.worktrees[0].path, inside.path);
 
         write(&sub, "new.txt", "x\n");
         assert!(subs(main)[0].changes);

@@ -411,6 +411,14 @@ impl Repo {
         tags.sort_by(|a, b| natural_cmp(b, a));
 
         let mut worktrees = parse_worktrees(&worktree_out);
+        // In a submodule git names its git data (.git/modules/x, which has
+        // core.worktree) as the main worktree, not the folder: that is this
+        // checkout, or the history showed a second, phantom WIP row.
+        if superproject.is_some() && !worktrees.iter().any(|w| w.path == path) {
+            if let Some(main) = worktrees.iter_mut().find(|w| w.is_main && crate::submodule::is_git_dir(&w.path)) {
+                main.path = path.clone();
+            }
+        }
         mark_worktree_badges(&mut commits, &worktrees);
         // RepoModel.name: the main checkout's folder, in a linked worktree too.
         let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
