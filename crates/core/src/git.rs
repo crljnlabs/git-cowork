@@ -153,6 +153,10 @@ pub struct Repo {
     pub worktrees: Vec<Worktree>,
     /// Local branches with target and upstream.
     pub branches: std::collections::HashMap<String, crate::branch::LocalBranch>,
+    /// Its submodules, sorted by path.
+    pub submodules: Vec<crate::submodule::Submodule>,
+    /// The repository this one is a submodule of.
+    pub superproject: Option<PathBuf>,
 }
 
 /// One entry of `git worktree list --porcelain` (Parsers.parseWorktrees),
@@ -275,8 +279,10 @@ impl Repo {
         // HEAD from git status. Each git call is a process: a few ms on
         // Linux, ~50 ms on Windows.
         let (p, la) = (path.as_path(), limit_arg.as_str());
-        let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out) =
+        let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out, (sub_read, superproject)) =
             std::thread::scope(|s| {
+                // Nothing to run without a .gitmodules file or a .git file.
+                let subs = s.spawn(|| (crate::submodule::read(p), crate::submodule::superproject(p)));
                 let remote_v = s.spawn(|| git(p, &["remote", "-v"]));
                 // Upstream and ahead/behind come from git status, like the
                 // Mac's status bar ("No upstream" when there is none).
@@ -321,6 +327,7 @@ impl Repo {
                     j(refs),
                     stashes.join().expect("stash reader"),
                     j(worktrees),
+                    subs.join().expect("submodule reader"),
                 )
             });
         // What `rev-parse --abbrev-ref HEAD` and `rev-parse HEAD` said: the
@@ -421,6 +428,7 @@ impl Repo {
         }
 
         let has_more = commits.len() >= limit;
+        let submodules = crate::submodule::list(&path, sub_read, &status);
         Repo {
             has_more,
             name,
@@ -439,6 +447,8 @@ impl Repo {
             stashes,
             worktrees,
             branches,
+            submodules,
+            superproject,
         }
     }
 
@@ -448,6 +458,7 @@ impl Repo {
         if let Some(wt) = self.worktrees.iter_mut().find(|w| w.path == self.path) {
             (wt.changes, wt.ahead, wt.behind) = (n, status.ahead, status.behind);
         }
+        crate::submodule::restate(&mut self.submodules, &self.path, &status);
         self.status = status;
     }
 

@@ -40,6 +40,7 @@ pub mod semantic_version;
 pub mod session;
 pub mod shortcuts;
 pub mod stash;
+pub mod submodule;
 pub mod status;
 pub mod tab_groups;
 pub mod tab_reorder;

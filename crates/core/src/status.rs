@@ -93,6 +93,8 @@ pub struct WorkingStatus {
     pub conflicted: Vec<FileChange>,
     /// A merge, rebase, cherry-pick or revert waiting to be finished.
     pub operation: Option<RepoOperation>,
+    /// The submodules among the entries, by path: moved, changed inside.
+    pub submodules: std::collections::BTreeMap<String, crate::submodule::SubFlags>,
 }
 
 /// RepoOperation (Models.swift): what `git status` alone doesn't say.
@@ -225,6 +227,9 @@ impl WorkingStatus {
                     }
                     let xy = f[1].as_bytes();
                     let path = f[n - 1].to_string();
+                    if let Some(flags) = crate::submodule::parse_flags(f[2]) {
+                        st.submodules.insert(path.clone(), flags);
+                    }
                     let mut old_path = None;
                     if kind == b'2' && i < tokens.len() {
                         old_path = Some(tokens[i].to_string());
@@ -253,6 +258,9 @@ impl WorkingStatus {
                     // u XY sub m1 m2 m3 mW h1 h2 h3 path
                     let f: Vec<&str> = t.splitn(11, ' ').collect();
                     if f.len() == 11 {
+                        if let Some(flags) = crate::submodule::parse_flags(f[2]) {
+                            st.submodules.insert(f[10].to_string(), flags);
+                        }
                         st.conflicted.push(FileChange {
                             path: f[10].to_string(),
                             old_path: None,
