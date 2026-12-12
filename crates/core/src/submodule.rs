@@ -451,8 +451,8 @@ mod tests {
 
     #[test]
     fn parses_gitlinks_and_conflicts() {
-        let out = "160000 aaa 0\tlib\0100644 bbb 0\tlib.txt\0160000 c1 1\tother\0160000 c2 2\tother\0160000 c3 3\tother\0";
-        let links = parse_gitlinks(out);
+        let out = ["160000 aaa 0\tlib", "100644 bbb 0\tlib.txt", "160000 c1 1\tother", "160000 c2 2\tother", "160000 c3 3\tother", ""].join("\0");
+        let links = parse_gitlinks(&out);
         assert_eq!(links.get("lib"), Some(&("aaa".to_string(), false)));
         assert_eq!(links.get("other"), Some(&("c2".to_string(), true)));
         assert!(!links.contains_key("lib.txt"));

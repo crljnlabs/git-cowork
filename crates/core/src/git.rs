@@ -68,6 +68,10 @@ pub enum SidebarRow {
     /// `full` is the ref's short name: "feature/x" or "origin/feature/x".
     Branch { name: String, full: String, depth: usize, current: bool, remote: bool, ahead: usize },
     Worktree { branch: String, folder: Option<String>, current: bool, dirty: usize, ahead: usize, path: PathBuf },
+    /// A submodule of this repository (this app's own).
+    Submodule(crate::submodule::Submodule),
+    /// In a submodule: the repository it belongs to, to go back up.
+    Superproject { name: String, path: PathBuf },
     Stash { index: usize, label: String },
     Tag { name: String },
     Note(&'static str),
@@ -521,6 +525,10 @@ impl Repo {
                 });
             }
         }
+        // This app's own (the Mac has no submodules): always there, for its "+".
+        if section(&mut out, "submodules", tr("Submodules"), "ship", self.submodules.len()) {
+            out.extend(self.submodule_rows(|_| true));
+        }
         // Only for a remote on a host of known kind.
         if let Some(h) = host {
             // SidebarView: "Merge Requests" on GitLab.
@@ -562,7 +570,26 @@ impl Repo {
 
     /// SidebarBuilder.totalCount: what "Viewing N" counts.
     pub fn sidebar_total(&self) -> usize {
-        self.locals.len() + self.remotes.len() + self.tags.len() + self.worktrees.len()
+        self.locals.len() + self.remotes.len() + self.tags.len() + self.worktrees.len() + self.submodules.len()
+    }
+
+    /// The Submodules section: the repository above (in a submodule), the
+    /// submodules whose path or URL `keep` keeps, and Update Submodules
+    /// while one of them isn't on its recorded commit.
+    fn submodule_rows(&self, keep: impl Fn(&str) -> bool) -> Vec<SidebarRow> {
+        let mut out = Vec::new();
+        if let Some(top) = &self.superproject {
+            let name = top.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if keep(&name) {
+                out.push(SidebarRow::Superproject { name, path: top.clone() });
+            }
+        }
+        let shown: Vec<&crate::submodule::Submodule> = self.submodules.iter().filter(|s| keep(&s.path) || keep(&s.url)).collect();
+        if shown.iter().any(|s| s.needs_update()) {
+            out.push(SidebarRow::Link { title: tr("Update Submodules"), icon: "refresh-cw", key: "submodulesUpdate" });
+        }
+        out.extend(shown.into_iter().cloned().map(SidebarRow::Submodule));
+        out
     }
 
     /// SidebarBuilder.filtered: flat matches grouped by section, full names,
@@ -613,6 +640,12 @@ impl Repo {
                     }
                 })
                 .collect(),
+        ));
+        groups.push((
+            "submodules",
+            tr("Submodules"),
+            "ship",
+            self.submodule_rows(m).into_iter().filter(|r| !matches!(r, SidebarRow::Link { .. })).collect(),
         ));
         if let Some(h) = host {
             let rows = h.pulls.iter().filter(|p| m(&p.title) || m(&p.branch) || m(&format!("#{}", p.number))).map(|p| h.row(p)).collect();

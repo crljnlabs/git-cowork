@@ -58,6 +58,9 @@ pub enum SheetKind {
     StartTask { id: String, worktree: bool },
     /// IdentitySheet: the name and email git signs commits with.
     Identity,
+    /// Add Submodule (this app's own): URL, folder (follows the URL until
+    /// typed), branch (optional).
+    AddSubmodule,
 }
 
 pub struct Sheet {
@@ -192,6 +195,11 @@ impl HistoryView {
                 vec![field(tr("Name"), free, window, cx), field(tr("git@github.com:org/repo.git or https://…"), "", window, cx)]
             }
             SheetKind::EditRemote { old, old_url } => vec![field(tr("Name"), old, window, cx), field(tr("git@github.com:org/repo.git or https://…"), old_url, window, cx)],
+            SheetKind::AddSubmodule => vec![
+                field(tr("git@github.com:org/repo.git or https://…"), "", window, cx),
+                field(tr("e.g. libs/name"), "", window, cx),
+                field(tr("Its default branch"), "", window, cx),
+            ],
             SheetKind::Publish { .. } => {
                 let (name, remote) = publish::defaults(self);
                 vec![field(tr("Name"), &name, window, cx), field(tr("Description (optional)"), "", window, cx), field(tr("Remote name"), &remote, window, cx)]
@@ -352,6 +360,21 @@ impl HistoryView {
             }
             return;
         }
+        if sheet.kind == SheetKind::AddSubmodule {
+            let suggested = git_cowork_core::submodule::default_path(&sheet.value(0, cx));
+            if field == 1 {
+                // Typed by the user (not our own update) unless it still matches.
+                if sheet.value(1, cx) != suggested {
+                    sheet.path_edited = true;
+                }
+            } else if field == 0 && !sheet.path_edited {
+                let input = sheet.inputs[1].clone();
+                if input.read(cx).value() != suggested.as_str() {
+                    input.update(cx, |st, cx| st.set_value(suggested, window, cx));
+                }
+            }
+            return;
+        }
         if !matches!(sheet.kind, SheetKind::AddWorktree { .. }) {
             return;
         }
@@ -440,6 +463,21 @@ impl HistoryView {
                 let url = s.value(1, cx).trim().to_string();
                 let unchanged = v0 == *old && url == *old_url;
                 (names::is_valid(&v0) && !taken && refs::is_usable_url(&url) && !unchanged, taken.then(|| trf("A remote named %@ already exists.", &[&v0])))
+            }
+            SheetKind::AddSubmodule => {
+                let url = v0.trim().to_string();
+                let folder = s.value(1, cx).trim().trim_end_matches('/').to_string();
+                let inside = !folder.is_empty() && !Path::new(&folder).is_absolute() && !folder.split(['/', '\\']).any(|p| p == ".." || p == ".git");
+                let target = self.repo.path.join(&folder);
+                let taken = inside && std::fs::read_dir(&target).is_ok_and(|mut d| d.next().is_some());
+                let note = if taken {
+                    Some(tr("That folder already exists").to_string())
+                } else if !folder.is_empty() && !inside {
+                    Some(tr("A folder inside this repository, e.g. libs/name").to_string())
+                } else {
+                    None
+                };
+                (refs::is_usable_url(&url) && inside && !taken, note)
             }
             SheetKind::AddWorktree { .. } => {
                 let path = s.value(2, cx);
@@ -709,6 +747,18 @@ impl HistoryView {
                         // Nothing was pushed, so nothing of the remote is here yet: get its branches.
                         this.run_git(tr("Fetch"), Refresh::All, move |root| refs::fetch_remote(root, &name), |_, _, _, _| {}, window, cx);
                     },
+                    window,
+                    cx,
+                )
+            }
+            SheetKind::AddSubmodule => {
+                let url = v0.trim().to_string();
+                let folder = v1.trim().trim_end_matches('/').to_string();
+                let branch = s.value(2, cx).trim().to_string();
+                self.run_sheet(
+                    tr("Add submodule"),
+                    move |root| git_cowork_core::submodule::add(root, &url, &folder, Some(branch.as_str()).filter(|b| !b.is_empty()), &[]),
+                    |this, _, cx| this.count_submodule_news(false, cx),
                     window,
                     cx,
                 )
@@ -1052,6 +1102,18 @@ impl HistoryView {
             SheetKind::Publish { branch } => {
                 body = publish::body(self, s, body, note.clone(), p, cx);
                 (tr("Publish Repository").into(), if branch.is_some() { tr("Publish and Push") } else { tr("Publish") })
+            }
+            SheetKind::AddSubmodule => {
+                let label = |t: &'static str| div().w(px(56.)).flex().justify_end().child(text(t, 13., p.text));
+                let row = |l: &'static str, el: AnyElement| div().flex().items_center().gap(px(8.)).child(label(l)).child(div().flex_1().min_w_0().child(el));
+                body = body
+                    .child(small(tr("Another repository inside this one, fixed at one of its commits. It is cloned into the folder and staged with .gitmodules: commit both to share it.").into()))
+                    .child(row(tr("URL"), field(&s.inputs[0], p).into_any_element()))
+                    .child(row(tr("Folder"), field(&s.inputs[1], p).into_any_element()))
+                    .child(row(tr("Branch"), field(&s.inputs[2], p).into_any_element()))
+                    .children(note.clone().map(error_text))
+                    .child(small(tr("The branch is what Update to Newest follows; leave it empty for the default branch.").into()));
+                (tr("Add Submodule").into(), tr("Add"))
             }
             SheetKind::EditRemote { old, .. } => {
                 // Both fields come filled in, so they get labels (like Add Worktree).

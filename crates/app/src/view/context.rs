@@ -34,7 +34,7 @@ struct BranchSections {
     remove: Vec<MenuItem>,
 }
 
-fn copy_item(title: &str, value: String) -> MenuItem {
+pub(super) fn copy_item(title: &str, value: String) -> MenuItem {
     MenuItem::new(title, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value)))
 }
 
@@ -204,13 +204,13 @@ impl HistoryView {
         let Some(remote) = names::split_remote(&remote_ref, &self.repo.remote_names).map(|(r, _)| r.to_string()) else { return };
         let on_it = self.repo.status.branch.as_deref() == Some(local.as_str());
         let (l2, r2) = (local.clone(), remote.clone());
-        self.run_git(
-            tr("Pull"),
-            Refresh::All,
+        // A checkout moves the recorded submodule commits too.
+        self.run_pull(
             move |root| {
                 let undo = if on_it { None } else { branch::checkout_local(root, &l2)? };
                 Ok((undo, git_cowork_core::remote::fetch_and_catch_up(root, &r2, &l2)))
             },
+            |(undo, pulled)| undo.is_some() || matches!(pulled, Ok(git_cowork_core::remote::PullResult::Done)),
             move |this, res, _, cx| {
                 let Some((undo, pulled)) = res else { return };
                 if let Some(u) = undo {
