@@ -1,0 +1,44 @@
+# Maintainer: crljn.labs <crljn.labs@gmail.com>
+#
+# Packs a release's Linux tarball (scripts/package.sh VERSION OUT tar) as an
+# Arch package: the same files as the .deb and the .rpm, built on Ubuntu
+# 22.04, so nothing is compiled here. The Packages workflow runs it in an
+# Arch container for every release; packaging/aur/PKGBUILD builds the newest
+# commit from source instead.
+#
+#   cp packaging/arch/PKGBUILD git-cowork-0.1.9-linux-x86_64.tar.gz DIR/
+#   cd DIR && GIT_COWORK_VERSION=0.1.9 makepkg
+#
+# GIT_COWORK_SHA256: the tarball's checksum (its .sha256), else unchecked.
+
+pkgname=git-cowork
+_version=${GIT_COWORK_VERSION:?set GIT_COWORK_VERSION to the tarball version, e.g. 0.1.9}
+# pacman versions can't hold "-" (0.1.9-dev.12 is a build between releases).
+pkgver=${_version//-/_}
+pkgrel=1
+pkgdesc='Git client with a task board and code reviews that live in the repository'
+arch=(x86_64)
+url=https://github.com/crljnlabs/git-cowork
+license=(MIT)
+depends=(git curl libsecret libgcc glibc hicolor-icon-theme libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland fontconfig)
+optdepends=('libnotify: desktop notifications for new tasks and reviews'
+            'xdg-utils: open links, folders and files'
+            'openssh: SSH remotes and keys')
+provides=(git-cowork)
+conflicts=(git-cowork-git)
+# package.sh stripped the programs already.
+options=(!strip !debug)
+source=("git-cowork-$_version-linux-x86_64.tar.gz")
+sha256sums=("${GIT_COWORK_SHA256:-SKIP}")
+
+package() {
+  cd "git-cowork-$_version-linux-x86_64"
+  # bin/git-cowork (the command line tool), lib/git-cowork/git-cowork (the
+  # app), share/applications, share/icons, share/doc/git-cowork.
+  install -d "$pkgdir/usr"
+  cp -a . "$pkgdir/usr/"
+  # Arch keeps the license texts in licenses/, not doc/.
+  install -d "$pkgdir/usr/share/licenses"
+  mv "$pkgdir/usr/share/doc/git-cowork" "$pkgdir/usr/share/licenses/$pkgname"
+  rmdir "$pkgdir/usr/share/doc"
+}
