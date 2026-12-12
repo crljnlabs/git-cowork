@@ -20,10 +20,8 @@ optdepends=('libnotify: desktop notifications for new tasks and reviews'
 provides=(git-cowork)
 conflicts=(git-cowork)
 options=(!lto)
-# The Mac app is a submodule: its German strings are built in (core::i18n).
-source=("$_name::git+$url.git"
-        "git-cowork-mac::git+https://github.com/michael-smao/git-cowork.git")
-sha256sums=(SKIP SKIP)
+source=("$_name::git+$url.git")
+sha256sums=(SKIP)
 
 pkgver() {
   cd "$_name"
@@ -32,9 +30,6 @@ pkgver() {
 
 prepare() {
   cd "$_name"
-  git submodule init
-  git config submodule.git-cowork.url "$srcdir/git-cowork-mac"
-  git -c protocol.file.allow=always submodule update
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }

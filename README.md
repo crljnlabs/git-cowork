@@ -53,8 +53,17 @@ sudo apt install ./git-cowork_0.1.8_amd64.deb
 sudo dnf install https://github.com/crljnlabs/git-cowork/releases/download/v0.1.8/git-cowork-0.1.8-1.x86_64.rpm
 ```
 
-**Arch Linux**: builds the newest commit with `makepkg` and installs it
-with pacman (needs `base-devel`):
+**Arch Linux** (x86_64): from the next release on, each release has an Arch
+package, `git-cowork-VERSION-1-x86_64.pkg.tar.zst`. Download it from the
+[releases](https://github.com/crljnlabs/git-cowork/releases) and install it
+with pacman, which brings what it needs along:
+
+```bash
+sudo pacman -U ./git-cowork-*-x86_64.pkg.tar.zst
+```
+
+`sudo pacman -R git-cowork` removes it. Or build the newest commit with
+`makepkg` and install it with pacman (needs `base-devel`):
 
 ```bash
 mkdir -p /tmp/git-cowork-pkg && cd /tmp/git-cowork-pkg
@@ -103,7 +112,8 @@ irm https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1 | ie
 `GIT_COWORK_VERSION=0.2.0` installs a specific release, `GIT_COWORK_PREFIX=DIR`
 (install.sh) another folder.
 
-Each release also has the files themselves: a `.deb`, an `.rpm`, an AppImage,
+Each release also has the files themselves: a `.deb`, an `.rpm`, an Arch
+`.pkg.tar.zst`, an AppImage,
 the Windows setup `.exe` and a `.zip`, the macOS `.dmg`, each with a `.sha256`.
 On Arch, `packaging/aur/PKGBUILD` builds the newest commit.
 
