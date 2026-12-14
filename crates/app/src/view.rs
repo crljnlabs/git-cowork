@@ -996,6 +996,21 @@ impl HistoryView {
         }
     }
 
+    /// When conflicts appear in this worktree (a rebase, merge, cherry-pick,
+    /// revert or pull stopped), its working-copy row is selected, so the
+    /// conflicted files are in front at once. `had`: conflicts before the
+    /// refresh, `path`: the worktree it was started for. This app's own (the
+    /// user asked for it); the Swift app left the selection where it was.
+    fn reveal_new_conflicts(&mut self, had: bool, path: &std::path::Path, cx: &mut Context<Self>) {
+        if had || self.repo.path != path || self.repo.status.conflicted.is_empty() {
+            return;
+        }
+        if let Some(ix) = self.rows.rows.iter().position(|r| matches!(r, HistoryRow::Wip)) {
+            self.close_diff(cx);
+            self.select_row(ix, true, cx);
+        }
+    }
+
     /// RepoModel.loadMoreCommits: 3,000 more, once the current limit has
     /// actually loaded (a refresh in flight must not grow it twice).
     fn load_more_commits(&mut self, cx: &mut Context<Self>) {
