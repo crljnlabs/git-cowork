@@ -610,7 +610,7 @@ impl HistoryView {
             MenuItem::new(tr("Start Task"), start)
         }];
         // RepoModel.worktree(of:).
-        match linked.as_ref().and_then(|b| self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(b.as_str()))) {
+        match linked.as_ref().and_then(|b| self.repo.worktrees.iter().find(|w| w.holds(b.as_str()))) {
             Some(wt) if wt.path != self.repo.path => {
                 let path = wt.path.clone();
                 work.push(MenuItem::new(tr("Open Worktree"), move |this: &mut HistoryView, _: &mut Window, cx: &mut Context<HistoryView>| this.open_in_tab(path, cx)));

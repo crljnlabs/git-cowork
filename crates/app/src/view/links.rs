@@ -103,7 +103,7 @@ impl HistoryView {
         // Only by a ref that exists: the name comes from the host.
         if !pull.is_from_fork {
             let b = pull.branch.clone();
-            if let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(b.as_str()) && w.path != self.repo.path) {
+            if let Some(wt) = self.repo.worktrees.iter().find(|w| w.holds(b.as_str()) && w.path != self.repo.path) {
                 let path = wt.path.clone();
                 first.push(MenuItem::new(trf("Open Worktree for %@", &[&b]), move |this, _, cx| this.open_worktree_here(path.clone(), cx)));
             } else if self.repo.locals.contains(&b) {

@@ -29,7 +29,8 @@ pub fn resolve(branch: &str, here: &Path, worktrees: &[Worktree]) -> WorktreeChe
     if current.is_some_and(|w| w.branch.as_deref() == Some(branch)) {
         return WorktreeCheckout::Here;
     }
-    if let Some(holder) = worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && w.path != here) {
+    // A worktree whose stopped rebase rebuilds the branch has it too.
+    if let Some(holder) = worktrees.iter().find(|w| w.holds(branch) && w.path != here) {
         return WorktreeCheckout::Open(holder.path.clone());
     }
     match (current, worktrees.iter().find(|w| w.is_main && !w.is_bare)) {
@@ -104,6 +105,17 @@ mod tests {
     fn bare_main_repository() {
         let bare = wt("/repo.git", None, true, true);
         assert_eq!(resolve("feature", &linked().path, &[bare, linked()]), WorktreeCheckout::Here);
+    }
+
+    /// A stopped rebase leaves its worktree on a detached HEAD, but the
+    /// branch stays the worktree's: git refuses to check it out elsewhere
+    /// ("already used by worktree"), so the worktree opens instead.
+    #[test]
+    fn branch_being_rebased_opens_its_worktree() {
+        let mut rebasing = wt("/repo-wt/feature", None, false, false);
+        rebasing.in_progress = Some(crate::status::InProgress { operation: crate::status::RepoOperation::Rebase, branch: Some("feature".into()), step: Some((65, 77)) });
+        assert_eq!(resolve("feature", p("/repo"), &[main_wt(), rebasing.clone()]), WorktreeCheckout::Open(rebasing.path.clone()));
+        assert_eq!(resolve("other", p("/repo"), &[main_wt(), rebasing]), WorktreeCheckout::Here);
     }
 
     /// A linked worktree on a detached HEAD still is a linked worktree.

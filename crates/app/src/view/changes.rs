@@ -497,6 +497,8 @@ impl HistoryView {
         let limit = self.commit_limit;
         let started = std::time::Instant::now();
         self.watch.pass_start = Some(started);
+        let had_conflicts = !self.repo.status.conflicted.is_empty();
+        let started_for = root.clone();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             match what {
                 Refresh::Status => {
@@ -505,6 +507,7 @@ impl HistoryView {
                         this.repo.set_status(st);
                         this.count_review_ahead(cx);
                         this.rebuild_rows();
+                        this.reveal_new_conflicts(had_conflicts, &started_for, cx);
                         this.follow_open_diff(cx);
                         cx.notify();
                     })
@@ -515,6 +518,7 @@ impl HistoryView {
                     this.update(cx, |this, cx| {
                         this.note_refresh_duration(started.elapsed().as_secs_f64());
                         this.replace_repo(repo, cx);
+                        this.reveal_new_conflicts(had_conflicts, &started_for, cx);
                         this.follow_open_diff(cx);
                         cx.notify();
                     })
@@ -1340,7 +1344,7 @@ impl HistoryView {
         let Some(w) = self.repo.worktrees.get(wt) else { return div().into_any_element() };
         let path = w.path.clone();
         let status = self.wt_status.get(&path);
-        let name = w.branch.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let name = w.branch_name().map(str::to_string).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let dirty = status.is_some_and(|s| !s.is_clean());
         let header = div()
             .flex()

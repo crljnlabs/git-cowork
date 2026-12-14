@@ -371,7 +371,7 @@ impl Commands {
         let worktree_path = self.args.value("worktree-path");
         let wants_worktree = self.args.flag("worktree") || worktree_path.is_some();
 
-        let existing = state.worktrees.iter().find(|w| w.branch.as_deref() == Some(name.as_str()));
+        let existing = state.worktrees.iter().find(|w| w.holds(name.as_str()));
         let path: Option<String> = if let (true, Some(w)) = (wants_worktree, existing) {
             // Already has its own worktree: reuse it, like the app.
             Some(w.path.to_string_lossy().into_owned())
@@ -500,7 +500,11 @@ impl RepoState {
     pub fn load(root: &Path) -> RepoState {
         let refs = start::parse_refs(&run::text(root, &["for-each-ref", start::REF_FORMAT, "refs/heads", "refs/remotes"]));
         let remotes = run::text(root, &["remote"]).split('\n').filter(|l| !l.is_empty()).map(str::to_string).collect();
-        let worktrees = parse_worktrees(&run::text(root, &["worktree", "list", "--porcelain"]));
+        let mut worktrees = parse_worktrees(&run::text(root, &["worktree", "list", "--porcelain"]));
+        // A branch a stopped rebase rebuilds stays that worktree's (Worktree::holds).
+        for w in worktrees.iter_mut().filter(|w| !w.is_bare && !w.is_prunable) {
+            w.in_progress = git_cowork_core::status::InProgress::read(&w.path);
+        }
         let up = run::execute(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], None);
         let line = up.text().trim().to_string();
         let upstream = (up.ok() && !line.is_empty()).then_some(line);

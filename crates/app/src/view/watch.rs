@@ -324,10 +324,11 @@ impl HistoryView {
     ) {
         let mut changed = false;
         for path in &asked {
-            let counts = found.get(path).map(|i| (i.changes, i.ahead, i.behind)).unwrap_or((0, 0, 0));
+            let counts = found.get(path).map(|i| (i.changes, i.ahead, i.behind, i.conflicts, i.in_progress.clone())).unwrap_or((0, 0, 0, 0, None));
             let Some(w) = self.repo.worktrees.iter_mut().find(|w| w.path.to_string_lossy() == path.as_str()) else { continue };
-            if (w.changes, w.ahead, w.behind) != counts {
-                (w.changes, w.ahead, w.behind) = counts;
+            // A rebase step taken there changes its step and conflicts.
+            if (w.changes, w.ahead, w.behind, w.conflicts, &w.in_progress) != (counts.0, counts.1, counts.2, counts.3, &counts.4) {
+                (w.changes, w.ahead, w.behind, w.conflicts, w.in_progress) = counts;
                 changed = true;
             }
         }

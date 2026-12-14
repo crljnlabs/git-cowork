@@ -179,9 +179,25 @@ pub struct Worktree {
     /// WorktreeInfo: commits to push and to pull on its branch.
     pub ahead: usize,
     pub behind: usize,
+    /// Files with conflicts.
+    pub conflicts: usize,
+    /// A rebase, merge, cherry-pick or revert stopped in it.
+    pub in_progress: Option<crate::status::InProgress>,
 }
 
 impl Worktree {
+    /// The branch it has: the one checked out, or the one a stopped rebase
+    /// is rebuilding (git keeps that for it too).
+    pub fn branch_name(&self) -> Option<&str> {
+        self.branch.as_deref().or_else(|| self.in_progress.as_ref()?.branch.as_deref())
+    }
+
+    /// Whether `branch` is this worktree's (see branch_name): no other
+    /// worktree can check it out.
+    pub fn holds(&self, branch: &str) -> bool {
+        self.branch_name() == Some(branch)
+    }
+
     /// sidebarFolderName: the folder to show next to the branch, shortened:
     /// "repo-fix-login" → "fix-login", ".codex/worktrees/fix/repo" → "fix".
     /// None for the main worktree (its name is the window's).
@@ -207,7 +223,7 @@ impl Worktree {
     /// branch name.
     pub fn folder_label(&self, repo_name: &str) -> Option<String> {
         let name = self.folder_name(repo_name)?;
-        let Some(branch) = &self.branch else { return Some(name) };
+        let Some(branch) = self.branch_name() else { return Some(name) };
         let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
         let a = letters(&name);
         let b = letters(branch.rsplit('/').next().unwrap_or(branch));
@@ -215,9 +231,10 @@ impl Worktree {
     }
 
     /// SidebarWorktreeRow.branchLabel: the branch, or "detached abc1234".
+    /// A stopped rebase shows the branch it rebuilds.
     pub fn branch_label(&self) -> String {
-        match (&self.branch, &self.head) {
-            (Some(b), _) => b.clone(),
+        match (self.branch_name(), &self.head) {
+            (Some(b), _) => b.to_string(),
             (None, Some(h)) => format!("detached {}", &h[..h.len().min(7)]),
             (None, None) => "detached".into(),
         }
@@ -282,6 +299,10 @@ impl Repo {
         // makes: one for-each-ref for all refs, `remote -v` for the remotes,
         // HEAD from git status. Each git call is a process: a few ms on
         // Linux, ~50 ms on Windows.
+        // Other worktrees on a detached HEAD: a stopped rebase keeps its new
+        // commits only there. --ignore-missing: a HEAD whose commit is gone
+        // must not empty the whole history.
+        let detached = crate::status::detached_heads(&path);
         let (p, la) = (path.as_path(), limit_arg.as_str());
         let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out, (sub_read, superproject)) =
             std::thread::scope(|s| {
@@ -292,20 +313,10 @@ impl Repo {
                 // Mac's status bar ("No upstream" when there is none).
                 let status = s.spawn(|| WorkingStatus::load(p));
                 let log = s.spawn(|| {
-                    git(
-                        p,
-                        &[
-                            "log",
-                            "--date-order",
-                            "--branches",
-                            "--remotes",
-                            "--tags",
-                            "HEAD",
-                            la,
-                            "--date=format-local:%d.%m.%Y, %H:%M|%e %b %y",
-                            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%D%x1f%b%x1e",
-                        ],
-                    )
+                    let mut args = vec!["log", "--date-order", "--ignore-missing", "--branches", "--remotes", "--tags", "HEAD"];
+                    args.extend(detached.iter().map(String::as_str));
+                    args.extend([la, "--date=format-local:%d.%m.%Y, %H:%M|%e %b %y", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%D%x1f%b%x1e"]);
+                    git(p, &args)
                 });
                 let on_head = s.spawn(|| git(p, &["rev-list", la, "HEAD"]));
                 let refs = s.spawn(|| {
@@ -419,6 +430,9 @@ impl Repo {
                 main.path = path.clone();
             }
         }
+        for wt in worktrees.iter_mut().filter(|w| !w.is_bare && !w.is_prunable) {
+            wt.in_progress = crate::status::InProgress::read(&wt.path);
+        }
         mark_worktree_badges(&mut commits, &worktrees);
         // RepoModel.name: the main checkout's folder, in a linked worktree too.
         let name = worktrees.iter().find(|w| w.is_main && !w.is_bare).and_then(|w| w.path.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
@@ -432,10 +446,10 @@ impl Repo {
             .collect();
         let infos = crate::workspace::each(&others, crate::workspace::status_of);
         for wt in &mut worktrees {
-            (wt.changes, wt.ahead, wt.behind) = if wt.path == path {
-                (status.change_count(), status.ahead, status.behind)
+            (wt.changes, wt.ahead, wt.behind, wt.conflicts) = if wt.path == path {
+                (status.change_count(), status.ahead, status.behind, status.conflicted.len())
             } else {
-                infos.get(wt.path.to_string_lossy().as_ref()).map(|i| (i.changes, i.ahead, i.behind)).unwrap_or((0, 0, 0))
+                infos.get(wt.path.to_string_lossy().as_ref()).map(|i| (i.changes, i.ahead, i.behind, i.conflicts)).unwrap_or((0, 0, 0, 0))
             };
         }
 
@@ -468,7 +482,7 @@ impl Repo {
     pub fn set_status(&mut self, status: WorkingStatus) {
         let n = status.change_count();
         if let Some(wt) = self.worktrees.iter_mut().find(|w| w.path == self.path) {
-            (wt.changes, wt.ahead, wt.behind) = (n, status.ahead, status.behind);
+            (wt.changes, wt.ahead, wt.behind, wt.conflicts) = (n, status.ahead, status.behind, status.conflicted.len());
         }
         crate::submodule::restate(&mut self.submodules, &self.path, &status);
         self.status = status;
@@ -634,7 +648,7 @@ impl Repo {
                     // Only what the row shows: every path shares words like the repo name.
                     let folder = (!w.is_main).then(|| w.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                     let short = folder.map(|f| f.strip_prefix(&format!("{repo_name}-")).map(str::to_string).unwrap_or(f));
-                    m(w.branch.as_deref().unwrap_or("")) || short.is_some_and(|f| m(&f))
+                    m(w.branch_name().unwrap_or("")) || short.is_some_and(|f| m(&f))
                 })
                 .map(|wt| {
                     let current = wt.path == self.path;
@@ -788,7 +802,7 @@ fn parse_refs(decor: &str, remotes: &[String]) -> Vec<RefLabel> {
 /// HistoryTable.worktreeBranches: a local branch checked out in a linked
 /// worktree (not the main one) gets the worktree icon on its badge.
 fn mark_worktree_badges(commits: &mut [Commit], worktrees: &[Worktree]) {
-    let linked: HashSet<&str> = worktrees.iter().filter(|w| !w.is_main && !w.is_bare).filter_map(|w| w.branch.as_deref()).collect();
+    let linked: HashSet<&str> = worktrees.iter().filter(|w| !w.is_main && !w.is_bare).filter_map(|w| w.branch_name()).collect();
     for b in commits.iter_mut().flat_map(|c| c.badges.iter_mut()) {
         b.worktree = b.local && linked.contains(b.name.as_str());
     }

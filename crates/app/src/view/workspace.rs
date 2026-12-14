@@ -144,9 +144,15 @@ impl WorkspaceState {
 /// checked out, or the commit of a detached HEAD, tinted on the current row
 /// (Theme.Tint.chip 0.15, Radius.badge 4). Nothing while the status isn't known.
 fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> Option<Stateful<Div>> {
-    let detached = info.branch.is_none();
-    let name = info.branch.clone().or_else(|| info.detached_at.clone())?;
-    let tip = if detached { trf("Detached HEAD at %@", &[&name]) } else { trf("On branch %@", &[&name]) };
+    // A stopped rebase: the branch it rebuilds, and what is going on.
+    let rebasing = info.in_progress.as_ref().and_then(|op| Some((op.operation, op.branch.clone()?)));
+    let detached = info.branch.is_none() && rebasing.is_none();
+    let name = info.branch.clone().or_else(|| rebasing.as_ref().map(|(_, b)| b.clone())).or_else(|| info.detached_at.clone())?;
+    let tip = match &rebasing {
+        Some((op, _)) if info.branch.is_none() => format!("{}: {name}", trf("%@ in progress", &[&tr(op.title())])),
+        _ if detached => trf("Detached HEAD at %@", &[&name]),
+        _ => trf("On branch %@", &[&name]),
+    };
     let tint = if current { p.accent } else { p.secondary };
     Some(
         div()

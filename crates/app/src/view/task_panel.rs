@@ -878,7 +878,7 @@ impl HistoryView {
         let local = self.repo.branches.get(&branch).map(|b| b.target.clone());
         let remote = self.repo.remote_names.iter().map(|r| format!("{r}/{branch}")).find(|r| self.repo.remotes.contains(r));
         let found = local.is_some() || remote.is_some();
-        let worktree = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(branch.as_str()) && w.path != self.repo.path).map(|w| w.path.clone());
+        let worktree = self.repo.worktrees.iter().find(|w| w.holds(branch.as_str()) && w.path != self.repo.path).map(|w| w.path.clone());
         let id = task.id.clone();
         let line = div()
             .flex()
@@ -930,7 +930,7 @@ impl HistoryView {
                 neutral_button("task-show", tr("Show in History"), p).on_click(cx.listener(move |this, _, _, cx| this.show_in_history(sha.clone(), cx))),
             );
         }
-        let any_worktree = self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(branch.as_str()));
+        let any_worktree = self.repo.worktrees.iter().any(|w| w.holds(branch.as_str()));
         if let Some(path) = worktree {
             buttons = buttons.child(
                 neutral_button("task-open-wt", tr("Open Worktree"), p).on_click(cx.listener(move |this, _, _, cx| this.open_in_tab(path.clone(), cx))),

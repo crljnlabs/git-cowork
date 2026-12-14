@@ -152,6 +152,11 @@ pub enum LocalBranchRemoval {
 /// `other`: the worktree other than this tab's that has the branch checked out.
 pub fn local_branch_removal(is_head: bool, other: Option<&crate::git::Worktree>) -> LocalBranchRemoval {
     let Some(wt) = other else { return if is_head { LocalBranchRemoval::None } else { LocalBranchRemoval::Delete } };
+    // A rebase stopped there is rebuilding the branch: neither removing
+    // that worktree nor detaching it may end it in passing.
+    if wt.in_progress.is_some() {
+        return LocalBranchRemoval::None;
+    }
     if !wt.is_main {
         return LocalBranchRemoval::RemoveWorktree(wt.path.clone());
     }
@@ -247,6 +252,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(local_branch_removal(false, None), LocalBranchRemoval::Delete);
+        let rebasing = crate::git::Worktree {
+            branch: None,
+            in_progress: Some(crate::status::InProgress { operation: crate::status::RepoOperation::Rebase, branch: Some("feature".into()), step: Some((1, 2)) }),
+            ..wt(false, false)
+        };
+        assert_eq!(local_branch_removal(false, Some(&rebasing)), LocalBranchRemoval::None);
+        assert_eq!(local_branch_removal(false, Some(&crate::git::Worktree { is_main: true, ..rebasing })), LocalBranchRemoval::None);
         assert_eq!(local_branch_removal(true, None), LocalBranchRemoval::None);
         assert_eq!(local_branch_removal(false, Some(&wt(false, false))), LocalBranchRemoval::RemoveWorktree("/repo-feature".into()));
         assert_eq!(local_branch_removal(false, Some(&wt(true, false))), LocalBranchRemoval::DetachMainWorktree("/repo".into()));

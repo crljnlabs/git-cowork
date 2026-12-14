@@ -511,10 +511,11 @@ fn build_rows(repo: &Repo, search: Option<&search::Search>) -> HistoryRows {
         .worktrees
         .iter()
         .enumerate()
-        .filter(|(_, w)| w.path != repo.path && !w.is_bare && w.changes > 0)
+        // A stopped rebase shows too when nothing is left to resolve.
+        .filter(|(_, w)| w.path != repo.path && !w.is_bare && (w.changes > 0 || w.in_progress.is_some()))
         .filter_map(|(i, w)| {
             let head = *index.get(w.head.as_deref()?)?;
-            Some((i, w.branch.clone(), w.changes, head))
+            Some((i, w.branch_name().map(str::to_string), w.changes, head))
         })
         .collect();
     let stashes = repo
@@ -995,6 +996,21 @@ impl HistoryView {
         }
     }
 
+    /// When conflicts appear in this worktree (a rebase, merge, cherry-pick,
+    /// revert or pull stopped), its working-copy row is selected, so the
+    /// conflicted files are in front at once. `had`: conflicts before the
+    /// refresh, `path`: the worktree it was started for. This app's own (the
+    /// user asked for it); the Swift app left the selection where it was.
+    fn reveal_new_conflicts(&mut self, had: bool, path: &std::path::Path, cx: &mut Context<Self>) {
+        if had || self.repo.path != path || self.repo.status.conflicted.is_empty() {
+            return;
+        }
+        if let Some(ix) = self.rows.rows.iter().position(|r| matches!(r, HistoryRow::Wip)) {
+            self.close_diff(cx);
+            self.select_row(ix, true, cx);
+        }
+    }
+
     /// RepoModel.loadMoreCommits: 3,000 more, once the current limit has
     /// actually loaded (a refresh in flight must not grow it twice).
     fn load_more_commits(&mut self, cx: &mut Context<Self>) {
@@ -1200,6 +1216,49 @@ pub fn palette_for(force_dark: Option<bool>, window: &Window) -> Palette {
 
 fn icon(name: &str, size: f32, color: Rgba) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).flex_none().size(px(size)).text_color(color)
+}
+
+/// What another worktree is in the middle of, for its sidebar row and its
+/// "// WIP" row: the chip's text ("Rebase 65/77") and its help text. This
+/// app's own; the Swift app showed such a worktree as "detached".
+fn in_progress_texts(w: &git_cowork_core::git::Worktree) -> Option<(String, String)> {
+    let op = w.in_progress.as_ref()?;
+    let title = tr(op.operation.title());
+    let short = match op.step {
+        Some((now, all)) => format!("{title} {now}/{all}"),
+        None => title.to_string(),
+    };
+    let mut help_text = trf("%@ in progress", &[&title]);
+    if let Some(b) = &op.branch {
+        help_text = format!("{help_text}: {b}");
+    }
+    if let Some((now, all)) = op.step {
+        help_text = format!("{help_text}\n{}", trf("Step %lld of %lld", &[&now, &all]));
+    }
+    match w.conflicts {
+        0 => {}
+        1 => help_text = format!("{help_text}\n{}", tr("1 file with a conflict")),
+        n => help_text = format!("{help_text}\n{}", trf("%lld files with conflicts", &[&n])),
+    }
+    Some((short, format!("{help_text}\n{}", tr("Double-click to open the worktree and continue there."))))
+}
+
+/// The chip of in_progress_texts: tinted like a conflict while one is open.
+fn in_progress_chip(id: SharedString, short: String, help_text: String, conflicts: usize, p: &Palette) -> Stateful<Div> {
+    let tint = if conflicts > 0 { p.conflicted } else { p.modified };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.))
+        .h(px(16.))
+        .px(px(5.))
+        .rounded(px(4.))
+        .bg(alpha(tint, 0.16))
+        .child(icon(if conflicts > 0 { "triangle-alert" } else { "git-commit-horizontal" }, 11., p.readable_tint(tint)))
+        .child(text(short, 11., p.readable_tint(tint)).font_weight(FontWeight::MEDIUM))
+        .tooltip(help::help(help_text, p.dark))
 }
 
 /// SidebarStyle and the sidebar List around it, measured on git-cowork:
@@ -2687,6 +2746,7 @@ impl HistoryView {
                     let wt = self.repo.worktrees.iter().find(|w| w.path == path);
                     let (ahead, behind) = wt.map(|w| (w.ahead, w.behind)).unwrap_or((0, 0));
                     let (locked, prunable) = wt.map(|w| (w.is_locked, w.is_prunable)).unwrap_or((false, false));
+                    let progress = wt.and_then(|w| Some((w.conflicts, in_progress_texts(w)?)));
                     let shown_path = path.display().to_string();
                     let row_help = match &folder {
                         Some(f) => format!("{branch}\n{f} — {shown_path}"),
@@ -2704,6 +2764,9 @@ impl HistoryView {
                         }
                         if dirty > 0 {
                             w += 6. + (text_width(&dirty.to_string(), 10., FontWeight::SEMIBOLD, window) + 8.).max(16.);
+                        }
+                        if let Some((_, (short, _))) = &progress {
+                            w += 6. + 5. + 11. + 3. + text_width(short, 11., FontWeight::MEDIUM, window) + 5.;
                         }
                         if ahead > 0 || behind > 0 {
                             w += 6. + text_width("↑0 ↓0", 11., FontWeight::NORMAL, window);
@@ -2756,7 +2819,7 @@ impl HistoryView {
                     .tooltip(help::help(row_help, p.dark))
                     // SidebarWorktreeRow: the current one's dot in the chevron column.
                     .child(side_chevron(current.then(|| div().size(px(6.)).rounded_full().bg(p.accent))))
-                    .child(side_icon(icon(if wt.is_some_and(|w| w.branch.is_none()) { "circle-dot" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary })))
+                    .child(side_icon(icon(if wt.is_some_and(|w| w.branch_name().is_none()) { "circle-dot" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary })))
                     .child(
                         text(branch, 13., p.text)
                             .when(current, |t| t.font_weight(FontWeight::SEMIBOLD))
@@ -2796,6 +2859,9 @@ impl HistoryView {
                                 .child(icon("lock", 12., p.tertiary))
                                 .tooltip(help::help(tr("Locked"), p.dark)),
                         )
+                    })
+                    .when_some(progress, |d, (conflicts, (short, help_text))| {
+                        d.child(in_progress_chip(SharedString::from(format!("side-op-{shown_path}")), short, help_text, conflicts, &p))
                     })
                     .children(ci)
                     .when(dirty > 0, |d| {
@@ -3826,9 +3892,12 @@ impl HistoryView {
                 .min_w_0()
                 .whitespace_nowrap()
                 .child(text("// WIP", 12., primary).italic())
-                .child(count(git_cowork_core::status::FileStatus::Modified, w.changes))
+                .when(w.changes > 0, |d| d.child(count(git_cowork_core::status::FileStatus::Modified, w.changes)))
                 .when_some(w.branch.clone(), |d, b| {
                     d.child(div().flex().gap(px(4.)).child(text("on", 11., secondary)).child(text(b, 11., primary)))
+                })
+                .when_some(other.and_then(|i| self.repo.worktrees.get(i)).and_then(|wt| Some((wt.conflicts, in_progress_texts(wt)?))), |d, (conflicts, (short, help_text))| {
+                    d.child(in_progress_chip(SharedString::from(format!("wip-op-{ix}")), short, help_text, conflicts, p))
                 })
                 .into_any_element(),
         };

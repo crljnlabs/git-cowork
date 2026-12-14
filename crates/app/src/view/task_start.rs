@@ -136,7 +136,7 @@ impl HistoryView {
 
     pub(super) fn start_task_here_then(&mut self, id: String, done: Option<StartDone>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.start_branch(&id, cx) else { return finish(done, false, self, window, cx) };
-        if let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(name.as_str()) && w.path != self.repo.path) {
+        if let Some(wt) = self.repo.worktrees.iter().find(|w| w.holds(name.as_str()) && w.path != self.repo.path) {
             let path = wt.path.clone();
             // Saved first: this window shows the other worktree next.
             self.mark_started(&id, &name, cx);
@@ -173,7 +173,7 @@ impl HistoryView {
     pub(super) fn start_task_in_worktree_then(&mut self, id: String, done: Option<StartDone>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.cowork.task(&id).cloned() else { return finish(done, false, self, window, cx) };
         if let Some(b) = git_cowork_core::names::linked_branch(&t)
-            && let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(b))
+            && let Some(wt) = self.repo.worktrees.iter().find(|w| w.holds(b))
         {
             let path = wt.path.clone();
             self.open_in_tab(path, cx);
@@ -183,7 +183,7 @@ impl HistoryView {
         let mut path = refs::suggest_worktree_path(&self.main_worktree(), &name);
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if let Some(existing) = self.repo.worktrees.iter().find(|w| real(&w.path) == real(Path::new(&path))) {
-            let on = existing.branch.clone().unwrap_or_else(|| "detached".into());
+            let on = existing.branch_name().map(str::to_string).unwrap_or_else(|| "detached".into());
             self.inform(tr("That worktree already exists").to_string(), trf("%@ is already a worktree, on %@. Open it, or remove it first.", &[&path, &on]), cx);
             return finish(done, false, self, window, cx);
         }
