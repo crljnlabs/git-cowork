@@ -490,7 +490,7 @@ impl HistoryView {
             let p = wt.path.clone();
             let plan = cx.background_executor().spawn(async move { RemovalPlan::look(&p, counted) }).await;
             this.update(cx, |this, cx| {
-                let b = wt.branch.clone().unwrap_or_default();
+                let b = wt.branch_name().map(str::to_string).unwrap_or_default();
                 let mut message = if plan.changes {
                     trf("It has uncommitted changes. They will be lost. The branch %@ stays.", &[&b])
                 } else {
@@ -945,7 +945,7 @@ impl HistoryView {
 
     /// The worktree's branch: pull request page, "Copy Path", branch page.
     fn worktree_link_section(&self, path: &Path) -> Vec<MenuItem> {
-        let branch = self.repo.worktrees.iter().find(|w| w.path == path).and_then(|w| w.branch.clone());
+        let branch = self.repo.worktrees.iter().find(|w| w.path == path).and_then(|w| w.branch_name().map(str::to_string));
         let mut v = branch.as_deref().map(|b| self.pull_link_items(b, None)).unwrap_or_default();
         v.push(copy_item(tr("Copy Path"), path.to_string_lossy().into_owned()));
         v.extend(branch.as_deref().map(|b| self.branch_link_items(b, None)).unwrap_or_default());

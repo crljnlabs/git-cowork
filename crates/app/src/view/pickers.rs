@@ -105,7 +105,7 @@ impl HistoryView {
 
     /// "folder — branch", or just the folder when it is named like its branch.
     fn worktree_label(&self, w: &git_cowork_core::git::Worktree) -> String {
-        let b = w.branch.clone().unwrap_or_else(|| "detached".into());
+        let b = w.branch_name().map(str::to_string).unwrap_or_else(|| "detached".into());
         let n = self.worktree_name(w);
         if n == b { n } else { format!("{n} — {b}") }
     }

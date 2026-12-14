@@ -1340,7 +1340,7 @@ impl HistoryView {
         let Some(w) = self.repo.worktrees.get(wt) else { return div().into_any_element() };
         let path = w.path.clone();
         let status = self.wt_status.get(&path);
-        let name = w.branch.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let name = w.branch_name().map(str::to_string).unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let dirty = status.is_some_and(|s| !s.is_clean());
         let header = div()
             .flex()
