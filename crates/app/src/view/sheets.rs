@@ -114,7 +114,7 @@ impl HistoryView {
 
     fn free_branches(&self) -> Vec<String> {
         let mut v: Vec<String> =
-            self.repo.locals.iter().filter(|b| !self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(b.as_str()))).cloned().collect();
+            self.repo.locals.iter().filter(|b| !self.repo.worktrees.iter().any(|w| w.holds(b.as_str()))).cloned().collect();
         v.sort_by(|a, b| git_cowork_core::git::natural_cmp(a, b));
         v
     }

@@ -160,7 +160,7 @@ impl HistoryView {
     /// linked one.
     fn branch_item(&self, name: &str, label: String) -> MenuItem {
         let n = name.to_string();
-        if let Some(w) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(name) && w.path != self.repo.path) {
+        if let Some(w) = self.repo.worktrees.iter().find(|w| w.holds(name) && w.path != self.repo.path) {
             let folder = self.worktree_name(w);
             let help = trf("Checked out in worktree %@", &[&w.path.to_string_lossy()]);
             return MenuItem::new(trf("%@ — in %@", &[&label, &folder]), move |this, window, cx| this.checkout_local(n, window, cx)).help(help);

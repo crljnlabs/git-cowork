@@ -67,12 +67,12 @@ impl HistoryView {
 
     /// Another worktree that has `branch` checked out.
     fn other_worktree(&self, branch: &str) -> Option<PathBuf> {
-        self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && w.path != self.repo.path).map(|w| w.path.clone())
+        self.repo.worktrees.iter().find(|w| w.holds(branch) && w.path != self.repo.path).map(|w| w.path.clone())
     }
 
     /// The worktree other than this tab's that has `branch` checked out.
     fn other_worktree_entry(&self, branch: &str) -> Option<&git_cowork_core::git::Worktree> {
-        self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && w.path != self.repo.path)
+        self.repo.worktrees.iter().find(|w| w.holds(branch) && w.path != self.repo.path)
     }
 
     fn current(&self) -> String {
@@ -109,7 +109,12 @@ impl HistoryView {
     /// for it: a double-click on origin/main only switched to main there).
     fn checkout_branch(&mut self, local: String, remote_ref: Option<String>, pull: bool, window: &mut Window, cx: &mut Context<Self>) {
         let pull_from = remote_ref.clone().filter(|_| pull);
-        match (worktree_checkout::resolve(&local, &self.repo.path, &self.repo.worktrees), pull_from) {
+        let resolved = worktree_checkout::resolve(&local, &self.repo.path, &self.repo.worktrees);
+        // A worktree in the middle of a rebase (or merge) only opens: a pull
+        // there would act on the half-done state.
+        let busy = |p: &PathBuf| self.repo.worktrees.iter().any(|w| &w.path == p && w.in_progress.is_some());
+        let pull_from = pull_from.filter(|_| !matches!(&resolved, WorktreeCheckout::Open(h) if busy(h)));
+        match (resolved, pull_from) {
             (WorktreeCheckout::Here, _) => self.checkout_here(local, remote_ref, pull, window, cx),
             (WorktreeCheckout::Open(holder), Some(r)) => self.catch_up_elsewhere(holder, false, r, local, window, cx),
             (WorktreeCheckout::Open(holder), None) => self.open_worktree_here(holder, cx),
@@ -250,7 +255,7 @@ impl HistoryView {
         }
         // RepoModel.refuseIfCheckedOutElsewhere: git won't move a branch
         // that another worktree has checked out.
-        if let Some(wt) = self.repo.worktrees.iter().find(|w| w.branch.as_deref() == Some(local.as_str()) && w.path != self.repo.path) {
+        if let Some(wt) = self.repo.worktrees.iter().find(|w| w.holds(local.as_str()) && w.path != self.repo.path) {
             let path = wt.path.display().to_string();
             self.inform(
                 trf("%@ is checked out in another worktree", &[&local]),
@@ -1011,7 +1016,7 @@ impl HistoryView {
         let mut create = vec![MenuItem::new(trf("New Branch from %@…", &[&name]), move |this, window, cx| {
             this.open_sheet(SheetKind::NewBranch { from: a.clone(), label: a }, window, cx)
         })];
-        if !self.repo.worktrees.iter().any(|w| w.branch.as_deref() == Some(name.as_str())) {
+        if !self.repo.worktrees.iter().any(|w| w.holds(name.as_str())) {
             create.push(MenuItem::new(tr("Create Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(b) }, window, cx)));
         }
         let mut copy = vec![copy_item(tr("Copy Name"), n())];

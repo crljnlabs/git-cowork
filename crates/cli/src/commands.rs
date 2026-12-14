@@ -371,7 +371,7 @@ impl Commands {
         let worktree_path = self.args.value("worktree-path");
         let wants_worktree = self.args.flag("worktree") || worktree_path.is_some();
 
-        let existing = state.worktrees.iter().find(|w| w.branch.as_deref() == Some(name.as_str()));
+        let existing = state.worktrees.iter().find(|w| w.holds(name.as_str()));
         let path: Option<String> = if let (true, Some(w)) = (wants_worktree, existing) {
             // Already has its own worktree: reuse it, like the app.
             Some(w.path.to_string_lossy().into_owned())
