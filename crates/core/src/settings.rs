@@ -38,7 +38,7 @@ pub struct Settings {
     pub cowork_auto_sync: bool,
     /// `git fetch --all --prune` every 5 minutes while the app is in front.
     pub auto_fetch: bool,
-    /// Ask GitHub for a newer release once a day (Prefs.checkForUpdates).
+    /// Ask GitHub for a newer release every half hour (Prefs.checkForUpdates).
     pub check_updates: bool,
     /// Changed files as paths or a tree, and their order (FileViewControls;
     /// shared by every file list, like the Mac's inspector.fileView/fileSort).

@@ -1,5 +1,5 @@
-//! Updater.swift and UpdateBadge.swift: asks GitHub once a day for a newer
-//! release. The status bar then shows "Update to 0.2.0", whose panel
+//! Updater.swift and UpdateBadge.swift: asks GitHub every half hour for a
+//! newer release (the Swift app: once a day). The status bar then shows "Update to 0.2.0", whose panel
 //! gives the command that installs it (update_check::update_way); Check for
 //! Updates… in the repository menu asks at once. Only the check talks to
 //! the network: one unauthenticated request to api.github.com, nothing
@@ -56,8 +56,11 @@ impl Updater {
         self.current.is_some() && self.way != UpdateWay::Development
     }
 
-    /// Updater.startAutomaticChecks: 15 s after launch, then every hour it
-    /// checks if the last check is a day old and the setting is on.
+    /// Updater.startAutomaticChecks: 15 s after launch, then every
+    /// CHECK_EVERY it checks if the last check is that old and the setting
+    /// is on. The Swift app checked once a day; the user wants a new release
+    /// to show within the half hour (two requests an hour stay far below
+    /// GitHub's 60 an hour without sign-in).
     pub fn start_automatic_checks(cx: &mut App) {
         // Throwaway runs (snapshots, tests) stay off the network.
         if std::env::var_os("GIT_COWORK_NO_RECENT").is_some() {
@@ -76,12 +79,12 @@ impl Updater {
                     // While the first-launch setup is open, its answer to
                     // "Check for updates automatically" isn't in yet.
                     let asking = cx.update(|cx| super::settings_window::onboarding_open(cx));
-                    if !asking && git_cowork_core::settings::current().check_updates && now().saturating_sub(last_check()) > 24 * 3600 {
+                    if !asking && git_cowork_core::settings::current().check_updates && now().saturating_sub(last_check()) >= CHECK_EVERY.as_secs() - 60 {
                         let check = cx.update(|cx| Updater::check(&this, cx));
                         check.await;
                     }
                     // While the setup is open, look again in a minute.
-                    cx.background_executor().timer(Duration::from_secs(if asking { 60 } else { 3600 })).await;
+                    cx.background_executor().timer(if asking { Duration::from_secs(60) } else { CHECK_EVERY }).await;
                 }
             }
         });
@@ -179,6 +182,9 @@ fn way() -> UpdateWay {
     }
     update_check::update_way(&install)
 }
+
+/// How often the automatic check asks GitHub.
+const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
