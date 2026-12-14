@@ -539,12 +539,14 @@ pub struct WorktreeInfo {
     pub detached_at: Option<String>,
     /// Files with conflicts.
     pub conflicts: usize,
+    /// A rebase or another operation stopped in it (status_of reads it).
+    pub in_progress: Option<crate::status::InProgress>,
 }
 
 impl WorktreeInfo {
     pub fn from_status(st: &crate::status::WorkingStatus) -> Self {
         let detached_at = if st.branch.is_none() { st.head_oid.as_ref().map(|o| o.chars().take(7).collect()) } else { None };
-        WorktreeInfo { changes: st.change_count(), ahead: st.ahead, behind: st.behind, branch: st.branch.clone(), detached_at, conflicts: st.conflicted.len() }
+        WorktreeInfo { changes: st.change_count(), ahead: st.ahead, behind: st.behind, branch: st.branch.clone(), detached_at, conflicts: st.conflicted.len(), in_progress: None }
     }
 }
 
@@ -572,7 +574,7 @@ pub fn parse_unpushed(out: &str) -> Vec<(String, usize)> {
 /// status` (no network: ahead/behind as of the last fetch); None when git fails.
 pub fn status_of(path: &str) -> Option<WorktreeInfo> {
     let out = crate::run::execute(Path::new(path), &["--no-optional-locks", "status", "--porcelain=v2", "-z", "--branch"], None);
-    out.ok().then(|| WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out.text())))
+    out.ok().then(|| WorktreeInfo { in_progress: crate::status::InProgress::read(Path::new(path)), ..WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out.text())) })
 }
 
 /// A repository's local branches with commits to push.
@@ -680,7 +682,7 @@ mod tests {
     #[test]
     fn worktree_info_from_status() {
         let out = ["# branch.oid abc", "# branch.head main", "# branch.upstream origin/main", "# branch.ab +2 -1", "1 MM N... 100644 100644 100644 h1 h2 a.swift", "? new.txt", ""].join("\0");
-        assert_eq!(WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out)), WorktreeInfo { changes: 2, ahead: 2, behind: 1, branch: Some("main".into()), detached_at: None, conflicts: 0 });
+        assert_eq!(WorktreeInfo::from_status(&crate::status::WorkingStatus::parse(&out)), WorktreeInfo { changes: 2, ahead: 2, behind: 1, branch: Some("main".into()), detached_at: None, conflicts: 0, in_progress: None });
         assert_eq!(
             WorktreeInfo::from_status(&crate::status::WorkingStatus::parse("# branch.oid abc\0# branch.head main\0")),
             WorktreeInfo { branch: Some("main".into()), ..Default::default() }

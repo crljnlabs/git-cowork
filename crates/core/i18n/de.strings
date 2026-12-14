@@ -376,3 +376,9 @@
 "In conflict" = "Konflikt";
 "This repository is a submodule of it. Double-click to go back." = "Dieses Repository ist ein Submodul davon. Doppelklick geht zurück.";
 "contains this one" = "enthält dieses";
+
+/* Linux: another worktree in the middle of a rebase, merge, cherry-pick or revert. */
+"Step %lld of %lld" = "Schritt %lld von %lld";
+"1 file with a conflict" = "1 Datei mit Konflikt";
+"%lld files with conflicts" = "%lld Dateien mit Konflikten";
+"Double-click to open the worktree and continue there." = "Doppelklick öffnet den Worktree; dort geht es weiter.";
