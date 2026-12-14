@@ -155,6 +155,79 @@ impl RepoOperation {
     }
 }
 
+/// What a worktree is in the middle of, read from its git dir like
+/// RepoOperation::detect: the operation, the branch a rebase is rebuilding
+/// and how far it got. During a rebase the worktree is on a detached HEAD,
+/// so `git worktree list` names no branch, yet git keeps that branch for it:
+/// no other worktree can check it out until the rebase ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InProgress {
+    pub operation: RepoOperation,
+    /// The branch being rebased (None for a rebase of a detached HEAD and
+    /// for the other operations, which stay on their branch).
+    pub branch: Option<String>,
+    /// Rebase steps: the one stopped at, and all of them.
+    pub step: Option<(usize, usize)>,
+}
+
+impl InProgress {
+    pub fn read(root: &Path) -> Option<InProgress> {
+        Self::read_dir(&git_dir(root)?)
+    }
+
+    /// From the worktree's git dir itself (rebase-merge for the merge
+    /// backend, rebase-apply for `git am`-style rebases).
+    pub fn read_dir(dir: &Path) -> Option<InProgress> {
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok().map(|s| s.trim().to_string());
+        let number = |name: &str| read(name).and_then(|s| s.parse::<usize>().ok());
+        for (folder, now, all) in [("rebase-merge", "msgnum", "end"), ("rebase-apply", "next", "last")] {
+            if dir.join(folder).is_dir() {
+                let branch = read(&format!("{folder}/head-name")).and_then(|h| h.strip_prefix("refs/heads/").map(str::to_string));
+                let step = number(&format!("{folder}/{now}")).zip(number(&format!("{folder}/{all}"))).filter(|(_, all)| *all > 0);
+                return Some(InProgress { operation: RepoOperation::Rebase, branch, step });
+            }
+        }
+        let operation = [("MERGE_HEAD", RepoOperation::Merge), ("CHERRY_PICK_HEAD", RepoOperation::CherryPick), ("REVERT_HEAD", RepoOperation::Revert)]
+            .into_iter()
+            .find(|(f, _)| dir.join(f).exists())?
+            .1;
+        Some(InProgress { operation, branch: None, step: None })
+    }
+}
+
+/// The repository's git dir shared by all worktrees: a linked worktree's
+/// git dir names it in its `commondir` file.
+pub fn common_dir(root: &Path) -> Option<std::path::PathBuf> {
+    let dir = git_dir(root)?;
+    Some(match std::fs::read_to_string(dir.join("commondir")) {
+        Ok(text) => {
+            let p = Path::new(text.trim());
+            if p.is_absolute() { p.to_path_buf() } else { dir.join(p) }
+        }
+        Err(_) => dir,
+    })
+}
+
+/// The commits of every worktree on a detached HEAD, read from the HEAD
+/// files without running git. A stopped rebase writes its new commits only
+/// there, so the history shows them with these.
+pub fn detached_heads(root: &Path) -> Vec<String> {
+    let Some(common) = common_dir(root) else { return Vec::new() };
+    let mut dirs = vec![common.clone()];
+    if let Ok(entries) = std::fs::read_dir(common.join("worktrees")) {
+        dirs.extend(entries.flatten().map(|e| e.path()));
+    }
+    let mut out: Vec<String> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_to_string(d.join("HEAD")).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The worktree's own git dir without running git: `.git` itself, or the
 /// `gitdir:` a linked worktree's `.git` file points to.
 pub fn git_dir(root: &Path) -> Option<std::path::PathBuf> {
@@ -564,6 +637,54 @@ mod tests {
         sh(&dir, &["config", "user.email", "t@x"]);
         sh(&dir, &["config", "commit.gpgsign", "false"]);
         TempRepo(dir)
+    }
+
+    /// A rebase stopped in a linked worktree, seen from the main checkout:
+    /// the worktree's branch, its step, its conflict, and the new commit
+    /// that so far exists only as that worktree's detached HEAD.
+    #[test]
+    fn a_rebase_stopped_in_another_worktree() {
+        let r = temp_repo();
+        let f = r.0.join("a.txt");
+        std::fs::write(&f, "base\n").unwrap();
+        sh(&r.0, &["add", "."]);
+        sh(&r.0, &["commit", "-qm", "base"]);
+        sh(&r.0, &["branch", "feature"]);
+        std::fs::write(&f, "main\n").unwrap();
+        sh(&r.0, &["commit", "-qam", "main"]);
+        let wt = r.0.with_extension("rebase-wt");
+        let _ = std::fs::remove_dir_all(&wt);
+        sh(&r.0, &["worktree", "add", "-q", wt.to_str().unwrap(), "feature"]);
+        std::fs::write(wt.join("c.txt"), "c\n").unwrap();
+        sh(&wt, &["add", "."]);
+        sh(&wt, &["commit", "-qm", "feature one"]);
+        std::fs::write(wt.join("a.txt"), "feature\n").unwrap();
+        sh(&wt, &["commit", "-qam", "feature two"]);
+        assert_eq!(InProgress::read(&wt), None);
+        // Stops at the second commit: the first is already rebuilt.
+        let stopped = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "rebase", "main"])
+            .current_dir(&wt)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(!stopped.status.success());
+        assert_eq!(InProgress::read(&wt), Some(InProgress { operation: RepoOperation::Rebase, branch: Some("feature".into()), step: Some((2, 2)) }));
+        assert_eq!(InProgress::read(&r.0), None);
+
+        let head = crate::run::text(&wt, &["rev-parse", "HEAD"]).trim().to_string();
+        assert!(detached_heads(&r.0).contains(&head));
+        assert_eq!(detached_heads(&r.0), detached_heads(&wt));
+
+        let repo = crate::git::Repo::load(&r.0, 100);
+        assert!(repo.commits.iter().any(|c| c.id == head), "the rebuilt commit is in the history");
+        let w = repo.worktrees.iter().find(|w| !w.is_main).unwrap();
+        assert_eq!((w.branch.as_deref(), w.branch_label().as_str(), w.conflicts), (None, "feature", 1));
+        assert!(w.holds("feature") && !w.holds("main"));
+        // The feature badge (still on the old tip) is a worktree's.
+        assert!(repo.commits.iter().flat_map(|c| &c.badges).any(|b| b.name == "feature" && b.worktree));
+        let _ = std::fs::remove_dir_all(&wt);
     }
 
     /// A conflicting merge, in the main checkout and in a linked worktree
