@@ -382,3 +382,7 @@
 "1 file with a conflict" = "1 Datei mit Konflikt";
 "%lld files with conflicts" = "%lld Dateien mit Konflikten";
 "Double-click to open the worktree and continue there." = "Doppelklick öffnet den Worktree; dort geht es weiter.";
+
+/* Linux: a branch's worktree, from the branch's menu. */
+"Open Worktree in Terminal" = "Worktree im Terminal öffnen";
+"Copy Worktree Path" = "Worktree-Pfad kopieren";

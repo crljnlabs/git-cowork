@@ -31,6 +31,8 @@ struct BranchSections {
     integrate: Vec<MenuItem>,
     collaborate: Vec<MenuItem>,
     copy: Vec<MenuItem>,
+    /// The branch's page on the host, apart from what only copies.
+    browse: Vec<MenuItem>,
     remove: Vec<MenuItem>,
 }
 
@@ -73,6 +75,25 @@ impl HistoryView {
     /// The worktree other than this tab's that has `branch` checked out.
     fn other_worktree_entry(&self, branch: &str) -> Option<&git_cowork_core::git::Worktree> {
         self.repo.worktrees.iter().find(|w| w.holds(branch) && w.path != self.repo.path)
+    }
+
+    /// The folder for a branch's "Open Worktree in Terminal" and "Copy
+    /// Worktree Path": the worktree that has it checked out, this tab's too.
+    /// None in a repository without linked worktrees, and for a bare one.
+    fn worktree_folder(&self, branch: &str) -> Option<PathBuf> {
+        if self.repo.worktrees.len() < 2 {
+            return None;
+        }
+        self.repo.worktrees.iter().find(|w| w.holds(branch) && !w.is_bare).map(|w| w.path.clone())
+    }
+
+    fn worktree_terminal_item(&self, branch: &str) -> Option<MenuItem> {
+        let path = self.worktree_folder(branch)?;
+        Some(MenuItem::new(tr("Open Worktree in Terminal"), move |this, _, cx| this.open_terminal_in(&path, cx)))
+    }
+
+    fn worktree_path_item(&self, branch: &str) -> Option<MenuItem> {
+        self.worktree_folder(branch).map(|p| copy_item(tr("Copy Worktree Path"), p.to_string_lossy().into_owned()))
     }
 
     fn current(&self) -> String {
@@ -715,6 +736,7 @@ impl HistoryView {
                 s.branch.push(MenuItem::new(trf("Open Worktree for %@", &[&name]), move |this, _, cx| this.open_worktree_here(p2, cx)));
                 let p3 = path.clone();
                 s.branch.push(MenuItem::new(trf("Open Worktree for %@ in New Tab", &[&name]), move |this, _, cx| this.open_in_tab(p3, cx)));
+                s.branch.extend(self.worktree_terminal_item(&name));
                 if !self.repo.worktrees.iter().any(|w| w.path == *path && w.is_main) {
                     let p4 = path.clone();
                     s.remove.push(MenuItem::new(trf("Remove Worktree for %@…", &[&name]), move |this, _, cx| this.remove_worktree(p4, cx)));
@@ -743,6 +765,9 @@ impl HistoryView {
             }
             let n = name.clone();
             s.branch.push(MenuItem::new(trf("Rename %@…", &[&name]), move |this, window, cx| this.open_sheet(SheetKind::RenameBranch(n), window, cx)));
+            if elsewhere.is_none() {
+                s.branch.extend(self.worktree_terminal_item(&name));
+            }
         } else if let Some(r) = &remote_ref {
             if self.repo.locals.contains(&short_name) {
                 let other = short_name.clone();
@@ -779,8 +804,12 @@ impl HistoryView {
         let on_server = remote_ref.is_some() || (local && info.upstream.is_some() && !info.upstream_gone);
         if on_server && let Some(l) = self.links(None) {
             s.copy.push(super::links::copy_link_item(tr("Copy Link to Branch").into(), l.branch_url(&short_name)));
+            s.browse.extend(self.branch_link_items(&short_name, None));
         }
         s.copy.extend(self.copy_pull_items(&short_name));
+        if local {
+            s.copy.extend(self.worktree_path_item(&short_name));
+        }
         // Not for the checked-out branch or one in a linked worktree (that
         // one has Remove Worktree); one in the main worktree is let go of there first.
         use branch::LocalBranchRemoval as Removal;
@@ -851,13 +880,14 @@ impl HistoryView {
             },
         ];
         let mut copy = vec![copy_item(tr("Copy SHA"), sha.clone()), copy_item(tr("Copy Message"), c.subject.clone())];
+        let mut browse = vec![];
         // A release for each tag here (in the app when signed in, else on the
         // host's page); without a tag, one with a new tag.
         let mut releases = vec![];
         let can_release = self.host_menu.can_create;
         if let Some(l) = self.links(None) {
             copy.push(super::links::copy_link_item(tr("Copy Link to Commit").into(), l.commit_url(&sha)));
-            copy.push(super::links::browse_item(trf("Open Commit on %@", &[&l.host]), l.commit_url(&sha)));
+            browse.push(super::links::browse_item(trf("Open Commit on %@", &[&l.host]), l.commit_url(&sha)));
             let mut tags: Vec<&str> = c.badges.iter().filter(|b| b.tag).map(|b| b.name.as_str()).collect();
             tags.sort();
             for t in &tags {
@@ -881,18 +911,20 @@ impl HistoryView {
             int.extend(integrate);
             let mut cp = b.copy;
             cp.extend(copy);
+            let mut br = b.browse;
+            br.extend(browse);
             let mut collab = b.collaborate;
             collab.extend(releases);
-            return sections(vec![b.branch, int, collab, compare, create, history, cp, b.remove]);
+            return sections(vec![b.branch, int, collab, compare, create, history, cp, br, b.remove]);
         }
         let subs = branches
             .iter()
             .map(|badge| {
                 let b = self.branch_sections(&c, &badge.name, badge.local, badge.remote);
-                MenuItem::Submenu { title: badge.name.clone(), items: sections(vec![b.branch, b.integrate, b.collaborate, b.copy, b.remove]) }
+                MenuItem::Submenu { title: badge.name.clone(), items: sections(vec![b.branch, b.integrate, b.collaborate, b.copy, b.browse, b.remove]) }
             })
             .collect();
-        sections(vec![subs, integrate, releases, compare, create, history, copy])
+        sections(vec![subs, integrate, releases, compare, create, history, copy, browse])
     }
 
     /// The menu for list row `ix`.
@@ -938,16 +970,16 @@ impl HistoryView {
                     let _ = external::open(&p5.to_string_lossy());
                 }),
             ],
+            vec![copy_item(tr("Copy Path"), path.to_string_lossy().into_owned())],
             self.worktree_link_section(&path),
             remove,
         ])
     }
 
-    /// The worktree's branch: pull request page, "Copy Path", branch page.
+    /// The worktree's branch on the host: pull request page, branch page.
     fn worktree_link_section(&self, path: &Path) -> Vec<MenuItem> {
         let branch = self.repo.worktrees.iter().find(|w| w.path == path).and_then(|w| w.branch_name().map(str::to_string));
         let mut v = branch.as_deref().map(|b| self.pull_link_items(b, None)).unwrap_or_default();
-        v.push(copy_item(tr("Copy Path"), path.to_string_lossy().into_owned()));
         v.extend(branch.as_deref().map(|b| self.branch_link_items(b, None)).unwrap_or_default());
         v
     }
@@ -982,6 +1014,7 @@ impl HistoryView {
             let (p1, p2) = (path.clone(), path.clone());
             first.push(MenuItem::new(tr("Open Worktree"), move |this, _, cx| this.open_worktree_here(p1, cx)));
             first.push(MenuItem::new(tr("Open Worktree in New Tab"), move |this, _, cx| this.open_in_tab(p2, cx)));
+            first.extend(self.worktree_terminal_item(&name));
             let n1 = n();
             first.push(MenuItem::new(tr("Push"), move |this, window, cx| this.push_branch(n1, window, cx)));
         } else if !is_head {
@@ -999,6 +1032,9 @@ impl HistoryView {
         }
         let n4 = n();
         first.push(MenuItem::new(tr("Rename…"), move |this, window, cx| this.open_sheet(SheetKind::RenameBranch(n4), window, cx)));
+        if other.is_none() {
+            first.extend(self.worktree_terminal_item(&name));
+        }
         let mut integrate = vec![];
         if !is_head {
             let (a, b) = (n(), n());
@@ -1020,7 +1056,8 @@ impl HistoryView {
             create.push(MenuItem::new(tr("Create Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(b) }, window, cx)));
         }
         let mut copy = vec![copy_item(tr("Copy Name"), n())];
-        copy.extend(self.branch_link_items(&name, upstream_remote.as_deref()));
+        copy.extend(self.worktree_path_item(&name));
+        let browse = self.branch_link_items(&name, upstream_remote.as_deref());
         let mut remove = vec![];
         if let Some(path) = other {
             let main = self.repo.worktrees.iter().any(|w| w.path == path && w.is_main);
@@ -1040,7 +1077,7 @@ impl HistoryView {
             remove.push(MenuItem::new(tr("Delete…"), move |this, _, cx| this.delete_local_branch(n5, None, cx)));
         }
         let compare = self.compare_items(super::compare::Side::branch(&name));
-        sections(vec![first, integrate, collab, compare, create, copy, remove])
+        sections(vec![first, integrate, collab, compare, create, copy, browse, remove])
     }
 
     pub(super) fn sidebar_remote_branch_menu(&self, full: String) -> Vec<MenuItem> {
@@ -1057,8 +1094,8 @@ impl HistoryView {
         let (a, b, c, d, e) = (f(), f(), f(), f(), f());
         let mut collab = self.pull_link_items(&local, Some(&remote));
         collab.extend(self.branch_cowork_items(&local, tr("Request Review…")));
-        let mut copy = vec![copy_item(tr("Copy Name"), f())];
-        copy.extend(self.branch_link_items(&local, Some(&remote)));
+        let copy = vec![copy_item(tr("Copy Name"), f())];
+        let browse = self.branch_link_items(&local, Some(&remote));
         sections(vec![
             first,
             vec![
@@ -1076,6 +1113,7 @@ impl HistoryView {
                 MenuItem::new(tr("Create Worktree…"), move |this, window, cx| this.open_sheet(SheetKind::AddWorktree { base: Some(d) }, window, cx)),
             ],
             copy,
+            browse,
             vec![MenuItem::new(trf("Delete on %@…", &[&remote]), move |this, _, cx| this.delete_remote_branch(e, cx))],
         ])
     }
@@ -1127,6 +1165,7 @@ impl HistoryView {
                     let _ = external::open(&f.to_string_lossy());
                 }),
             ],
+            vec![copy_item(tr("Copy Path"), path.to_string_lossy().into_owned())],
             self.worktree_link_section(&path),
             remove,
         ])
