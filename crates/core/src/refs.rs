@@ -55,16 +55,18 @@ pub fn is_usable_url(url: &str) -> bool {
     !url.is_empty() && !url.starts_with('-') && !url.contains(['\n', '\r'])
 }
 
-/// WorktreePath.suggest: a sibling of the main checkout, "<repo>-<branch>"
-/// ("/src/app" + "feat/x" -> "/src/app-feat-x"). Joined with the separator
-/// the path already uses: git gives Windows paths with "/" (C:/src/app),
-/// and Path::join would add a "\\" to those.
+/// WorktreePath.suggest: "<repo>-<branch>" in a "worktrees" folder next to the
+/// main checkout ("/src/app" + "feat/x" -> "/src/worktrees/app-feat-x"), which
+/// `git worktree add` creates when it's missing. The Mac app puts it right
+/// next to the checkout. Joined with the separator the path already uses: git
+/// gives Windows paths with "/" (C:/src/app), and Path::join would add a "\\"
+/// to those.
 pub fn suggest_worktree_path(main: &Path, branch: &str) -> String {
     let safe = branch.replace('/', "-");
     let name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let parent = main.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
     let sep = if parent.contains('\\') && !parent.contains('/') { '\\' } else { '/' };
-    format!("{}{sep}{name}-{safe}", parent.trim_end_matches(sep))
+    format!("{}{sep}worktrees{sep}{name}-{safe}", parent.trim_end_matches(sep))
 }
 
 /// WorktreePath.unique: `path`, or `path-2`, `path-3` … when that exists.
@@ -84,13 +86,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn suggests_sibling_folder() {
-        assert_eq!(suggest_worktree_path(Path::new("/src/app"), "feat/x"), "/src/app-feat-x");
-        assert_eq!(suggest_worktree_path(Path::new("/app"), "x"), "/app-x");
+    fn suggests_a_worktrees_folder_next_to_the_checkout() {
+        assert_eq!(suggest_worktree_path(Path::new("/src/app"), "feat/x"), "/src/worktrees/app-feat-x");
+        assert_eq!(suggest_worktree_path(Path::new("/app"), "x"), "/worktrees/app-x");
         // Windows, as git writes it, and as Windows does.
-        assert_eq!(suggest_worktree_path(Path::new("C:/src/app"), "x"), "C:/src/app-x");
+        assert_eq!(suggest_worktree_path(Path::new("C:/src/app"), "x"), "C:/src/worktrees/app-x");
         if cfg!(windows) {
-            assert_eq!(suggest_worktree_path(Path::new(r"C:\src\app"), "x"), r"C:\src\app-x");
+            assert_eq!(suggest_worktree_path(Path::new(r"C:\src\app"), "x"), r"C:\src\worktrees\app-x");
         }
     }
 
