@@ -339,7 +339,13 @@ impl HistoryView {
     }
 
     pub(super) fn open_terminal(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = external::open_terminal(&self.repo.path) {
+        let path = self.repo.path.clone();
+        self.open_terminal_in(&path, cx);
+    }
+
+    /// A terminal in `folder`, e.g. another worktree's.
+    pub(super) fn open_terminal_in(&mut self, folder: &std::path::Path, cx: &mut Context<Self>) {
+        if let Err(e) = external::open_terminal(folder) {
             self.inform(tr("Couldn't open a terminal").into(), e, cx);
         }
     }
