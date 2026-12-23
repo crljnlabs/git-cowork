@@ -51,7 +51,11 @@ impl Onboarding {
         let server = cx.new(|cx| InputState::new(window, cx).placeholder("git.example.com"));
         let subs = vec![cx.subscribe_in(&server, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } => this.server_sheet(false, window, cx),
+            // The easier way of the two.
+            InputEvent::PressEnter { .. } => {
+                let browser = this.onboarding.as_ref().is_some_and(|o| o.kind == HostKind::Gitea);
+                this.server_sheet(browser, window, cx)
+            }
             _ => {}
         })];
         Onboarding { step: WELCOME, kind: HostKind::Gitlab, server, _subs: subs }

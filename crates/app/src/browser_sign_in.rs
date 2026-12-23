@@ -169,6 +169,46 @@ mod tests {
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
     }
 
+    /// Run by hand against a real Gitea or Forgejo, or a server that answers
+    /// like one: opens its page, and once you approved there, looks whose
+    /// account it is, renews the token and lists the repositories. Keeps the
+    /// account in the keyring, so give it a home folder of its own with a
+    /// keyring in it.
+    /// GIT_COWORK_TEST_FORGE=git.example.com cargo test -- --ignored a_real_server --nocapture
+    #[test]
+    #[ignore]
+    fn a_real_server_lets_us_in() {
+        use crate::accounts;
+        use git_cowork_core::host::{AuthMethod, HostAccount, HostKind};
+        let Ok(server) = std::env::var("GIT_COWORK_TEST_FORGE") else { return };
+        let s = BrowserSignIn::start(&server).unwrap();
+        println!("{}", s.page);
+        crate::external::open(&s.page).unwrap();
+        let end = Instant::now() + PATIENCE;
+        let answer = loop {
+            match s.answer().unwrap() {
+                Some(a) => break a,
+                None => assert!(Instant::now() < end, "nobody approved"),
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let mut tokens = s.exchange(answer)().unwrap();
+        assert!(tokens.refresh.is_some() && tokens.expires_at.is_some());
+        let name = accounts::username(HostKind::Gitea, &server, &tokens.access).unwrap();
+        let account = HostAccount::new(&server, HostKind::Gitea, &name, AuthMethod::Oauth, None);
+        // As if its hour were over. A second later, as Forgejo's tokens of
+        // the same second are the same.
+        tokens.expires_at = Some(accounts::now());
+        accounts::add(account.clone(), &tokens).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        let fresh = accounts::tokens(&account).unwrap().unwrap();
+        assert!(fresh.access != tokens.access && fresh.refresh != tokens.refresh, "not renewed");
+        let repos = accounts::repos(&account).unwrap();
+        println!("{name}: {:?}", repos.iter().map(|r| &r.clone_url).collect::<Vec<_>>());
+        accounts::sign_out(&account).unwrap();
+        assert!(accounts::tokens(&account).unwrap().is_none());
+    }
+
     #[test]
     fn a_no_is_said_without_asking_the_server() {
         let s = BrowserSignIn::start("git.invalid").unwrap();
