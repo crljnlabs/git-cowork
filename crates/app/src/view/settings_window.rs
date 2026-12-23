@@ -3,6 +3,8 @@
 //! Language and the update check aren't ported (updates come
 //! with the package manager). Accounts (AccountsSettings.swift) has browser
 //! sign-in, Add Token and Create SSH Key; no SSH Host Entry (see ssh_keys).
+//! Its page lists only the connections; the ways to add one are in the menu
+//! of New Connection (this app's own; the Mac has a button for each).
 //!
 //! The Mac shows one long form; here the sections are split over tabs
 //! (this app's own, asked for by the user), each page scrolling on its own.
@@ -90,6 +92,8 @@ pub struct SettingsView {
     git_config: git_config::Config,
     git_fields: Vec<(&'static str, Entity<InputState>)>,
     git_error: Option<String>,
+    /// New Connection's menu is open.
+    connect_menu: bool,
     /// Add Access Token, while open.
     token_sheet: Option<TokenSheet>,
     /// Sign In to GitHub/GitLab/Forgejo, while open.
@@ -158,6 +162,26 @@ struct GhSheet {
 }
 
 const KINDS: [HostKind; 3] = [HostKind::Github, HostKind::Gitlab, HostKind::Gitea];
+
+/// A server's icon. GitHub lets others show its logo for "works with
+/// GitHub", but only in plain black or white. GitLab's trademark guidelines
+/// refuse theirs in other programs' interfaces, and a Gitea can't be told
+/// from a Forgejo here: those get a neutral server.
+fn kind_icon(kind: HostKind, size: f32, p: &Palette) -> Svg {
+    match kind {
+        HostKind::Github => super::icon("github", size, if p.dark { white(1., 1.) } else { white(0., 1.) }),
+        HostKind::Gitlab | HostKind::Gitea => super::icon("server", size, p.secondary),
+    }
+}
+
+/// What New Connection offers.
+#[derive(Clone, Copy)]
+enum ConnectWay {
+    Browser(HostKind),
+    Token,
+    /// The GitHub CLI's sign-in, when gh is installed.
+    Gh,
+}
 
 /// Settings › Apps' two fields.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,7 +294,7 @@ impl SettingsView {
             });
         }
         let onboarding = step.map(|_| onboarding::Onboarding::new(window, cx));
-        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
+        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, connect_menu: false, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
         if let Some(step) = step {
             this.go_to_step(step, window, cx);
         }
@@ -620,95 +644,177 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Settings › Accounts: the signed-in accounts and Add Token.
-    fn accounts_card(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+    /// Settings › Accounts: the connections, and New Connection above them.
+    fn connections(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let accounts = accounts::all();
+        let button = super::changes::primary_button("new-connection", tr("New Connection"), Some("plus"), p.accent, p).on_click(cx.listener(|this, _, window, cx| {
+            this.connect_menu = true;
+            // Esc closes it.
+            window.focus(&this.focus, cx);
+            cx.notify();
+        }));
+        let head = div()
+            .flex()
+            .items_center()
+            .px(px(10.))
+            .child(text(tr("Connections"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(div().flex_1())
+            .child(div().relative().child(button).when(self.connect_menu, |d| {
+                // Just under the button, drawn over what follows.
+                let menu = self.connect_menu_card(&accounts, p, cx);
+                d.child(deferred(div().absolute().top(px(28.)).right_0().child(menu)).with_priority(2))
+            }));
         let mut c = card(f);
-        for (i, a) in accounts::all().into_iter().enumerate() {
-            let label = div()
+        if accounts.is_empty() {
+            c = c.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(20.))
+                    .py(px(24.))
+                    .child(text(tr("No connections yet"), 13., p.text))
+                    .child(
+                        div()
+                            .max_w(px(360.))
+                            .text_center()
+                            .child(text(tr("With your account, git-cowork pushes and pulls over HTTPS without asking for a password, and lists your repositories when you clone."), 11., p.secondary).line_height(px(14.))),
+                    ),
+            );
+        }
+        for (i, a) in accounts.iter().enumerate() {
+            if i > 0 {
+                c = c.child(separator(f));
+            }
+            c = c.child(self.connection_row(i, a.clone(), p, cx));
+        }
+        let several = accounts.iter().enumerate().any(|(i, a)| accounts[..i].iter().any(|b| b.host == a.host));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(head)
+            .child(c)
+            .children(self.account_error.clone().map(|e| div().px(px(10.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
+            .when(!accounts.is_empty(), |d| {
+                d.child(note(
+                    if cfg!(windows) {
+                        tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager.")
+                    } else if cfg!(target_os = "macos") {
+                        // The Mac app's own words (AccountsSettings.swift): tokens are in the login Keychain there too.
+                        tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Keychain.")
+                    } else {
+                        tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service).")
+                    },
+                    p,
+                ).py(px(0.)))
+            })
+            .when(several, |d| {
+                d.child(note(
+                    tr("With several accounts on one server, a repository uses the account you pick in its status bar, else the one named in its URL, else the one added first."),
+                    p,
+                ).py(px(0.)))
+            })
+    }
+
+    /// One signed-in account: where, who and how, then Create SSH Key and Sign Out.
+    fn connection_row(&self, i: usize, a: HostAccount, p: &Palette, cx: &mut Context<Self>) -> Div {
+        // A long name or server is cut short, the buttons stay whole.
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(text(a.username.clone(), 13., p.text).truncate())
+            .child(text(
+                format!("{} · {}{}{}", accounts::kind_title(a.kind), a.host, if a.method == host::AuthMethod::GhCli { tr(" · from gh") } else { "" }, if a.ssh_key.is_some() { tr(" · SSH key") } else { "" }),
+                11.,
+                p.secondary,
+            ).truncate());
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .min_h(px(48.))
+            .px(px(10.))
+            .child(kind_icon(a.kind, 18., p))
+            .child(label)
+            .when(a.ssh_key.is_none() && a.can_add_ssh_key(), |d| {
+                let busy = self.creating_key(&a);
+                let a = a.clone();
+                d.when(busy, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Creating key…"), 11., p.secondary)))
+                    .child(super::sheets::push_button("create-key", tr("Create SSH Key…"), false, !busy, p).id(("create-key", i)).flex_none().when(!busy, |b| b.on_click(cx.listener(move |this, _, window, cx| this.open_key_sheet(a.clone(), window, cx)))))
+            })
+            .child(super::sheets::push_button("sign-out", tr("Sign Out"), false, true, p).id(("sign-out", i)).flex_none().on_click(cx.listener(move |this, _, _, cx| this.sign_out(a.clone(), cx))))
+    }
+
+    /// New Connection's menu: with what to connect. Each one opens its sheet.
+    fn connect_menu_card(&self, accounts: &[HostAccount], p: &Palette, cx: &mut Context<Self>) -> Div {
+        let item = |way: ConnectWay, ic: Svg, label: &'static str, detail: Option<(String, bool)>, cx: &mut Context<Self>| {
+            let on = white(1., 1.);
+            div()
+                .id(label)
+                .group("connect")
                 .flex()
-                .flex_col()
-                .child(text(a.username.clone(), 13., p.text))
-                .child(text(
-                    format!("{} · {}{}{}", accounts::kind_title(a.kind), a.host, if a.method == host::AuthMethod::GhCli { tr(" · from gh") } else { "" }, if a.ssh_key.is_some() { tr(" · SSH key") } else { "" }),
-                    11.,
-                    p.secondary,
-                ));
-            c = c
-                .child(
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(p.text)
+                .hover(|s| s.bg(p.accent).text_color(on))
+                .child(ic.group_hover("connect", move |s| s.text_color(on)))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(label).children(detail.map(|(line, linked)| {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(12.))
-                        .min_h(px(44.))
-                        .px(px(10.))
-                        .child(label)
-                        .child(div().flex_1())
-                        .when(a.ssh_key.is_none() && a.can_add_ssh_key(), |d| {
-                            let busy = self.creating_key(&a);
-                            let a = a.clone();
-                            d.when(busy, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Creating key…"), 11., p.secondary)))
-                                .child(super::sheets::push_button("create-key", tr("Create SSH Key…"), false, !busy, p).id(("create-key", i)).when(!busy, |b| b.on_click(cx.listener(move |this, _, window, cx| this.open_key_sheet(a.clone(), window, cx)))))
-                        })
-                        .child(super::sheets::push_button("sign-out", tr("Sign Out"), false, true, p).id(("sign-out", i)).on_click(cx.listener(move |this, _, _, cx| this.sign_out(a.clone(), cx)))),
-                )
-                .child(separator(f));
+                        .gap(px(4.))
+                        .text_size(px(11.))
+                        .text_color(p.secondary)
+                        .group_hover("connect", move |s| s.text_color(on))
+                        .when(linked, |d| d.child(super::icon("check", 11., p.added).group_hover("connect", move |s| s.text_color(on))))
+                        .child(div().flex_1().min_w_0().truncate().child(line))
+                })))
+                .on_click(cx.listener(move |this, _, window, cx| this.connect(way, window, cx)))
+        };
+        let line = || div().mx(px(8.)).my(px(4.)).h(px(1.)).bg(p.separator);
+        // Asked of the account list, not of gh: gh asks each of its hosts.
+        let from_gh: Vec<&str> = accounts.iter().filter(|a| a.method == host::AuthMethod::GhCli).map(|a| a.username.as_str()).collect();
+        let mut menu = div()
+            .flex()
+            .flex_col()
+            .w(px(280.))
+            .p(px(5.))
+            .rounded(px(8.))
+            .bg(p.menu)
+            .border_1()
+            .border_color(p.separator)
+            .shadow_lg()
+            .font_family(theme::FONT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().px(px(8.)).pt(px(3.)).pb(px(2.)).child(text(tr("Sign in with the browser"), 11., p.secondary)));
+        for kind in KINDS {
+            menu = menu.child(item(ConnectWay::Browser(kind), kind_icon(kind, 14., p), accounts::kind_title(kind), None, cx));
         }
-        c.child(
-            div()
-                .flex()
-                .items_center()
-                .min_h(px(40.))
-                .px(px(10.))
-                .gap(px(8.))
-                .child(text(tr("Sign in with the browser"), 13., p.text))
-                .child(div().flex_1())
-                .child(super::sheets::push_button("sign-in-github", "GitHub…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, None, window, cx))))
-                .child(super::sheets::push_button("sign-in-gitlab", "GitLab…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, None, window, cx))))
-                .child(super::sheets::push_button("sign-in-forgejo", "Forgejo…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitea, None, window, cx)))),
-        )
-        .child(separator(f))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .min_h(px(40.))
-                .px(px(10.))
-                .gap(px(8.))
-                .child(text(tr("Access token"), 13., p.text))
-                .child(div().flex_1())
-                .child(super::sheets::push_button("add-token", tr("Add Token…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(HostKind::Github, None, window, cx)))),
-        )
-        .when(self.gh_installed, |c| {
-            c.child(separator(f)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_h(px(40.))
-                    .px(px(10.))
-                    .gap(px(8.))
-                    .child(text(tr("The GitHub CLI (gh) is installed."), 13., p.text))
-                    .child(div().flex_1())
-                    .child(super::sheets::push_button("use-gh", tr("Use gh Login…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_gh_sheet(window, cx)))),
-            )
-        })
-        .children(self.account_error.clone().map(|e| div().px(px(10.)).pb(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))))
-        .child(separator(f))
-        .child(note(
-            if cfg!(windows) {
-                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Windows Credential Manager.")
-            } else if cfg!(target_os = "macos") {
-                // The Mac app's own words (AccountsSettings.swift): tokens are in the login Keychain there too.
-                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in the Keychain.")
-            } else {
-                tr("Used for HTTPS remotes on these servers, and for SSH remotes once you create an SSH key, only by git-cowork. Git in the terminal and other servers keep your own setup. Tokens and key passphrases are kept in your desktop keyring (Secret Service).")
-            },
-            p,
-        ))
-        .child(separator(f))
-        .child(note(
-            tr("With several accounts on one server, a repository uses the account you pick in its status bar, else the one named in its URL, else the one added first."),
-            p,
-        ))
+        // "Add Token…" as the browser sheets name it ("use Add Token instead").
+        menu = menu.child(line()).child(item(ConnectWay::Token, super::icon("key-round", 14., p.secondary), tr("Add Token…"), None, cx));
+        if self.gh_installed {
+            let detail = if from_gh.is_empty() { (tr("Takes over the GitHub CLI's sign-in").to_string(), false) } else { (trf("Connected: %@", &[&from_gh.join(", ")]), true) };
+            menu = menu.child(item(ConnectWay::Gh, super::icon("terminal", 14., p.secondary), tr("Use gh Login…"), Some(detail), cx));
+        }
+        menu
+    }
+
+    fn connect(&mut self, way: ConnectWay, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect_menu = false;
+        match way {
+            ConnectWay::Browser(kind) => self.open_browser_sheet(kind, None, window, cx),
+            ConnectWay::Token => self.open_token_sheet(HostKind::Github, None, window, cx),
+            ConnectWay::Gh => self.open_gh_sheet(window, cx),
+        }
     }
 
     /// gh's sign-ins, each with Add: in Use gh Login and in the setup's GitHub step.
@@ -1181,7 +1287,7 @@ impl Render for SettingsView {
                 super::sheets::push_button("show-setup", tr("Show Again…"), false, true, &p).on_click(move |_, _, cx| open_onboarding(force_dark, 0, cx)),
                 &p,
             ));
-        let accounts_card = self.accounts_card(&f, &p, cx);
+        let connections = self.connections(&f, &p, cx);
         let apps = card(&f)
             .child(row(tr("Editor"), self.app_field(AppField::Editor, &p, cx), &p))
             .child(separator(&f))
@@ -1273,7 +1379,7 @@ impl Render for SettingsView {
         let tab = self.tab;
         let page: Vec<Div> = match tab {
             SettingsTab::General => vec![general, section(tr("Updates"), updates, &p)],
-            SettingsTab::Accounts => vec![accounts_card, section(tr("Self-hosted servers"), servers, &p)],
+            SettingsTab::Accounts => vec![connections, section(tr("Self-hosted servers"), servers, &p)],
             SettingsTab::Apps => vec![apps],
             SettingsTab::Workspaces => vec![workspaces],
             SettingsTab::Cowork => vec![cowork],
@@ -1286,12 +1392,13 @@ impl Render for SettingsView {
                 page
             }
         };
-        // Open suggestions close on a click anywhere else.
-        let backdrop = self.app_menu.is_some().then(|| {
+        // Open suggestions and New Connection's menu close on a click anywhere else.
+        let backdrop = (self.app_menu.is_some() || self.connect_menu).then(|| {
             div().id("app-menu-backdrop").occlude().absolute().top_0().left_0().size_full().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.app_menu = None;
+                    this.connect_menu = false;
                     cx.notify();
                 }),
             )
@@ -1592,7 +1699,7 @@ impl SettingsView {
             // Esc closes an open sheet (SheetScaffold's Cancel).
             .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
                 // In the setup, gh's sign-ins are part of a step: Esc leaves them.
-                if this.app_menu.take().is_some() || this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || (this.onboarding.is_none() && this.gh_sheet.take().is_some()) {
+                if this.app_menu.take().is_some() || std::mem::take(&mut this.connect_menu) || this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || (this.onboarding.is_none() && this.gh_sheet.take().is_some()) {
                     cx.notify();
                 }
             }))
