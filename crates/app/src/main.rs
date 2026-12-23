@@ -15,6 +15,7 @@ mod publish;
 mod accounts;
 mod app_menu;
 mod avatars;
+mod browser_sign_in;
 mod credentials;
 mod ssh_keys;
 mod theme;

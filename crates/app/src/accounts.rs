@@ -132,7 +132,7 @@ pub fn tokens(account: &HostAccount) -> Result<Option<TokenSet>, String> {
     if !needs_refresh(account, &t) {
         return Ok(Some(t));
     }
-    let (Some(refresh), Some(client)) = (t.refresh.clone(), client_id(&account.host)) else { return Ok(Some(t)) };
+    let (Some(refresh), Some(client)) = (t.refresh.clone(), client_id(account.kind, &account.host)) else { return Ok(Some(t)) };
     match refreshed(account.kind, &account.host, &client, &refresh) {
         // A failed save still hands out the new token: the old one is dead
         // once GitLab has used its refresh token.
@@ -145,7 +145,7 @@ pub fn tokens(account: &HostAccount) -> Result<Option<TokenSet>, String> {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -183,7 +183,11 @@ fn saved_client_ids() -> HashMap<String, String> {
 
 /// OAuthApps.clientID: one the user entered, else the built-in one. Client
 /// IDs are public (the device flow needs no secret), so a plain file holds them.
-pub fn client_id(host_name: &str) -> Option<String> {
+/// Gitea and Forgejo all have the same one from the start.
+pub fn client_id(kind: HostKind, host_name: &str) -> Option<String> {
+    if kind == HostKind::Gitea {
+        return Some(host::browser_flow::CLIENT_ID.to_string());
+    }
     saved_client_ids()
         .get(host_name)
         .filter(|s| !s.is_empty())

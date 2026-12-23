@@ -48,14 +48,15 @@ fn new_passphrase() -> Result<String, KeyError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// From the system's random generator.
 #[cfg(unix)]
-fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf))
 }
 
 /// The system's random generator (BCryptGenRandom); no /dev/urandom here.
 #[cfg(windows)]
-fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn random_bytes(buf: &mut [u8]) -> std::io::Result<()> {
     #[link(name = "bcrypt")]
     unsafe extern "system" {
         fn BCryptGenRandom(algorithm: *mut std::ffi::c_void, buffer: *mut u8, len: u32, flags: u32) -> i32;

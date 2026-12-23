@@ -376,6 +376,9 @@ fn fetch_pulls(account: &HostAccount, path: &str, token: &str) -> Result<Option<
         if api::is_rate_limited(resp.status, resp.header("x-ratelimit-remaining"), resp.header("retry-after")) {
             return Ok(None);
         }
+        if api::pulls_are_off(kind, resp.status) {
+            break;
+        }
         let page = (200..300).contains(&resp.status).then(|| api::parse_pulls(&resp.body, kind)).flatten();
         let Some(page) = page else {
             let msg = api::error_message(&resp.body).unwrap_or_else(|| trf("%@ didn't return a list (HTTP %lld).", &[&host, &resp.status]));

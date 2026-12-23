@@ -36,34 +36,41 @@ pub enum Poll {
 }
 
 /// Scopes asked for at sign-in (see `HostKind::scopes`). Device flow is built
-/// in on GitHub, and on GitLab since 17.3; older GitLab servers, Gitea and
-/// Forgejo use a pasted token.
+/// in on GitHub, and on GitLab since 17.3; older GitLab servers use a pasted
+/// token, Gitea and Forgejo `browser_flow`.
 pub fn scopes(kind: HostKind) -> String {
     kind.scopes().join(" ")
 }
 
-fn endpoints(kind: HostKind, host: &str) -> (String, String) {
+/// Where a code or a refresh token becomes a token.
+pub(super) fn token_url(kind: HostKind, host: &str) -> String {
     match kind {
-        HostKind::Github => (format!("https://{host}/login/device/code"), format!("https://{host}/login/oauth/access_token")),
-        HostKind::Gitlab | HostKind::Gitea => (format!("https://{host}/oauth/authorize_device"), format!("https://{host}/oauth/token")),
+        HostKind::Github | HostKind::Gitea => format!("https://{host}/login/oauth/access_token"),
+        HostKind::Gitlab => format!("https://{host}/oauth/token"),
     }
 }
 
+/// None for Gitea and Forgejo, which have no device flow.
 pub fn code_request(kind: HostKind, host: &str, client_id: &str) -> Option<Request> {
-    form(host, endpoints(kind, host).0, &[("client_id", client_id), ("scope", &scopes(kind))])
+    let url = match kind {
+        HostKind::Github => format!("https://{host}/login/device/code"),
+        HostKind::Gitlab => format!("https://{host}/oauth/authorize_device"),
+        HostKind::Gitea => return None,
+    };
+    form(host, url, &[("client_id", client_id), ("scope", &scopes(kind))])
 }
 
 pub fn token_request(kind: HostKind, host: &str, client_id: &str, device_code: &str) -> Option<Request> {
     form(
         host,
-        endpoints(kind, host).1,
+        token_url(kind, host),
         &[("client_id", client_id), ("device_code", device_code), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")],
     )
 }
 
-/// Renews an expiring token (GitLab tokens last two hours).
+/// Renews an expiring token (GitLab's last two hours, Forgejo's one).
 pub fn refresh_request(kind: HostKind, host: &str, client_id: &str, refresh_token: &str) -> Option<Request> {
-    form(host, endpoints(kind, host).1, &[("client_id", client_id), ("refresh_token", refresh_token), ("grant_type", "refresh_token")])
+    form(host, token_url(kind, host), &[("client_id", client_id), ("refresh_token", refresh_token), ("grant_type", "refresh_token")])
 }
 
 fn https_url(s: Option<&str>) -> Option<String> {
@@ -120,6 +127,8 @@ pub fn form(host: &str, url: String, fields: &[(&str, &str)]) -> Option<Request>
     r.method = "POST";
     r.set_header("Content-Type", "application/x-www-form-urlencoded");
     r.set_header("Accept", "application/json"); // GitHub answers form-encoded otherwise
+    // A server may list the sign-in by it, where the client ID doesn't tell.
+    r.set_header("User-Agent", concat!("git-cowork/", env!("CARGO_PKG_VERSION")));
     r.body = Some(form_encode(fields).into_bytes());
     r.timeout_secs = 20;
     Some(r)
@@ -158,6 +167,9 @@ mod tests {
 
         let refresh = refresh_request(HostKind::Gitlab, "gitlab.com", "c", "r t").unwrap();
         assert_eq!(refresh.body_text(), "client_id=c&grant_type=refresh_token&refresh_token=r%20t");
+        let gitea = refresh_request(HostKind::Gitea, "codeberg.org", "c", "r").unwrap();
+        assert_eq!(gitea.url, "https://codeberg.org/login/oauth/access_token");
+        assert_eq!(code_request(HostKind::Gitea, "codeberg.org", "c"), None);
     }
 
     #[test]

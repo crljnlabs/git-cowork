@@ -16,8 +16,7 @@ impl HostKind {
     /// Token scopes. GitHub needs `workflow` to push changes to
     /// .github/workflows; `read:org` lists org repos; `write:public_key` adds
     /// an SSH key. GitLab has no scope narrower than `api` that can add an
-    /// SSH key (and creating merge requests needs it too). Gitea and Forgejo
-    /// only take pasted tokens.
+    /// SSH key (and creating merge requests needs it too).
     pub fn scopes(self) -> &'static [&'static str] {
         match self {
             HostKind::Github => &["repo", "workflow", "read:org", "write:public_key"],
