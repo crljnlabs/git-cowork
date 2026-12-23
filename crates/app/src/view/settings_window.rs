@@ -92,7 +92,7 @@ pub struct SettingsView {
     git_error: Option<String>,
     /// Add Access Token, while open.
     token_sheet: Option<TokenSheet>,
-    /// Sign In to GitHub/GitLab, while open.
+    /// Sign In to GitHub/GitLab/Forgejo, while open.
     browser_sheet: Option<BrowserSheet>,
     /// Use gh Login, while open.
     gh_sheet: Option<GhSheet>,
@@ -125,12 +125,15 @@ struct TokenSheet {
 }
 
 /// BrowserSignInSheet: device flow. A code shows, the user approves it in
-/// the browser, the sheet polls until a token comes.
+/// the browser, the sheet polls until a token comes. At Gitea and Forgejo
+/// there is no code: the browser itself comes back (`browser_sign_in`).
 struct BrowserSheet {
     kind: HostKind,
     host: Entity<InputState>,
     client: Entity<InputState>,
     code: Option<host::DeviceCode>,
+    /// Gitea and Forgejo: the page open in the browser.
+    page: Option<String>,
     working: bool,
     error: Option<String>,
     _task: Option<Task<()>>,
@@ -289,7 +292,7 @@ impl SettingsView {
             })
             .collect();
         host.update(cx, |s, cx| s.focus(window, cx));
-        self.browser_sheet = Some(BrowserSheet { kind, host, client, code: None, working: false, error: None, _task: None, _subs: subs });
+        self.browser_sheet = Some(BrowserSheet { kind, host, client, code: None, page: None, working: false, error: None, _task: None, _subs: subs });
         cx.notify();
     }
 
@@ -301,7 +304,7 @@ impl SettingsView {
             return None;
         }
         let host = HostAccount::normalize_host(&b.host.read(cx).value())?;
-        match accounts::client_id(&host) {
+        match accounts::client_id(b.kind, &host) {
             Some(id) => Some((b.kind, host, id, false)),
             None => {
                 let typed = b.client.read(cx).value().trim().to_string();
@@ -310,97 +313,38 @@ impl SettingsView {
         }
     }
 
-    /// BrowserSignInSheet.start. Every step checks the sheet is still open
-    /// (Cancel drops the task, which ends the polling); nothing is stored
-    /// before the token and the user name are both there.
+    /// BrowserSignInSheet.start. Cancel drops the task, which ends the
+    /// waiting; nothing is stored before the token and the user name are
+    /// both there.
     fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((kind, host_name, client, entered)) = self.browser_input(cx) else { return };
         let task = cx.spawn_in(window, async move |this, cx| {
-            let open = |this: &WeakEntity<Self>, cx: &mut AsyncWindowContext| this.update(cx, |t, _| t.browser_sheet.is_some()).unwrap_or(false);
-            let fail = |this: &WeakEntity<Self>, cx: &mut AsyncWindowContext, e: String| {
-                this.update(cx, |t, cx| {
-                    if let Some(b) = t.browser_sheet.as_mut() {
-                        b.code = None;
-                        b.working = false;
-                        b.error = Some(e);
+            let tokens = match kind {
+                HostKind::Gitea => Self::tokens_from_browser(&this, cx, &host_name).await,
+                HostKind::Github | HostKind::Gitlab => Self::tokens_for_code(&this, cx, kind, &host_name, &client).await,
+            };
+            let saved = match tokens {
+                Ok(tokens) => Self::keep_account(&this, cx, kind, host_name, entered.then_some(client), tokens).await,
+                Err(e) => Err(e),
+            };
+            this.update(cx, |t, cx| {
+                match saved {
+                    Ok(()) => {
+                        t.browser_sheet = None;
+                        cx.refresh_windows();
                     }
-                    cx.notify();
-                })
-                .ok();
-            };
-            let (h, c) = (host_name.clone(), client.clone());
-            let code = cx.background_executor().spawn(async move { accounts::request_code(kind, &h, &c) }).await;
-            if !open(&this, cx) {
-                return;
-            }
-            let code = match code {
-                Ok(code) => code,
-                Err(e) => return fail(&this, cx, e),
-            };
-            this.update_in(cx, |t, window, cx| {
-                if let Some(b) = t.browser_sheet.as_mut() {
-                    b.code = Some(code.clone());
+                    Err(e) => {
+                        if let Some(b) = t.browser_sheet.as_mut() {
+                            b.code = None;
+                            b.page = None;
+                            b.working = false;
+                            b.error = Some(e);
+                        }
+                    }
                 }
-                // The fields go away: keep the keyboard here for Esc.
-                window.focus(&t.focus, cx);
-                open_verification(&code, cx);
                 cx.notify();
             })
             .ok();
-            let mut interval = code.interval;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(code.expires_in.max(1.));
-            let tokens = loop {
-                if std::time::Instant::now() >= deadline {
-                    return fail(&this, cx, tr("The code expired. Start again.").into());
-                }
-                cx.background_executor().timer(std::time::Duration::from_secs_f64(interval)).await;
-                if !open(&this, cx) {
-                    return;
-                }
-                let (h, c, d) = (host_name.clone(), client.clone(), code.device_code.clone());
-                let poll = cx.background_executor().spawn(async move { accounts::poll_token(kind, &h, &c, &d) }).await;
-                if !open(&this, cx) {
-                    return;
-                }
-                match poll {
-                    Err(e) => return fail(&this, cx, e),
-                    Ok(host::Poll::Token(t)) => break t,
-                    Ok(host::Poll::Pending) => {}
-                    Ok(host::Poll::SlowDown) => interval += 5.,
-                    Ok(host::Poll::Denied) => return fail(&this, cx, tr("Sign-in was declined in the browser.").into()),
-                    Ok(host::Poll::Expired) => return fail(&this, cx, tr("The code expired. Start again.").into()),
-                    Ok(host::Poll::Failed(reason)) => return fail(&this, cx, trf("Sign-in failed: %@", &[&reason])),
-                }
-            };
-            let (h, access) = (host_name.clone(), tokens.access.clone());
-            let name = cx.background_executor().spawn(async move { accounts::username(kind, &h, &access) }).await;
-            if !open(&this, cx) {
-                return;
-            }
-            let name = match name {
-                Ok(n) => n,
-                Err(e) => return fail(&this, cx, e),
-            };
-            let saved = cx
-                .background_executor()
-                .spawn(async move {
-                    if entered {
-                        accounts::save_client_id(&host_name, &client).map_err(|e| trf("Couldn't save the client ID. %@", &[&e]))?;
-                    }
-                    accounts::add(HostAccount::new(&host_name, kind, &name, host::AuthMethod::Oauth, None), &tokens)
-                })
-                .await;
-            match saved {
-                Ok(()) => {
-                    this.update(cx, |t, cx| {
-                        t.browser_sheet = None;
-                        cx.refresh_windows();
-                        cx.notify();
-                    })
-                    .ok();
-                }
-                Err(e) => fail(&this, cx, e),
-            }
         });
         if let Some(b) = self.browser_sheet.as_mut() {
             b.working = true;
@@ -408,6 +352,90 @@ impl SettingsView {
             b._task = Some(task);
         }
         cx.notify();
+    }
+
+    /// GitHub and GitLab: shows the code and polls until it is approved.
+    async fn tokens_for_code(this: &WeakEntity<Self>, cx: &mut AsyncWindowContext, kind: HostKind, host_name: &str, client: &str) -> Result<host::TokenSet, String> {
+        let (h, c) = (host_name.to_string(), client.to_string());
+        let code = cx.background_executor().spawn(async move { accounts::request_code(kind, &h, &c) }).await?;
+        this.update_in(cx, |t, window, cx| {
+            if let Some(b) = t.browser_sheet.as_mut() {
+                b.code = Some(code.clone());
+            }
+            // The fields go away: keep the keyboard here for Esc.
+            window.focus(&t.focus, cx);
+            open_verification(&code, cx);
+            cx.notify();
+        })
+        .ok();
+        let mut interval = code.interval;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(code.expires_in.max(1.));
+        loop {
+            if std::time::Instant::now() >= deadline {
+                return Err(tr("The code expired. Start again.").into());
+            }
+            cx.background_executor().timer(std::time::Duration::from_secs_f64(interval)).await;
+            let (h, c, d) = (host_name.to_string(), client.to_string(), code.device_code.clone());
+            match cx.background_executor().spawn(async move { accounts::poll_token(kind, &h, &c, &d) }).await? {
+                host::Poll::Token(t) => return Ok(t),
+                host::Poll::Pending => {}
+                host::Poll::SlowDown => interval += 5.,
+                host::Poll::Denied => return Err(tr("Sign-in was declined in the browser.").into()),
+                host::Poll::Expired => return Err(tr("The code expired. Start again.").into()),
+                host::Poll::Failed(reason) => return Err(trf("Sign-in failed: %@", &[&reason])),
+            }
+        }
+    }
+
+    /// Gitea and Forgejo: opens the server's page and waits until the
+    /// browser comes back from it, then comes to the front again.
+    async fn tokens_from_browser(this: &WeakEntity<Self>, cx: &mut AsyncWindowContext, host_name: &str) -> Result<host::TokenSet, String> {
+        let sign_in = crate::browser_sign_in::BrowserSignIn::start(host_name)?;
+        crate::external::open(&sign_in.page).map_err(|e| trf("Couldn't open the browser: %@", &[&e]))?;
+        this.update_in(cx, |t, window, cx| {
+            if let Some(b) = t.browser_sheet.as_mut() {
+                b.page = Some(sign_in.page.clone());
+            }
+            // As above.
+            window.focus(&t.focus, cx);
+            cx.notify();
+        })
+        .ok();
+        let deadline = std::time::Instant::now() + crate::browser_sign_in::PATIENCE;
+        let answer = loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            if let Some(answer) = sign_in.answer()? {
+                break answer;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(tr("Nobody approved the sign-in in time. Start again.").into());
+            }
+        };
+        this.update_in(cx, |_, window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        })
+        .ok();
+        let exchange = sign_in.exchange(answer);
+        cx.background_executor().spawn(async move { exchange() }).await
+    }
+
+    /// Asks whose tokens these are and keeps both, with the client ID if it
+    /// was typed. Not once the sheet is closed.
+    async fn keep_account(this: &WeakEntity<Self>, cx: &mut AsyncWindowContext, kind: HostKind, host_name: String, client: Option<String>, tokens: host::TokenSet) -> Result<(), String> {
+        let (h, access) = (host_name.clone(), tokens.access.clone());
+        let name = cx.background_executor().spawn(async move { accounts::username(kind, &h, &access) }).await?;
+        if !this.update(cx, |t, _| t.browser_sheet.is_some()).unwrap_or(false) {
+            return Ok(());
+        }
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(client) = client {
+                    accounts::save_client_id(&host_name, &client).map_err(|e| trf("Couldn't save the client ID. %@", &[&e]))?;
+                }
+                accounts::add(HostAccount::new(&host_name, kind, &name, host::AuthMethod::Oauth, None), &tokens)
+            })
+            .await
     }
 
     /// `host`: the server to start with; None: the kind's usual one.
@@ -632,8 +660,21 @@ impl SettingsView {
                 .min_h(px(40.))
                 .px(px(10.))
                 .gap(px(8.))
-                .child(super::sheets::push_button("sign-in-github", tr("Sign In to GitHub…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, None, window, cx))))
-                .child(super::sheets::push_button("sign-in-gitlab", tr("Sign In to GitLab…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, None, window, cx))))
+                .child(text(tr("Sign in with the browser"), 13., p.text))
+                .child(div().flex_1())
+                .child(super::sheets::push_button("sign-in-github", "GitHub…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Github, None, window, cx))))
+                .child(super::sheets::push_button("sign-in-gitlab", "GitLab…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitlab, None, window, cx))))
+                .child(super::sheets::push_button("sign-in-forgejo", "Forgejo…", false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_browser_sheet(HostKind::Gitea, None, window, cx)))),
+        )
+        .child(separator(f))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .min_h(px(40.))
+                .px(px(10.))
+                .gap(px(8.))
+                .child(text(tr("Access token"), 13., p.text))
                 .child(div().flex_1())
                 .child(super::sheets::push_button("add-token", tr("Add Token…"), false, true, p).on_click(cx.listener(|this, _, window, cx| this.open_token_sheet(HostKind::Github, None, window, cx)))),
         )
@@ -828,6 +869,7 @@ impl SettingsView {
     fn browser_sheet_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let b = self.browser_sheet.as_ref()?;
         let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
+        let waiting = || div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small(tr("Waiting for approval…").into()));
         let mut body = div().flex().flex_col().gap(px(10.));
         if let Some(code) = &b.code {
             let shown_host = code.verification_url.trim_start_matches("https://").split(['/', ':', '?']).next().unwrap_or("").to_string();
@@ -836,10 +878,19 @@ impl SettingsView {
                 .child(text(trf("Enter this code on %@ and approve git-cowork:", &[&shown_host]), 13., p.text))
                 .child(text(code.user_code.clone(), 26., p.text).font_family(theme::MONO).font_weight(FontWeight::SEMIBOLD))
                 .child(div().flex().child(super::sheets::push_button("open-browser", tr("Copy Code and Open Browser"), false, true, p).on_click(cx.listener(move |_, _, _, cx| open_verification(&c2, cx)))))
-                .child(div().flex().items_center().gap(px(6.)).child(super::icon("loader-circle", 12., p.secondary)).child(small(tr("Waiting for approval…").into())));
+                .child(waiting());
+        } else if let Some(page) = b.page.clone() {
+            let shown_host = HostAccount::normalize_host(&b.host.read(cx).value()).unwrap_or_default();
+            body = body
+                .child(text(trf("Approve the sign-in on %@ in your browser.", &[&shown_host]), 13., p.text).line_height(px(17.)))
+                .child(small(tr("The page may call git-cowork \"git-credential-oauth\": servers know git programs by that name. If it shows an error, this sign-in is switched off there; use Add Token instead.").into()))
+                .child(div().flex().child(super::sheets::push_button("open-browser", tr("Open Browser Again"), false, true, p).on_click(move |_, _, _| {
+                    let _ = crate::external::open(&page);
+                })))
+                .child(waiting());
         } else {
             let host_name = HostAccount::normalize_host(&b.host.read(cx).value());
-            let known = host_name.as_deref().and_then(accounts::client_id).is_some();
+            let known = host_name.as_deref().and_then(|h| accounts::client_id(b.kind, h)).is_some() || b.kind == HostKind::Gitea;
             let help = match b.kind {
                 HostKind::Github => tr("Register an OAuth app under Settings > Developer settings > OAuth Apps on that server, tick \"Enable Device Flow\", and paste its client ID. Or use Add Token instead."),
                 _ => tr("Add an application under User settings > Applications on that server (GitLab 17.3 or later): untick \"Confidential\", allow the device code grant, scopes read_user, api and write_repository. Paste its application ID. Or use Add Token instead."),
@@ -852,18 +903,18 @@ impl SettingsView {
                 .when(other, |d| d.child(small(tr("To add another account on this server, switch to it in your browser first.").into())));
         }
         let ok = self.browser_input(cx).is_some();
-        let waiting = b.working && b.code.is_none();
+        let in_browser = b.code.is_some() || b.page.is_some();
         let buttons = div()
             .flex()
             .items_center()
             .gap(px(10.))
-            .when(waiting, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Asking the server…"), 11., p.secondary)))
+            .when(b.working && !in_browser, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Asking the server…"), 11., p.secondary)))
             .child(div().flex_1())
             .child(super::sheets::push_button("browser-cancel", tr("Cancel"), false, true, p).on_click(cx.listener(|this, _, _, cx| {
                 this.browser_sheet = None;
                 cx.notify();
             })))
-            .when(b.code.is_none(), |d| d.child(super::sheets::push_button("browser-continue", tr("Continue"), true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_sign_in(window, cx))))));
+            .when(!in_browser, |d| d.child(super::sheets::push_button("browser-continue", tr("Continue"), true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_sign_in(window, cx))))));
         let card = div()
             .id("browser-card")
             .w(px(420.))

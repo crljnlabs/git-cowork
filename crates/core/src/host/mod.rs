@@ -12,6 +12,7 @@
 pub mod account;
 pub mod api;
 pub mod avatars;
+pub mod browser_flow;
 pub mod ci;
 pub mod create_repo;
 pub mod credentials;

@@ -208,8 +208,9 @@ impl SettingsView {
             .child(other)
     }
 
-    /// Step 3: a self-hosted GitLab or Gitea, by token (easiest) or by
-    /// browser sign-in when the server has an app registered for it.
+    /// Step 3: a self-hosted GitLab, by token (easiest) or by browser
+    /// sign-in when the server has an app registered for it, or a Gitea or
+    /// Forgejo, by browser sign-in (easiest) or token.
     fn server_step(&self, o: &Onboarding, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
         let mut kinds = div().flex().items_center().w(px(260.)).p(px(2.)).rounded(px(6.)).bg(f.segment);
         for (i, kind) in [HostKind::Gitlab, HostKind::Gitea].into_iter().enumerate() {
@@ -239,25 +240,32 @@ impl SettingsView {
             .child(row(tr("Server type"), kinds, p))
             .child(separator(f))
             .child(row(tr("Server"), div().w(px(260.)).child(field(&o.server, p)), p));
-        let ways = card(f)
-            .child(option_row(
-                tr("Access token (easiest)"),
-                tr("Create a personal access token in your profile on the server's website and paste it. The form that opens has a link to the right page."),
-                push_button("setup-server-token", tr("Add Token…"), false, ok, p).when(ok, |b| b.on_click(cx.listener(|this, _, window, cx| this.server_sheet(false, window, cx)))),
-                p,
-            ))
-            .child(separator(f))
-            .child(option_row(
-                tr("Sign in with the browser"),
-                tr("Works once someone, usually the server's admin, has registered git-cowork as an application there and given you its client ID."),
-                push_button("setup-server-browser", tr("Sign In…"), false, ok, p).when(ok, |b| b.on_click(cx.listener(|this, _, window, cx| this.server_sheet(true, window, cx)))),
-                p,
-            ));
+        // At Gitea and Forgejo the browser needs nothing prepared; at a
+        // GitLab git-cowork has to be registered first.
+        let easy = o.kind == HostKind::Gitea;
+        let token = option_row(
+            if easy { tr("Access token") } else { tr("Access token (easiest)") },
+            tr("Create a personal access token in your profile on the server's website and paste it. The form that opens has a link to the right page."),
+            push_button("setup-server-token", tr("Add Token…"), false, ok, p).when(ok, |b| b.on_click(cx.listener(|this, _, window, cx| this.server_sheet(false, window, cx)))),
+            p,
+        );
+        let browser = option_row(
+            if easy { tr("Sign in with the browser (easiest)") } else { tr("Sign in with the browser") },
+            if easy {
+                tr("Your browser opens the server's page, you approve git-cowork there, and you're done.")
+            } else {
+                tr("Works once someone, usually the server's admin, has registered git-cowork as an application there and given you its client ID.")
+            },
+            push_button("setup-server-browser", tr("Sign In…"), false, ok, p).when(ok, |b| b.on_click(cx.listener(|this, _, window, cx| this.server_sheet(true, window, cx)))),
+            p,
+        );
+        let (first, second) = if easy { (browser, token) } else { (token, browser) };
+        let ways = card(f).child(first).child(separator(f)).child(second);
         div()
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(header(icon("server", 36., p.text).into_any_element(), tr("Link Your Own Server"), tr("Does your company run its own GitLab or Gitea? Link it too, so git-cowork can push, pull and clone there."), p))
+            .child(header(icon("server", 36., p.text).into_any_element(), tr("Link Your Own Server"), tr("Does your company run its own GitLab, Gitea or Forgejo? Link it too, so git-cowork can push, pull and clone there."), p))
             .children(linked(false, p))
             .child(server)
             .child(ways)
@@ -276,7 +284,7 @@ fn welcome_step(f: &Form, p: &Palette) -> Div {
             card(f)
                 .child(item("github", tr("Link your GitHub account")))
                 .child(separator(f))
-                .child(item("server", tr("Link your company's own GitLab or Gitea server")))
+                .child(item("server", tr("Link your company's own GitLab, Gitea or Forgejo server")))
                 .child(separator(f))
                 .child(item("settings", tr("Pick a few settings")))
                 .child(separator(f))
