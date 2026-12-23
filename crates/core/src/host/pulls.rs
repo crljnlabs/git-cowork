@@ -63,6 +63,13 @@ pub fn pulls_request(kind: HostKind, host: &str, path: &str, token: &str) -> Opt
     api_url(kind, host, path, suffix).map(|url| authorized(url, kind, token))
 }
 
+/// Whether the answer to `pulls_request` says that the repo has no pull
+/// requests at all: Gitea and Forgejo answer 404 where they are switched
+/// off, and so does a server that only answers like one.
+pub fn pulls_are_off(kind: HostKind, status: u16) -> bool {
+    kind == HostKind::Gitea && status == 404
+}
+
 /// Requests in one page. None when the response isn't a list.
 pub fn parse_pulls(data: &[u8], kind: HostKind) -> Option<Vec<HostPull>> {
     let v = json(data)?;
@@ -192,6 +199,12 @@ pub fn is_rate_limited(status: u16, remaining: Option<&str>, retry_after: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gitea_without_pull_requests_is_no_problem() {
+        assert!(pulls_are_off(HostKind::Gitea, 404));
+        assert!(!pulls_are_off(HostKind::Gitea, 500) && !pulls_are_off(HostKind::Github, 404));
+    }
 
     fn body(r: &Request) -> Value {
         serde_json::from_slice(r.body.as_deref().unwrap()).unwrap()
