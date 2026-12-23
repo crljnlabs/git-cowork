@@ -15,4 +15,10 @@ icons. The first of those, `crates/app/assets/icons/git-branch.svg`, is Lucide's
 git-branch (ISC) with a third dot. Apple's SF Symbols and SF fonts are not used: their license only
 allows them on Apple platforms.
 
+GitHub's logo (from `gpui-kit-assets`) marks GitHub accounts, in plain black or
+white as [GitHub asks](https://brand.github.com/foundations/logo). It is a
+trademark of GitHub, Inc.; git-cowork isn't affiliated with GitHub. GitLab's logo
+isn't shown: its [trademark guidelines](https://handbook.gitlab.com/handbook/marketing/brand-experience/trademark-guidelines/)
+don't allow it in other programs' interfaces.
+
 Run `cargo tree` for all Rust dependencies.

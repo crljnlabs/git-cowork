@@ -113,7 +113,13 @@
 "No home folder (HOME isn't set)." = "Kein Benutzerordner (HOME ist nicht gesetzt).";
 "Couldn't save the account list. %@" = "Die Account-Liste konnte nicht gespeichert werden. %@";
 "The GitHub CLI (gh) isn't installed." = "Die GitHub-CLI (gh) ist nicht installiert.";
-"The GitHub CLI (gh) is installed." = "Die GitHub-CLI (gh) ist installiert.";
+"Connections" = "Verbindungen";
+"New Connection" = "Neue Verbindung";
+/* Shorter than the Mac's, so the account's server fits beside it. */
+"Create SSH Key…" = "SSH-Schlüssel …";
+"No connections yet" = "Noch keine Verbindungen";
+"Connected: %@" = "Verbunden: %@";
+"Takes over the GitHub CLI's sign-in" = "Nutzt die Anmeldung der GitHub-CLI";
 "Couldn't start gh: %@" = "gh konnte nicht gestartet werden: %@";
 "gh didn't answer in time." = "gh hat nicht rechtzeitig geantwortet.";
 "gh couldn't list its sign-ins." = "gh konnte seine Anmeldungen nicht auflisten.";
