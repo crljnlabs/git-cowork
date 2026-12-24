@@ -187,11 +187,15 @@ pub fn rejects_token(status: u16) -> bool {
     status == 401 || status == 403
 }
 
+/// The `Authorization` header each host wants for a token.
+pub(crate) fn authorization(kind: HostKind, token: &str) -> String {
+    if kind == HostKind::Gitea { format!("token {token}") } else { format!("Bearer {token}") }
+}
+
 /// Adds the token and Accept header each host wants.
 pub fn authorized(url: String, kind: HostKind, token: &str) -> Request {
     let mut r = Request::get(url);
-    let auth = if kind == HostKind::Gitea { format!("token {token}") } else { format!("Bearer {token}") };
-    r.set_header("Authorization", &auth);
+    r.set_header("Authorization", &authorization(kind, token));
     r.set_header("Accept", if kind == HostKind::Github { "application/vnd.github+json" } else { "application/json" });
     r.timeout_secs = 20;
     r

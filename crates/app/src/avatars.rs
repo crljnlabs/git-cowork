@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 use git_cowork_core::avatar_cache::Cache;
 use git_cowork_core::host::avatars::{self as av, Answer, Place, Step};
-use git_cowork_core::host::{HostAccount, Request, is_rate_limited};
+use git_cowork_core::host::{HostAccount, is_rate_limited};
 use git_cowork_core::remote_links::HostKind;
 
 /// How long a person rests after a look, whatever came of it.
@@ -105,7 +105,7 @@ fn hide(email: &str, host: &str) -> bool {
 /// due, in the background. `network`: the host may be asked; else only
 /// what's on disk shows. Cheap when nothing is due.
 pub fn look_up(place: Place, account: Option<HostAccount>, people: Vec<Person>, network: bool, cx: &mut App) {
-    if !place.has_pictures() || people.is_empty() {
+    if people.is_empty() {
         return;
     }
     let now = Instant::now();
@@ -211,12 +211,11 @@ async fn run(place: Place, account: Option<HostAccount>, people: Vec<Person>, ne
         return;
     }
 
-    // GitHub: the recent commits link many people in one call, and show
-    // whether the repository can be seen at all. For one or two people
-    // (a commit's co-authors) asking for them is cheaper.
+    // GitHub, Gitea, Forgejo: the recent commits link many people in one
+    // call, and show whether the repository can be seen at all.
     let mut known: HashMap<String, Option<String>> = HashMap::new();
     let mut visible = true;
-    if let Some(r) = av::recent_commits_request(&place, token.as_deref()).filter(|_| due.len() > 2) {
+    if let Some(r) = av::recent_commits_request(&place, due.len(), token.as_deref()) {
         match bg.spawn(async move { crate::net::send(&r) }).await {
             Ok(resp) if limited(&resp) => {
                 pause(&host);
@@ -224,7 +223,7 @@ async fn run(place: Place, account: Option<HostAccount>, people: Vec<Person>, ne
                 return;
             }
             Ok(resp) if resp.status == 200 => known = av::commit_authors(&resp.body).into_iter().collect(),
-            Ok(resp) if resp.status == 404 => visible = false,
+            Ok(resp) if av::closed(&place, resp.status) => visible = false,
             _ => {}
         }
     }
@@ -323,7 +322,7 @@ fn resolve(cache: &Cache, place: &Place, p: &Person, hint: Option<Option<String>
         Err(_) => Outcome::Failed,
     };
     match answer {
-        Answer::Picture(url) => match download(&av::sized(&url)) {
+        Answer::Picture(url) => match load(&url, place, token) {
             Ok(Some(png)) => keep(Some(&png)),
             Ok(None) => keep(None),
             Err(()) => Outcome::Failed,
@@ -354,25 +353,33 @@ fn ask(place: &Place, p: &Person, visible: bool, token: Option<&str>) -> Answer 
     answer
 }
 
+/// The picture at `url`, small if the host can make it small; a size it
+/// refuses, however it says so, isn't the end. Ok(None): there is no
+/// picture there.
+fn load(url: &str, place: &Place, token: Option<&str>) -> Result<Option<Vec<u8>>, ()> {
+    let mut last = Ok(None);
+    for address in av::addresses(url, place) {
+        last = download(av::Download::new(&address, place, token));
+        if matches!(last, Ok(Some(_))) {
+            break;
+        }
+    }
+    last
+}
+
 /// Loads a picture, following a few redirects by hand (net.rs follows
-/// none), without any token. Ok(None): there is no picture there.
-fn download(url: &str) -> Result<Option<Vec<u8>>, ()> {
-    let mut url = url.to_string();
-    for _ in 0..=av::MAX_REDIRECTS {
-        let mut r = Request::get(url.clone());
-        r.timeout_secs = 20;
-        let resp = crate::net::send(&r).map_err(|_| ())?;
+/// none). `Download` says where each request goes and whether the token
+/// goes with it.
+fn download(mut way: av::Download) -> Result<Option<Vec<u8>>, ()> {
+    loop {
+        let resp = crate::net::send(&way.request()).map_err(|_| ())?;
         match resp.status {
             200 => return Ok(av::looks_like_picture(&resp.body).then(|| shrink(&resp.body)).flatten()),
-            301 | 302 | 303 | 307 | 308 => match resp.header("location").and_then(|l| av::redirect(&url, l)) {
-                Some(next) => url = next,
-                None => return Ok(None),
-            },
-            404 | 410 => return Ok(None),
+            301 | 302 | 303 | 307 | 308 if resp.header("location").is_some_and(|l| way.follow(l)) => {}
+            301 | 302 | 303 | 307 | 308 | 404 | 410 => return Ok(None),
             _ => return Err(()),
         }
     }
-    Ok(None)
 }
 
 /// The picture as a square PNG of `PIXELS`, cropped to fill: small to keep
@@ -404,7 +411,7 @@ pub fn over(under: Div, email: &str, size: f32) -> Div {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's prelude brings its own `test` macro.
-    use super::{Cursor, Path, PathBuf, av, download, hide, picture, show, shrink};
+    use super::{Cursor, HostKind, Path, PathBuf, Place, av, hide, load, picture, show, shrink};
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(w, h, image::Rgba([200, 40, 40, 255]));
@@ -435,10 +442,12 @@ mod tests {
         assert!(picture("").is_none());
     }
 
-    /// A real curl against a local server: the picture comes without any
-    /// token and is shrunk; a redirect to plain http isn't followed.
+    /// A real curl against a local server: the picture comes and is
+    /// shrunk, a size the server doesn't know is asked for again without, a
+    /// redirect to plain http isn't followed. The server is on plain http,
+    /// so the token stays here (where it's sent is tested in core).
     #[test]
-    fn downloads_without_a_token_and_never_to_plain_http() {
+    fn downloads_never_send_a_token_over_plain_http() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -446,26 +455,34 @@ mod tests {
         let body = png(8, 8);
         let server = std::thread::spawn(move || {
             let mut heads = Vec::new();
-            for answer in 0..2 {
+            for _ in 0..4 {
                 let (mut sock, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 4096];
                 let n = sock.read(&mut buf).unwrap();
-                heads.push(String::from_utf8_lossy(&buf[..n]).to_string());
-                if answer == 0 {
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = head.split(' ').nth(1).unwrap().to_string();
+                heads.push(head);
+                if path == "/avatars/a1" {
                     sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).unwrap();
                     sock.write_all(&body).unwrap();
+                } else if path.starts_with("/avatars/a1?") {
+                    sock.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").unwrap();
                 } else {
-                    sock.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/a.png\r\nContent-Length: 0\r\n\r\n").as_bytes()).unwrap();
+                    sock.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/avatars/a1\r\nContent-Length: 0\r\n\r\n").as_bytes()).unwrap();
                 }
             }
             heads
         });
-        let got = download(&format!("http://127.0.0.1:{port}/a.png")).unwrap().unwrap();
+        let host = format!("127.0.0.1:{port}");
+        let forgejo = Place::new(HostKind::Gitea, &host, "team/app");
+        let got = load(&format!("http://{host}/avatars/a1"), &forgejo, Some("tok")).unwrap().unwrap();
         let back = image::load_from_memory(&got).unwrap();
         assert_eq!((back.width(), back.height()), (av::PIXELS, av::PIXELS));
-        assert_eq!(download(&format!("http://127.0.0.1:{port}/moved.png")), Ok(None));
+        assert_eq!(load(&format!("http://{host}/moved"), &forgejo, Some("tok")), Ok(None));
+        assert_eq!(load(&format!("http://{host}/moved"), &Place::new(HostKind::Gitlab, &host, "team/app"), Some("tok")), Ok(None));
         let heads = server.join().unwrap();
-        assert_eq!(heads.len(), 2);
+        let asked: Vec<&str> = heads.iter().filter_map(|h| h.split(' ').nth(1)).collect();
+        assert_eq!(asked, ["/avatars/a1?size=128", "/avatars/a1", "/moved", "/moved"]);
         assert!(heads.iter().all(|h| !h.to_ascii_lowercase().contains("authorization")), "{heads:?}");
     }
 }

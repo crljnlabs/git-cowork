@@ -1440,15 +1440,14 @@ impl HistoryView {
 
     /// Linux addition: where to look up profile pictures (avatars.rs): the
     /// default remote's repository on its host, with the account it uses
-    /// there. None for sample data and hosts without pictures.
+    /// there. None for sample data and unknown hosts.
     fn avatar_place(&self, cx: &App) -> Option<(git_cowork_core::host::avatars::Place, Option<git_cowork_core::host::HostAccount>)> {
         let s = self.host.as_ref()?.read(cx);
         if s.demo {
             return None;
         }
         let host = s.account.as_ref().map(|a| a.host.clone()).unwrap_or_else(|| s.links.host.to_lowercase());
-        let place = git_cowork_core::host::avatars::Place::new(s.links.kind?, &host, &s.links.path);
-        place.has_pictures().then(|| (place, s.account.clone()))
+        Some((git_cowork_core::host::avatars::Place::new(s.links.kind?, &host, &s.links.path), s.account.clone()))
     }
 
     /// The pictures of `people`, looked up in the background when due.
