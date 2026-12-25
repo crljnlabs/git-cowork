@@ -3526,36 +3526,32 @@ impl HistoryView {
         .left_0()
         .size_full();
 
-        // Initials, centered on the node. Inter runs larger than SF, so 8 pt
-        // here matches the Mac's 9 pt.
-        let initials = (!merge).then(|| {
-            let d = g::NODE;
+        // Centered on the node, `d` wide.
+        let on_node = |d: f32| div().absolute().left(px(node_x - d / 2.)).top(px(mid - d / 2.)).size(px(d));
+        // Inter runs larger than SF, so 8 pt here matches the Mac's 9 pt.
+        let letters = git::initials(&commit.author);
+        let letters_c = alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1. });
+        let initials = move || {
             div()
-                .absolute()
-                .left(px(node_x - d / 2.))
-                .top(px(mid - d / 2.))
-                .size(px(d))
+                .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(g::INITIALS))
-                .line_height(px(d))
+                .line_height(px(g::NODE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(alpha(theme::readable_text(author_c), if dimmed { 0.8 } else { 1. }))
-                .child(git::initials(&commit.author))
-        });
-        // Linux addition: the author's profile picture inside the ring, over
-        // the initials. Dimmed rows wash it toward the background, as
-        // `faded` does the node's color.
-        let picture = (!merge).then(|| crate::avatars::picture(&commit.email)).flatten().map(|path| {
-            let d = g::NODE - 2. * g::NODE_RING;
-            div()
-                .absolute()
-                .left(px(node_x - d / 2.))
-                .top(px(mid - d / 2.))
-                .size(px(d))
-                .child(img(path).size_full().rounded_full().object_fit(ObjectFit::Cover))
-                .when(dimmed, |e| e.child(div().absolute().top_0().left_0().size_full().rounded_full().bg(alpha(p.content, 1. - g::DIMMED))))
+                .text_color(letters_c)
+                .child(letters.clone())
+                .into_any_element()
+        };
+        // Linux addition: the author's profile picture inside the ring,
+        // instead of the initials. Dimmed rows wash it toward the background,
+        // as `faded` does the node's color.
+        let face = (!merge).then(|| match crate::avatars::picture(&commit.email) {
+            Some(path) => on_node(g::NODE - 2. * g::NODE_RING)
+                .child(crate::avatars::round(path, initials).size_full())
+                .when(dimmed, |e| e.child(div().absolute().top_0().left_0().size_full().rounded_full().bg(alpha(p.content, 1. - g::DIMMED)))),
+            None => on_node(g::NODE).child(initials()),
         });
 
         let text_c = if let Some(c) = on_band {
@@ -3696,8 +3692,7 @@ impl HistoryView {
                     div().w(px(self.col_w.sha)).flex_none().pl(px(10.)).text_size(px(11.)).font_family(theme::MONO).text_color(date_c).truncate().child(commit.short().to_string()),
                 )
             })
-            .children(initials)
-            .children(picture)
+            .children(face)
             .into_any_element()
     }
 

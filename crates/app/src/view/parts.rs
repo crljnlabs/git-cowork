@@ -32,9 +32,10 @@ pub fn message_card(subject: String, body: Option<String>, p: &Palette) -> State
 /// AuthorBlock: avatar with initials, name, "parent: abc1234" (or the
 /// parents of a merge), "authored …" and, when someone else committed it,
 /// "committed by …". The name and dates show the author's email on hover.
-/// Linux addition: the author's profile picture over the initials.
+/// Linux addition: the author's profile picture instead of the initials.
 pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<String>, parents: Option<AnyElement>, p: &Palette) -> Div {
     let avatar_c = theme::person(email);
+    let letters = git::initials(name);
     // HStack(alignment: .top, spacing: Space.m), InspectorStyle.avatarSize 40.
     div()
         .flex()
@@ -48,8 +49,8 @@ pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<Stri
                 .bg(avatar_c)
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(text(git::initials(name), 16., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD)),
+                .justify_center(),
+            move || text(letters.clone(), 16., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD).into_any_element(),
             email,
             40.,
         ))
@@ -77,6 +78,7 @@ pub fn co_author_list(authors: &[git_cowork_core::commit_text::CoAuthor], p: &Pa
     div().flex().flex_col().gap(px(4.)).child(text(tr("Co-authors"), 11., p.secondary).font_weight(FontWeight::SEMIBOLD)).child(
         div().flex().flex_wrap().gap(px(8.)).children(authors.iter().enumerate().map(|(i, a)| {
             let c = theme::person(&a.email);
+            let letters = git::initials(&a.name);
             div()
                 .id(("co-author", i))
                 .flex()
@@ -91,8 +93,8 @@ pub fn co_author_list(authors: &[git_cowork_core::commit_text::CoAuthor], p: &Pa
                         .bg(c)
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(text(git::initials(&a.name), 8., theme::readable_text(c)).font_weight(FontWeight::SEMIBOLD)),
+                        .justify_center(),
+                    move || text(letters.clone(), 8., theme::readable_text(c)).font_weight(FontWeight::SEMIBOLD).into_any_element(),
                     &a.email,
                     18.,
                 ))

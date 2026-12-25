@@ -399,13 +399,23 @@ fn shrink(data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A person's picture over `under` (their initials on their color), when
-/// there is one; `under` stays below, so nothing jumps while it decodes.
-pub fn over(under: Div, email: &str, size: f32) -> Div {
+/// A person's picture on `under` (the circle in their color), or their
+/// `initials` when there is none. Never both: many pictures have
+/// see-through parts, and the letters showed in them.
+pub fn over(under: Div, initials: impl Fn() -> AnyElement + 'static, email: &str, size: f32) -> Div {
     match picture(email) {
-        Some(path) => under.relative().child(img(path).absolute().top_0().left_0().size(px(size)).rounded_full().object_fit(ObjectFit::Cover)),
-        None => under,
+        Some(path) => under.relative().child(round(path, initials).absolute().top_0().left_0().size(px(size))),
+        None => under.child(initials()),
     }
+}
+
+/// The picture in `path`, cut round; the `initials` in its place if the file
+/// can't be read (gone or damaged on disk).
+pub fn round(path: Arc<Path>, initials: impl Fn() -> AnyElement + 'static) -> Img {
+    img(path)
+        .rounded_full()
+        .object_fit(ObjectFit::Cover)
+        .with_fallback(move || div().size_full().flex().items_center().justify_center().child(initials()).into_any_element())
 }
 
 #[cfg(test)]
