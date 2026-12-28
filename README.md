@@ -40,17 +40,22 @@ was installed another way.
 irm https://raw.githubusercontent.com/crljnlabs/git-cowork/main/install.ps1 | iex
 ```
 
+The Debian and Fedora lines download the newest release and install it with the system's package
+manager; running the same line again updates.
+
 **Debian and Ubuntu** (x86_64, Debian 12 / Ubuntu 22.04 or newer):
 
 ```bash
-curl -fLO https://github.com/crljnlabs/git-cowork/releases/download/v0.1.8/git-cowork_0.1.8_amd64.deb
-sudo apt install ./git-cowork_0.1.8_amd64.deb
+v=$(curl -fsSL https://api.github.com/repos/crljnlabs/git-cowork/releases | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1)
+curl -fLo /tmp/git-cowork.deb https://github.com/crljnlabs/git-cowork/releases/download/v$v/git-cowork_${v}_amd64.deb
+sudo apt install /tmp/git-cowork.deb
 ```
 
 **Fedora** (x86_64, Fedora 36 or newer):
 
 ```bash
-sudo dnf install https://github.com/crljnlabs/git-cowork/releases/download/v0.1.8/git-cowork-0.1.8-1.x86_64.rpm
+v=$(curl -fsSL https://api.github.com/repos/crljnlabs/git-cowork/releases | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1)
+sudo dnf install https://github.com/crljnlabs/git-cowork/releases/download/v$v/git-cowork-$v-1.x86_64.rpm
 ```
 
 **Arch Linux** (x86_64): from the next release on, each release has an Arch
