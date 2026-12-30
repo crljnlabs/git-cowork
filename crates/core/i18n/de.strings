@@ -408,3 +408,18 @@
 /* Linux: a branch's worktree, from the branch's menu. */
 "Open Worktree in Terminal" = "Worktree im Terminal öffnen";
 "Copy Worktree Path" = "Worktree-Pfad kopieren";
+
+/* The first SSH connection to a server, and a clone that failed. */
+"Trust %@?" = "%@ vertrauen?";
+"Trust and Continue" = "Vertrauen und fortfahren";
+"Trust and Clone" = "Vertrauen und klonen";
+"The key couldn't be saved" = "Der Schlüssel konnte nicht gespeichert werden";
+"It's the first SSH connection to this server from this computer. Its key is:\n\n%@" = "Das ist die erste SSH-Verbindung von diesem Computer zu diesem Server. Sein Schlüssel ist:\n\n%@";
+"That is the key %@ publishes for itself." = "Genau diesen Schlüssel gibt %@ selbst als seinen an.";
+"If you want to be sure it's the right server, compare the key with the one its documentation or its administrator gives you." = "Wenn du sichergehen willst, dass es der richtige Server ist, vergleiche den Schlüssel mit dem aus seiner Dokumentation oder von seinem Administrator.";
+"This server's SSH key has changed" = "Der SSH-Schlüssel dieses Servers hat sich geändert";
+"Nothing was sent. The server may have been set up anew, or someone is pretending to be it. Ask whoever runs the server before you remove the old key from known_hosts (ssh-keygen -R and the server's name)." = "Es wurde nichts gesendet. Vielleicht wurde der Server neu eingerichtet, vielleicht gibt sich jemand für ihn aus. Frag beim Betreiber nach, bevor du den alten Schlüssel aus known_hosts entfernst (ssh-keygen -R und der Name des Servers).";
+"The server didn't accept an SSH key from this computer. Add your account and choose Create SSH Key there, or clone with the https:// address." = "Der Server hat keinen SSH-Schlüssel dieses Computers angenommen. Füge deinen Account hinzu und wähle dort „SSH-Schlüssel erstellen“, oder klone mit der https://-Adresse.";
+"This repository needs a sign-in. Add your account for this server, then clone again. If you're signed in, check that the account may read the repository." = "Für dieses Repository musst du angemeldet sein. Füge deinen Account für diesen Server hinzu und klone dann noch einmal. Bist du schon angemeldet, prüfe, ob der Account das Repository lesen darf.";
+"The server can't be reached. Check the address and your internet connection, then try again." = "Der Server ist nicht erreichbar. Prüfe die Adresse und deine Internetverbindung und versuche es dann noch einmal.";
+"This server wants a sign-in, but its address starts with http://, which isn't encrypted. git-cowork signs in over https:// or SSH only: use one of those addresses." = "Dieser Server verlangt eine Anmeldung, aber seine Adresse beginnt mit http:// und ist damit nicht verschlüsselt. git-cowork meldet sich nur über https:// oder SSH an: Nimm eine dieser Adressen.";

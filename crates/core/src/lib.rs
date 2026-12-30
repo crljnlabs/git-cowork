@@ -40,6 +40,7 @@ pub mod run;
 pub mod semantic_version;
 pub mod session;
 pub mod shortcuts;
+pub mod ssh_host;
 pub mod stash;
 pub mod submodule;
 pub mod status;

@@ -8,6 +8,7 @@ use gpui_kit::*;
 use git_cowork_core::failure::GitFailure;
 use git_cowork_core::remote::{self, PullMode, PullResult};
 use git_cowork_core::run::GitError;
+use git_cowork_core::ssh_host;
 use git_cowork_core::stash;
 
 use super::HistoryView;
@@ -360,6 +361,58 @@ impl HistoryView {
     /// RepoModel.report / problem(for:): a failed command in plain words
     /// with the obvious next step, git's own output under Details.
     pub(super) fn report(&mut self, label: &str, error: GitError, cx: &mut Context<Self>) {
+        if GitFailure::classify(&error.message) == GitFailure::HostKeyUnknown {
+            return self.ask_host_key(label.to_string(), error, cx);
+        }
+        self.report_as_is(label, error, cx);
+    }
+
+    /// The first SSH connection to a server (this app's own): fetches its key
+    /// and asks whether to trust it, then runs the command again. Where the key
+    /// can't be fetched, the terminal has to do.
+    fn ask_host_key(&mut self, label: String, error: GitError, cx: &mut Context<Self>) {
+        let path = self.repo.path.clone();
+        let remotes = self.repo.remote_names.clone();
+        let named = error.args.iter().find(|a| remotes.contains(a)).cloned();
+        let upstream = self.repo.status.upstream.as_deref().and_then(|u| remote::split_remote(u, &remotes)).map(|(r, _)| r.to_string());
+        let remote = named.or(upstream).or_else(|| remotes.first().cloned());
+        cx.spawn(async move |this, cx| {
+            let offer = cx
+                .background_executor()
+                .spawn(async move {
+                    let url = git_cowork_core::run::text(&path, &["remote", "get-url", &remote?]);
+                    ssh_host::offer(&ssh_host::target(&url)?)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(offer) = offer else { return this.report_as_is(&label, error, cx) };
+                let details = Some((Some(format!("git {}", error.args.join(" "))), error.message.clone()));
+                let (title, message) = host_key_question(&offer);
+                let args = error.args.clone();
+                let trust = AlertButton::new(tr("Trust and Continue"), Role::Primary, move |this, window, cx| {
+                    if let Err(e) = ssh_host::trust(&offer) {
+                        return this.inform(tr("The key couldn't be saved").into(), e.to_string(), cx);
+                    }
+                    this.run_git(
+                        label,
+                        Refresh::All,
+                        move |root| {
+                            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                            remote::perform(root, &a)
+                        },
+                        |_, _, _, _| {},
+                        window,
+                        cx,
+                    )
+                });
+                this.problem(title, message, true, details, vec![trust], cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn report_as_is(&mut self, label: &str, error: GitError, cx: &mut Context<Self>) {
         let (title, message, info, actions) = self.describe(label, &error);
         let command = Some(format!("git {}", error.args.join(" ")));
         self.problem(title, message, info, Some((command, error.message)), actions, cx);
@@ -515,6 +568,10 @@ impl HistoryView {
                     this.open_terminal(cx)
                 }));
             }
+            GitFailure::HostKeyChanged => {
+                title = tr("This server's SSH key has changed").into();
+                message = tr(HOST_KEY_CHANGED).into();
+            }
             GitFailure::NoWriteAccess => {
                 title = tr("Your account can't push here").into();
                 message = tr("You're signed in, but this account may only read the repository. Ask its owner for write access, or pick an account that has it (status bar, or Settings > Accounts).").into();
@@ -655,6 +712,19 @@ impl HistoryView {
             );
         })
     }
+}
+
+pub(super) const HOST_KEY_CHANGED: &str = "Nothing was sent. The server may have been set up anew, or someone is pretending to be it. Ask whoever runs the server before you remove the old key from known_hosts (ssh-keygen -R and the server's name).";
+
+/// Title and message for a server ssh doesn't know yet.
+pub(super) fn host_key_question(offer: &ssh_host::Offer) -> (String, String) {
+    let first = trf("It's the first SSH connection to this server from this computer. Its key is:\n\n%@", &[&offer.fingerprint]);
+    let advice = if offer.published {
+        trf("That is the key %@ publishes for itself.", &[&offer.host])
+    } else {
+        tr("If you want to be sure it's the right server, compare the key with the one its documentation or its administrator gives you.").to_string()
+    };
+    (trf("Trust %@?", &[&offer.host]), format!("{first}\n\n{advice}"))
 }
 
 /// "Open Accounts" (RepoModel.openAccountsSettings): Settings, where the
