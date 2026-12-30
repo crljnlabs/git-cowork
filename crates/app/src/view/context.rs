@@ -253,7 +253,7 @@ impl HistoryView {
     /// rebase?), the remote branch is gone, or git stopped.
     fn show_pulled(&mut self, pulled: Result<git_cowork_core::remote::PullResult, GitError>, remote_ref: String, local: String, cx: &mut Context<Self>) {
         match pulled {
-            Ok(git_cowork_core::remote::PullResult::Diverged { ahead, behind }) => self.ask_merge_or_rebase(&remote_ref, Some((remote_ref.clone(), local)), ahead, behind, cx),
+            Ok(git_cowork_core::remote::PullResult::Diverged { ahead, behind }) => self.ask_merge_or_rebase(&remote_ref, Some((remote_ref.clone(), local)), ahead, behind, false, cx),
             Ok(git_cowork_core::remote::PullResult::UpstreamGone) => self.inform(
                 trf("%@ doesn't exist anymore", &[&remote_ref]),
                 tr("It was probably deleted on the server, for example after its pull request was merged. Nothing was pulled. Push to create it again, or switch to another branch.").into(),

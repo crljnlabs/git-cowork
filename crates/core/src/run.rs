@@ -219,13 +219,29 @@ pub fn text(dir: &Path, args: &[&str]) -> String {
     if o.ok() { o.text() } else { String::new() }
 }
 
+impl Output {
+    /// What git said about a failure. Usually stderr; `git merge` and `git
+    /// pull` name their conflicts on stdout.
+    pub fn failure_text(&self) -> String {
+        let out = self.text();
+        let out = out.trim();
+        let conflicts = out.lines().any(|l| l.starts_with("CONFLICT ("));
+        match (self.stderr.is_empty(), out.is_empty()) {
+            (true, true) => format!("exit code {}", self.code),
+            (true, false) => out.to_string(),
+            (false, _) if conflicts => format!("{out}\n{}", self.stderr),
+            _ => self.stderr.clone(),
+        }
+    }
+}
+
 /// For actions: Ok, or git's error message.
 pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output, GitError> {
     let o = execute(dir, args, input);
     if o.ok() {
         Ok(o)
     } else {
-        let message = if o.stderr.is_empty() { format!("exit code {}", o.code) } else { o.stderr.clone() };
+        let message = o.failure_text();
         Err(GitError { args: args.iter().map(|s| s.to_string()).collect(), message })
     }
 }
@@ -234,6 +250,15 @@ pub fn run(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Output, Gi
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_failure_names_conflicts_from_stdout() {
+        let o = |out: &str, err: &str| Output { code: 1, stdout: out.into(), stderr: err.into() }.failure_text();
+        assert_eq!(o("", ""), "exit code 1");
+        assert_eq!(o("Auto-merging a\nCONFLICT (content): Merge conflict in a\n", ""), "Auto-merging a\nCONFLICT (content): Merge conflict in a");
+        assert_eq!(o("CONFLICT (content): Merge conflict in a\n", "From server"), "CONFLICT (content): Merge conflict in a\nFrom server");
+        assert_eq!(o("some progress", "fatal: no"), "fatal: no");
+    }
 
     /// GitDefaultsTests.onlyServerCommandsTimeOut.
     #[test]

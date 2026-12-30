@@ -104,7 +104,7 @@ pub fn run_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &s
     if o.ok() {
         Ok(o)
     } else {
-        let message = if o.stderr.is_empty() { format!("exit code {}", o.code) } else { o.stderr.clone() };
+        let message = o.failure_text();
         Err(GitError { args: args.iter().map(|s| s.to_string()).collect(), message })
     }
 }

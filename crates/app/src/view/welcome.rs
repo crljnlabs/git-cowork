@@ -614,6 +614,11 @@ impl WelcomeView {
             this.update(cx, |this, cx| {
                 if let Some(c) = this.clone.as_mut() {
                     c.parent = path;
+                    // What was said was about the old folder.
+                    c.existing = None;
+                    c.error = None;
+                    c.sign_in = false;
+                    c.offer = None;
                 }
                 cx.notify();
             })

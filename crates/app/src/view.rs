@@ -524,7 +524,7 @@ fn build_rows(repo: &Repo, search: Option<&search::Search>) -> HistoryRows {
         .enumerate()
         .filter_map(|(i, s)| Some((i, s.branch().map(str::to_string), *index.get(s.parent.as_deref()?)?)))
         .collect();
-    let src = WipSource { changes: repo.status.change_count(), head: index.get(repo.head_id.as_str()).copied(), others, stashes };
+    let src = WipSource { changes: repo.status.change_count(), in_progress: repo.status.operation.is_some(), head: index.get(repo.head_id.as_str()).copied(), others, stashes };
     HistoryRows::build(&repo.graph, &src)
 }
 
