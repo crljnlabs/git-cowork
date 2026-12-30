@@ -240,6 +240,11 @@
 "Update in PowerShell:" = "Aktualisiere in PowerShell:";
 "Download the new version from the release page." = "Lade die neue Version von der Versionsseite herunter.";
 "Open Release Page" = "Versionsseite öffnen";
+"git-cowork restarts when it's done." = "git-cowork startet danach neu.";
+"Updating… git-cowork restarts when it's done." = "Wird aktualisiert … git-cowork startet danach neu.";
+"The download is damaged. Try again." = "Der Download ist beschädigt. Versuche es noch einmal.";
+"The update was cancelled." = "Das Update wurde abgebrochen.";
+"The update didn't install: %@" = "Das Update wurde nicht installiert: %@";
 "Builds made with cargo don't update themselves. Use git pull and cargo build in your git-cowork folder." = "Mit cargo gebaute Versionen aktualisieren sich nicht selbst. Nutze git pull und cargo build in deinem git-cowork-Ordner.";
 "Once a day, git-cowork asks GitHub for the newest release. Nothing about you or your repositories is sent. When there's a new version, the status bar shows how to install it." = "Einmal am Tag fragt git-cowork bei GitHub nach der neuesten Version. Dabei wird nichts über dich oder deine Repositories gesendet. Gibt es eine neue Version, zeigt die Statusleiste, wie du sie installierst.";
 

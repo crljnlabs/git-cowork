@@ -1,9 +1,9 @@
 //! Updater.swift and UpdateBadge.swift: asks GitHub every half hour for a
 //! newer release (the Swift app: once a day). The status bar then shows "Update to 0.2.0", whose panel
-//! gives the command that installs it (update_check::update_way); Check for
-//! Updates… in the repository menu asks at once. Only the check talks to
-//! the network: one unauthenticated request to api.github.com, nothing
-//! about you or your repositories.
+//! installs it at a click and starts git-cowork again (update_install), or
+//! gives the command (update_check::update_way); Check for Updates… in the
+//! repository menu asks at once. The check is one unauthenticated request to
+//! api.github.com, nothing about you or your repositories.
 
 use git_cowork_core::i18n::{tr, trf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,6 +14,7 @@ use gpui_kit::*;
 use git_cowork_core::host::Request;
 use git_cowork_core::semantic_version::SemanticVersion;
 use git_cowork_core::update_check::{self, GitHubRelease, Install, Shell, System, UpdateWay};
+use git_cowork_core::update_install::{self, Installer};
 
 use super::changes::primary_button;
 use super::parts::{AlertButton, Role};
@@ -24,6 +25,10 @@ pub struct Updater {
     /// This copy's version (GIT_COWORK_DEBUG_VERSION pretends another).
     pub current: Option<SemanticVersion>,
     pub way: UpdateWay,
+    /// What installs the update at a click; found with the first check.
+    pub installer: Option<Installer>,
+    pub installing: bool,
+    pub install_error: Option<String>,
     /// A newer release, once found.
     pub available: Option<GitHubRelease>,
     pub checking: bool,
@@ -46,7 +51,7 @@ impl Updater {
             return s.0.clone();
         }
         let current = env("GIT_COWORK_DEBUG_VERSION").or_else(|| Some(env!("CARGO_PKG_VERSION").into())).and_then(|v| SemanticVersion::new(&v));
-        let e = cx.new(|_| Updater { current, way: way(), available: None, checking: false, error: None, started: false, _loop: None });
+        let e = cx.new(|_| Updater { current, way: way(), installer: None, installing: false, install_error: None, available: None, checking: false, error: None, started: false, _loop: None });
         cx.set_global(Shared(e.clone()));
         e
     }
@@ -123,8 +128,9 @@ impl Updater {
                 u.checking = false;
                 cx.notify();
                 match answer {
-                    Ok(release) => {
+                    Ok((release, installer)) => {
                         remember_check();
+                        u.installer = installer;
                         u.error = None;
                         u.available = release.filter(|r| r.version > current);
                         true
@@ -137,11 +143,56 @@ impl Updater {
             })
         })
     }
+
+    /// Updater.install: installs the release that was found, then quits and
+    /// starts the new version. An error stays in the panel.
+    pub fn install(this: &Entity<Self>, cx: &mut App) {
+        let job = this.update(cx, |u, cx| {
+            if u.installing {
+                return None;
+            }
+            let job = (u.installer.clone()?, u.available.clone()?.version);
+            (u.installing, u.install_error) = (true, None);
+            cx.notify();
+            Some(job)
+        });
+        let Some((installer, version)) = job else { return };
+        let this = this.clone();
+        cx.spawn(async move |cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let start = update_install::start_path(&exe(), appimage().as_deref());
+                    let next = update_install::install(&installer, System::current(), &version)?;
+                    update_install::after_quit(&next, &start)
+                })
+                .await;
+            cx.update(|cx| match done {
+                Ok(()) => cx.quit(),
+                Err(e) => this.update(cx, |u, cx| {
+                    (u.installing, u.install_error) = (false, Some(e));
+                    cx.notify();
+                }),
+            })
+        })
+        .detach();
+    }
+}
+
+/// The running program. On Linux current_exe is already the real file; on
+/// macOS the link a copy might be started through is resolved here.
+fn exe() -> std::path::PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if cfg!(windows) { exe } else { exe.canonicalize().unwrap_or(exe) }
+}
+
+fn appimage() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPIMAGE").map(Into::into)
 }
 
 /// GitHub's list of releases (the newest ten), and the newest this system
 /// can install. install.sh asks the same list.
-fn fetch(current: &SemanticVersion) -> Result<Option<GitHubRelease>, String> {
+fn fetch(current: &SemanticVersion) -> Result<(Option<GitHubRelease>, Option<Installer>), String> {
     // Same variable install.sh reads, so one setting points both at a test server.
     let api = env("GIT_COWORK_API_BASE").unwrap_or_else(|| format!("https://api.github.com/repos/{}", update_check::REPOSITORY));
     let mut request = Request::get(format!("{api}/releases?per_page=10"));
@@ -151,17 +202,27 @@ fn fetch(current: &SemanticVersion) -> Result<Option<GitHubRelease>, String> {
     let answer = crate::net::send(&request)?;
     let list = (answer.status == 200).then(|| GitHubRelease::parse_list(&answer.body)).flatten();
     let list = list.ok_or_else(|| tr("Couldn't read the newest release from GitHub.").to_string())?;
-    Ok(update_check::newest(&list, System::current()).cloned())
+    // Asked each time: the copy may have been installed another way since.
+    let installer = with_install(|i| {
+        let exe = exe();
+        let owner = if i.system == System::Linux { update_install::owner(&exe) } else { None };
+        // {app}/lib/git-cowork/git-cowork.exe, and the setup's uninstaller in {app}.
+        let uninstaller = exe.ancestors().nth(3).is_some_and(|app| app.join("unins000.exe").exists());
+        update_install::installer(&update_check::update_way(i), i, owner, appimage(), uninstaller)
+    });
+    let system = System::current();
+    let release = update_check::newest_with(&list, |v| update_install::file(installer.as_ref(), system, v)).cloned();
+    Ok((release, installer))
 }
 
 /// How this copy updates, from where it runs. GIT_COWORK_DEBUG_UPDATE_WAY
 /// (homebrew, terminal, powershell, download) shows another way's panel.
 fn way() -> UpdateWay {
-    let exe = std::env::current_exe().ok();
-    // On Linux current_exe is already the real file; on macOS the link a
-    // copy might be started through is resolved here.
-    let exe = if cfg!(windows) { exe } else { exe.map(|e| e.canonicalize().unwrap_or(e)) };
-    let exe = exe.map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    with_install(update_check::update_way)
+}
+
+fn with_install<T>(f: impl FnOnce(&Install) -> T) -> T {
+    let exe = exe().to_string_lossy().into_owned();
     let home = git_cowork_core::dirs::home().map(|h| h.to_string_lossy().into_owned());
     let local = env("LOCALAPPDATA");
     let mut install = Install {
@@ -180,7 +241,7 @@ fn way() -> UpdateWay {
         Some("download") => install = fake(System::Linux, "/usr/lib/git-cowork/git-cowork"),
         _ => {}
     }
-    update_check::update_way(&install)
+    f(&install)
 }
 
 /// How often the automatic check asks GitHub.
@@ -217,6 +278,7 @@ pub fn check_and_prompt(cx: &mut App) {
         Nothing,
         Copy(String),
         Open(String),
+        Install,
     }
     let Some(window) = cx.active_window() else { return };
     let updater = Updater::shared(cx);
@@ -250,6 +312,10 @@ pub fn check_and_prompt(cx: &mut App) {
             };
             let title = trf("git-cowork %@ is available", &[&r.version]);
             match u.way.clone() {
+                _ if u.installer.is_some() => {
+                    let detail = trf("You have %@. Update now? git-cowork restarts when it's done.", &[&current]);
+                    prompt(title, detail, vec![tr("Update Now"), tr("Later")], cx).map(|a| (a, Then::Install))
+                }
                 UpdateWay::Command(shell, command) => {
                     let detail = format!("{}\n\n{}\n{command}", trf("You have %@.", &[&current]), command_intro(shell));
                     prompt(title, detail, vec![tr("Copy Command"), tr("Later")], cx).map(|a| (a, Then::Copy(command)))
@@ -268,6 +334,20 @@ pub fn check_and_prompt(cx: &mut App) {
         }
         match then {
             Then::Nothing => {}
+            Then::Install => {
+                cx.update(|cx| Updater::install(&updater, cx));
+                // No window shows how it goes here: say it if it fails.
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    let (busy, error) = updater.read_with(cx, |u, _| (u.installing, u.install_error.clone()));
+                    if !busy {
+                        if let Some(e) = error {
+                            let _ = cx.update(|cx| prompt(tr("The update didn't install.").into(), e, vec![tr("OK")], cx));
+                        }
+                        break;
+                    }
+                }
+            }
             Then::Copy(command) => {
                 let _ = cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(command)));
             }
@@ -319,7 +399,8 @@ impl HistoryView {
         let r = u.available.clone()?;
         let current = u.current.as_ref().map(ToString::to_string).unwrap_or_else(|| "?".into());
         let way = u.way.clone();
-        let error = u.error.clone();
+        let error = u.install_error.clone().or_else(|| u.error.clone());
+        let (installs, installing) = (u.installer.is_some(), u.installing);
         let mut card = div()
             .id("update-card")
             .w(px(340.))
@@ -342,6 +423,17 @@ impl HistoryView {
         // ActionButtonStyle.primary.
         let button = |id: &'static str, label: &'static str| primary_button(id, label, None, p.accent, p);
         let action = match &way {
+            _ if installing => {
+                card = card.child(text(tr("Updating… git-cowork restarts when it's done."), 12., p.secondary).whitespace_normal());
+                None
+            }
+            _ if installs => {
+                card = card.child(text(tr("git-cowork restarts when it's done."), 12., p.secondary).whitespace_normal());
+                Some(button("update-install", tr("Update Now")).on_click(|_, _, cx| {
+                    let updater = Updater::shared(cx);
+                    Updater::install(&updater, cx);
+                }))
+            }
             UpdateWay::Command(shell, command) => {
                 card = card.child(text(command_intro(*shell), 12., p.secondary)).child(
                     div()
@@ -367,7 +459,7 @@ impl HistoryView {
         if let Some(e) = error {
             card = card.child(text(e, 11., p.deleted).whitespace_normal());
         }
-        let notes_link = r.page.clone().filter(|_| way != UpdateWay::Download).map(|page| {
+        let notes_link = r.page.clone().filter(|_| installs || way != UpdateWay::Download).map(|page| {
             div()
                 .id("update-release-notes")
                 .cursor_pointer()
@@ -427,6 +519,18 @@ impl HistoryView {
         };
         let title = trf("git-cowork %@ is available", &[&r.version]);
         match u.way.clone() {
+            _ if u.installer.is_some() => {
+                let message = trf("You have %@. Update now? git-cowork restarts when it's done.", &[&current]);
+                let update = AlertButton::new(tr("Update Now"), Role::Primary, move |this: &mut Self, window, cx| {
+                    let updater = Updater::shared(cx);
+                    Updater::install(&updater, cx);
+                    // The panel says how it goes.
+                    let size = window.viewport_size();
+                    this.update_panel_at = Some(point(size.width - px(8.), size.height - px(m::STATUSBAR + 4.)));
+                    cx.notify();
+                });
+                self.alert(title, message, None, vec![AlertButton::cancel(tr("Later")), update], cx);
+            }
             UpdateWay::Command(shell, command) => {
                 let message = format!("{}\n\n{}\n{command}", trf("You have %@.", &[&current]), command_intro(shell));
                 let copy = AlertButton::new(tr("Copy Command"), Role::Primary, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(command)));

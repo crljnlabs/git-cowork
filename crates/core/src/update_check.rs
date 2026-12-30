@@ -1,9 +1,8 @@
 //! GitHubRelease.swift, and what Updater.swift decides without a window:
-//! which release is new, and how this copy gets it. The former Swift app
-//! installed the update itself (its bundled install.sh). git-cowork shows a
-//! command to paste into a terminal instead, picked by where the running
-//! copy was installed, so the update replaces it rather than putting a
-//! second copy somewhere else.
+//! which release is new, and how this copy gets it, picked by where the
+//! running copy was installed, so the update replaces it rather than putting
+//! a second copy somewhere else. `update_install` does it at a click; the
+//! command stays for whoever prefers the terminal.
 
 use crate::semantic_version::SemanticVersion;
 
@@ -98,7 +97,12 @@ pub fn asset(system: System, version: &SemanticVersion) -> String {
 /// Pre-releases count, unlike on the Mac (Updater.check): every release
 /// so far is one (packages.yml), and install.sh installs them too.
 pub fn newest(releases: &[GitHubRelease], system: System) -> Option<&GitHubRelease> {
-    releases.iter().find(|r| !r.draft && r.assets.contains(&asset(system, &r.version)))
+    newest_with(releases, |v| asset(system, v))
+}
+
+/// The same for a copy that needs another file, a package for example.
+pub fn newest_with(releases: &[GitHubRelease], file: impl Fn(&SemanticVersion) -> String) -> Option<&GitHubRelease> {
+    releases.iter().find(|r| !r.draft && r.assets.contains(&file(&r.version)))
 }
 
 /// How this copy is updated.

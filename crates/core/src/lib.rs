@@ -32,6 +32,7 @@ pub mod refs;
 pub mod remote_links;
 pub mod settings;
 pub mod update_check;
+pub mod update_install;
 pub mod i18n;
 pub mod query;
 pub mod remote;
