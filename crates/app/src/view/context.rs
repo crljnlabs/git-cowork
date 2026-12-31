@@ -537,7 +537,7 @@ impl HistoryView {
                             window,
                             cx,
                             move |this, window, cx| this.remove_in_background(wt.path, plan.force, main, current, None, window, cx),
-                            move |this, cx| this.remove_worktree(again, cx),
+                            move |this, _, cx| this.remove_worktree(again, cx),
                         )
                     },
                     cx,
@@ -552,14 +552,14 @@ impl HistoryView {
     /// said nothing gets lost, looks again (in the background). Still so:
     /// `go`. Something was written since it was asked: `ask_again`, which
     /// then says what is lost.
-    fn if_still_loses_nothing(
+    pub(super) fn if_still_loses_nothing(
         &mut self,
         path: PathBuf,
         plan: RemovalPlan,
         window: &mut Window,
         cx: &mut Context<Self>,
         go: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        ask_again: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        ask_again: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         if !plan.force || !plan.loses_nothing() {
             go(self, window, cx);
@@ -567,7 +567,7 @@ impl HistoryView {
         }
         cx.spawn_in(window, async move |this, cx| {
             let still = cx.background_executor().spawn(async move { plan.still_loses_nothing(&path) }).await;
-            this.update_in(cx, |this, window, cx| if still { go(this, window, cx) } else { ask_again(this, cx) }).ok();
+            this.update_in(cx, |this, window, cx| if still { go(this, window, cx) } else { ask_again(this, window, cx) }).ok();
         })
         .detach();
     }
@@ -583,7 +583,7 @@ impl HistoryView {
     /// never inside the folder it deletes. `leave_first` moves this tab to
     /// the main worktree before the folder goes. `then` runs once it's gone.
     #[allow(clippy::too_many_arguments)]
-    fn remove_in_background(
+    pub(super) fn remove_in_background(
         &mut self,
         path: PathBuf,
         force: bool,
@@ -696,7 +696,7 @@ impl HistoryView {
                                 });
                                 this.remove_in_background(wt.path, plan.force, main, false, Some(delete), window, cx)
                             },
-                            move |this, cx| this.remove_worktree_and_delete(again, again_name, cx),
+                            move |this, _, cx| this.remove_worktree_and_delete(again, again_name, cx),
                         )
                     },
                     cx,

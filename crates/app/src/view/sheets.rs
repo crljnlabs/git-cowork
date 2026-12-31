@@ -23,6 +23,7 @@ use super::menu::MenuItem;
 use super::{HistoryView, icon, text};
 use crate::theme::{self, Palette, alpha};
 
+pub(super) mod merge;
 mod publish;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +52,10 @@ pub enum SheetKind {
     RenameWorkspace { old: String },
     /// CreatePullSheet: title, description, base, draft; pushes first if needed.
     CreatePull { branch: String },
+    /// Merge Pull Request (this app's own): asks GitHub, then merges.
+    MergePull { number: i64 },
+    /// It is merged: what is left of it and can be deleted.
+    PullMerged { number: i64 },
     /// CreateReleaseSheet: a release for `tag`, or for a new tag at `sha`.
     /// The tag is pushed first; the release's page opens afterwards.
     CreateRelease { tag: Option<String>, sha: String },
@@ -93,6 +98,8 @@ pub struct Sheet {
     start: Vec<super::task_start::StartTarget>,
     /// Publish Repository: accounts, owners, and what an earlier try made.
     publish: Option<publish::PublishState>,
+    /// Merge Pull Request: what GitHub says about it, later what is left.
+    merge: Option<merge::MergeSheet>,
     _subs: Vec<Subscription>,
 }
 
@@ -182,6 +189,7 @@ impl HistoryView {
             SheetKind::NewTag { .. } => vec![field(tr("Tag name, e.g. v1.2.0"), "", window, cx), field(tr("Message (optional, makes an annotated tag)"), "", window, cx)],
             SheetKind::RenameBranch(old) => vec![field(tr("New name"), old, window, cx)],
             SheetKind::RenameWorkspace { old } => vec![field(tr("Name"), old, window, cx)],
+            SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => vec![],
             SheetKind::Stash => vec![field(tr("Message (optional)"), "", window, cx)],
             // "Use for all repositories" starts on.
             SheetKind::Identity => vec![field(tr("Name"), &full_user_name(), window, cx), field(tr("Email"), "", window, cx)],
@@ -319,9 +327,11 @@ impl HistoryView {
             task,
             start: Vec::new(),
             publish: None,
+            merge: None,
             _subs: subs,
         });
         publish::opened(self, cx);
+        merge::opened(self, window, cx);
         if let Some(SheetKind::StartTask { id, .. }) = self.sheet.as_ref().map(|s| s.kind.clone()) {
             let targets = self.start_targets(&id, cx);
             if let Some(s) = self.sheet.as_mut() {
@@ -433,6 +443,7 @@ impl HistoryView {
                 (names::is_valid(&v0) && v0 != *old && !taken, taken.then(|| trf("A branch named %@ already exists.", &[&v0])))
             }
             SheetKind::Stash => (true, None),
+            SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => (merge::state(s), None),
             SheetKind::Identity => (!v0.trim().is_empty() && s.value(1, cx).contains('@'), None),
             SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
@@ -731,6 +742,7 @@ impl HistoryView {
                 self.run_sheet(label, move |root| remote::push_to_with(root, &branch, &remote, &v0, force), |_, _, _| {}, window, cx)
             }
             SheetKind::Publish { .. } => publish::submit(self, window, cx),
+            SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => merge::submit(self, window, cx),
             SheetKind::AddRemote { then_push } => {
                 let url = v1.trim().to_string();
                 let name = v0.clone();
@@ -1324,6 +1336,16 @@ impl HistoryView {
                 let term = self.links(None).map(|l| l.pull_request_term()).unwrap_or("Pull Request");
                 (trf("Create %@", &[&term]), if problem.is_none() { tr("Create") } else { tr("Push and Create") })
             }
+            SheetKind::MergePull { number } => {
+                let (title, content, confirm) = merge::merge_body(self, s, *number, p, cx);
+                body = body.child(content);
+                (title, confirm)
+            }
+            SheetKind::PullMerged { number } => {
+                let (title, content, confirm) = merge::merged_body(self, s, *number, p, cx);
+                body = body.child(content);
+                (title, confirm)
+            }
             SheetKind::CreateRelease { tag, sha } => {
                 let area_focused = s.area.as_ref().is_some_and(|a| a.focus_handle(cx).is_focused(window));
                 let short: String = sha.chars().take(7).collect();
@@ -1583,6 +1605,9 @@ impl HistoryView {
                 (tr("Add Worktree").into(), tr("Create Worktree"))
             }
         };
+        // Merged and nothing left to delete: just the one button.
+        let merged = matches!(s.kind, SheetKind::PullMerged { .. });
+        let only_done = merged && confirm == "OK";
         let buttons = div()
             .flex()
             .items_center()
@@ -1592,16 +1617,20 @@ impl HistoryView {
                     SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } => tr("Creating…"),
                     SheetKind::Publish { .. } => tr("Publishing…"),
                     SheetKind::StartTask { .. } => tr("Starting…"),
+                    SheetKind::MergePull { .. } => tr("Merging…"),
                     _ => tr("Working…"),
                 };
                 d.child(icon("loader-circle", 12., p.secondary)).child(text(busy, 11., p.secondary))
             })
             .child(div().flex_1())
-            .child(push_button("sheet-cancel", tr("Cancel"), false, !s.running, p).when(!s.running, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| {
-                    this.close_sheet(window, cx);
+            .when(!only_done, |d| {
+                let title = if merged { tr("Keep All") } else { tr("Cancel") };
+                d.child(push_button("sheet-cancel", title, false, !s.running, p).when(!s.running, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| {
+                        this.close_sheet(window, cx);
+                    }))
                 }))
-            }))
+            })
             .child(push_button("sheet-confirm", confirm, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.submit_sheet(window, cx)))));
         let card = div()
             .id("sheet-card")
