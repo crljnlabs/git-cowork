@@ -164,9 +164,14 @@ mod tests {
         let (other, page) = browser.join().unwrap();
         assert!(other.iter().all(|r| r.starts_with("HTTP/1.1 404")), "{other:?}");
         assert!(page.starts_with("HTTP/1.1 200") && page.contains("<p>") && !page.contains("good"), "{page}");
-        // Over with the sign-in: nothing listens any more.
+        // Over with the sign-in: nothing listens any more. A program that
+        // another test starts right now has a copy of the port until it runs.
         drop(s);
-        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+        let end = Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            assert!(Instant::now() < end, "still listening");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Run by hand against a real Gitea or Forgejo, or a server that answers

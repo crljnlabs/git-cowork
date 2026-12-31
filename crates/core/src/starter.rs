@@ -191,6 +191,7 @@ mod tests {
         crate::log::run(&dir, &["init", "-q"], None).unwrap();
         crate::log::run(&dir, &["config", "user.name", "Anna Muster"], None).unwrap();
         crate::log::run(&dir, &["config", "user.email", "anna@example.com"], None).unwrap();
+        crate::log::run(&dir, &["config", "commit.gpgsign", "false"], None).unwrap();
         let rust = GITIGNORES.iter().position(|(n, _)| *n == "Rust").unwrap();
         let s = Starter { readme: true, gitignore: Some(rust), license: Some(0) };
         // Their own readme stays; the others are new.
@@ -212,6 +213,7 @@ mod tests {
         crate::log::run(&dir, &["init", "-q"], None).unwrap();
         crate::log::run(&dir, &["config", "user.name", "T"], None).unwrap();
         crate::log::run(&dir, &["config", "user.email", "t@example.com"], None).unwrap();
+        crate::log::run(&dir, &["config", "commit.gpgsign", "false"], None).unwrap();
         let s = Starter { readme: true, ..Default::default() };
         assert_eq!(write(&dir, "My App", &s).unwrap(), ["README.md"]);
         assert_eq!(std::fs::read_to_string(dir.join("README.md")).unwrap(), "# My App\n");
