@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 
 use git_cowork_core::git::{SidebarHost, SidebarHostState};
-use git_cowork_core::host::{self as api, CICheck, CIResult, CIState, CreatePullResult, HostAccount, HostPollRules, HostPull};
+use git_cowork_core::host::{self as api, CICheck, CIResult, CIState, CreatePullResult, HostAccount, HostPollRules, HostPull, MergeMethod, MergeResult, MergeRules, MergeState, MergeStatus};
 use git_cowork_core::remote_links::{HostKind, RemoteLinks};
 
 use crate::accounts;
@@ -44,6 +44,14 @@ impl Global for HostStatuses {}
 
 /// A failed request: its message, and whether signing in again fixes it.
 struct Problem(String, bool);
+
+/// Why a pull request wasn't merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeProblem {
+    /// Its branch has other commits than the ones the sheet showed.
+    HeadMoved,
+    Other(String),
+}
 
 impl HostStatus {
     /// HostStatus.of: the shared status for a remote. None for a host of unknown kind.
@@ -81,6 +89,11 @@ impl HostStatus {
 
     pub fn can_create_pulls(&self) -> bool {
         self.demo || self.account.is_some()
+    }
+
+    /// Merging is there for GitHub only.
+    pub fn can_merge_pulls(&self) -> bool {
+        self.links.kind == Some(HostKind::Github) && self.can_create_pulls()
     }
 
     pub fn is_gitlab(&self) -> bool {
@@ -359,6 +372,99 @@ impl HostStatus {
     }
 }
 
+impl HostStatus {
+    /// This app's own: how the repository lets pull requests be merged, and
+    /// whether this one can be now. Waits while GitHub is working that out.
+    pub fn merge_info(this: &Entity<Self>, number: i64, cx: &mut App) -> Task<Result<(MergeRules, MergeStatus), String>> {
+        let s = this.read(cx);
+        if s.demo {
+            let head_sha = s.pulls.iter().find(|p| p.number == number).map(|p| p.head_sha.clone()).unwrap_or_default();
+            return Task::ready(Ok((MergeRules { methods: MergeMethod::ALL.to_vec(), deletes_branch: false }, MergeStatus { state: MergeState::Ready, head_sha })));
+        }
+        let (account, path) = (s.account.clone(), s.links.path.clone());
+        let Some(acc) = account else { return Task::ready(Err(accounts::no_token(&s.links.host))) };
+        cx.background_executor().spawn(async move {
+            let token = accounts::tokens(&acc)?.ok_or_else(|| accounts::no_token(&acc.host))?.access;
+            let rules = ask(&acc, api::merge_rules_request(acc.kind, &acc.host, &path, &token), &path, api::parse_merge_rules)?;
+            let mut status = merge_status(&acc, &path, &token, number)?;
+            for _ in 0..MERGE_CHECKS {
+                if status.state != MergeState::Checking {
+                    break;
+                }
+                std::thread::sleep(MERGE_CHECK_PAUSE);
+                status = merge_status(&acc, &path, &token, number)?;
+            }
+            Ok((rules, status))
+        })
+    }
+
+    /// Merges the pull request at `sha`. Ok only when GitHub says that it is
+    /// merged; it then leaves the list of open ones.
+    pub fn merge_pull(this: &Entity<Self>, number: i64, sha: String, method: MergeMethod, cx: &mut App) -> Task<Result<(), MergeProblem>> {
+        let s = this.read(cx);
+        let (account, path, demo) = (s.account.clone(), s.links.path.clone(), s.demo);
+        let no_token = accounts::no_token(&s.links.host);
+        let this = this.clone();
+        cx.spawn(async move |cx| {
+            if !demo {
+                let Some(acc) = account else { return Err(MergeProblem::Other(no_token)) };
+                cx.background_executor().spawn(async move { send_merge(&acc, &path, number, &sha, method) }).await?;
+            }
+            this.update(cx, |s, cx| s.forget_pull(number, cx));
+            Ok(())
+        })
+    }
+
+    /// No longer open: off the list now, not only after the next look.
+    pub fn forget_pull(&mut self, number: i64, cx: &mut Context<Self>) {
+        self.pulls.retain(|p| p.number != number);
+        self.pulls_checked_at = None;
+        cx.notify();
+    }
+}
+
+/// How often to ask again while GitHub works out whether a pull request can
+/// be merged (a few seconds after a push, as a rule), and the pause between.
+const MERGE_CHECKS: usize = 8;
+const MERGE_CHECK_PAUSE: Duration = Duration::from_millis(1500);
+
+/// Sends one of the merge questions and reads its answer.
+fn ask<T>(acc: &HostAccount, request: Option<api::Request>, path: &str, parse: impl Fn(&[u8]) -> Option<T>) -> Result<T, String> {
+    let request = request.ok_or_else(|| trf("%@ isn't a repository path %@ can use.", &[&path, &acc.host]))?;
+    let r = crate::net::send(&request).map_err(|e| trf("Couldn't reach %@: %@", &[&acc.host, &e]))?;
+    if r.status == 401 {
+        return Err(accounts::token_rejected(&acc.host));
+    }
+    (200..300).contains(&r.status).then(|| parse(&r.body)).flatten().ok_or_else(|| api::error_message(&r.body).unwrap_or_else(|| format!("HTTP {}", r.status)))
+}
+
+fn merge_status(acc: &HostAccount, path: &str, token: &str, number: i64) -> Result<MergeStatus, String> {
+    ask(acc, api::merge_status_request(acc.kind, &acc.host, path, token, number), path, api::parse_merge_status)
+}
+
+fn send_merge(acc: &HostAccount, path: &str, number: i64, sha: &str, method: MergeMethod) -> Result<(), MergeProblem> {
+    let other = MergeProblem::Other;
+    let token = accounts::tokens(acc).map_err(other)?.ok_or_else(|| other(accounts::no_token(&acc.host)))?.access;
+    let request = api::merge_pull_request(acc.kind, &acc.host, path, &token, number, sha, method)
+        .ok_or_else(|| other(trf("%@ isn't a repository path %@ can use.", &[&path, &acc.host])))?;
+    let problem = match crate::net::send(&request) {
+        Ok(r) => match api::parse_merged(r.status, &r.body) {
+            MergeResult::Merged => return Ok(()),
+            MergeResult::HeadMoved => return Err(MergeProblem::HeadMoved),
+            MergeResult::SignedOut => return Err(other(accounts::token_rejected(&acc.host))),
+            MergeResult::NotAllowed(m) => trf("%@ doesn't let this account merge here: %@", &[&acc.host, &m]),
+            MergeResult::Failed(m) => m,
+        },
+        Err(e) => trf("Couldn't reach %@: %@", &[&acc.host, &e]),
+    };
+    // The answer may have been lost on its way, or someone else was quicker:
+    // the pull request itself says what is true.
+    match merge_status(acc, path, &token, number) {
+        Ok(s) if s.state == MergeState::Merged => Ok(()),
+        _ => Err(other(problem)),
+    }
+}
+
 /// HostStatus.loadPulls, off the main thread. Ok(None): rate limited.
 fn fetch_pulls(account: &HostAccount, path: &str, token: &str) -> Result<Option<Vec<HostPull>>, Problem> {
     let (kind, host) = (account.kind, account.host.as_str());
@@ -609,15 +715,19 @@ impl HistoryView {
             for pl in pulls {
                 let chip = if pl.is_draft { cowork_parts::chip(tr("Draft"), Some("pencil"), p.secondary, p) } else { cowork_parts::chip(tr("Open"), Some("circle"), p.accent, p) };
                 let url = pl.web_url.clone();
-                rows.push(
-                    row(format!("link-pull-{}", pl.number).into(), if h.is_gitlab() { "MR" } else { "PR" }, chip, Some(format!("#{}", pl.number)), pl.title.clone(), open_on.clone(), p)
-                        .on_click(move |_, _, _| {
-                            if let Some(u) = &url {
-                                let _ = crate::external::open(u);
-                            }
-                        })
-                        .into_any_element(),
-                );
+                let number = pl.number;
+                let link = row(format!("link-pull-{number}").into(), if h.is_gitlab() { "MR" } else { "PR" }, chip, Some(format!("#{number}")), pl.title.clone(), open_on.clone(), p)
+                    .on_click(move |_, _, _| {
+                        if let Some(u) = &url {
+                            let _ = crate::external::open(u);
+                        }
+                    });
+                // This app's own: merge it right here.
+                let merge = (h.can_merge_pulls() && !pl.is_draft).then(|| {
+                    super::sheets::merge::small_button(SharedString::from(format!("link-merge-{number}")), tr("Merge…"), p.accent, p)
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_sheet(super::sheets::SheetKind::MergePull { number }, window, cx)))
+                });
+                rows.push(div().flex().items_center().gap(px(8.)).child(link.flex_1().min_w_0()).children(merge).into_any_element());
             }
             if let Some(result) = h.ci.get(sha)
                 && let Some(state) = result.state()

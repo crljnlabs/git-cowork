@@ -11,7 +11,7 @@ use crate::semantic_version::trim_spaces;
 /// An HTTP request for the app to send (Swift `URLRequest`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
-    /// "GET" or "POST".
+    /// "GET", "POST" or "PUT".
     pub method: &'static str,
     pub url: String,
     pub headers: Vec<(String, String)>,

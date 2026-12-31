@@ -55,7 +55,8 @@ impl HistoryView {
         let term = l.pull_request_term();
         let on_default = remote.is_none() || remote.map(str::to_string) == self.default_remote();
         if on_default && let Some(pull) = self.menu_pull(branch) {
-            return pull.web_url.clone().map(|u| vec![browse_item(trf("Open %@ #%lld on %@", &[&term, &pull.number, &l.host]), u)]).unwrap_or_default();
+            let open = pull.web_url.clone().map(|u| browse_item(trf("Open %@ #%lld on %@", &[&term, &pull.number, &l.host]), u));
+            return self.merge_item(pull, trf("Merge %@ #%lld…", &[&term, &pull.number])).into_iter().chain(open).collect();
         }
         let base = self.base_branch_name();
         if branch == base {
@@ -65,6 +66,12 @@ impl HistoryView {
             return vec![self.create_pull_item(branch, term)];
         }
         vec![browse_item(trf("Create %@ on %@", &[&term, &l.host]), l.new_pull_request_url(branch, Some(&base)))]
+    }
+
+    /// This app's own: merge the pull request here, on GitHub and signed in.
+    fn merge_item(&self, pull: &HostPull, title: String) -> Option<MenuItem> {
+        let number = pull.number;
+        self.host_menu.can_merge.then(|| MenuItem::new(title, move |this, window, cx| this.open_sheet(SheetKind::MergePull { number }, window, cx)))
     }
 
     fn create_pull_item(&self, branch: &str, term: &str) -> MenuItem {
@@ -77,7 +84,8 @@ impl HistoryView {
         let Some(l) = self.links(None) else { return Vec::new() };
         let term = l.pull_request_term();
         if let Some(pull) = self.menu_pull(branch) {
-            return pull.web_url.clone().map(|u| vec![browse_item(trf("Open %@ #%lld on %@", &[&term, &pull.number, &l.host]), u)]).unwrap_or_default();
+            let open = pull.web_url.clone().map(|u| browse_item(trf("Open %@ #%lld on %@", &[&term, &pull.number, &l.host]), u));
+            return self.merge_item(pull, trf("Merge %@ #%lld…", &[&term, &pull.number])).into_iter().chain(open).collect();
         }
         if branch != self.base_branch_name() && self.can_create_pull(None) {
             return vec![self.create_pull_item(branch, term)];
@@ -92,11 +100,11 @@ impl HistoryView {
         pull.web_url.clone().map(|u| vec![copy_link_item(trf("Copy Link to %@ #%lld", &[&l.pull_request_term(), &pull.number]), u)]).unwrap_or_default()
     }
 
-    /// SidebarMenu.pullMenu: open it, check out or open its branch, copy its link.
+    /// SidebarMenu.pullMenu: merge it (this app's own), open it, check out or open its branch, copy its link.
     pub(super) fn sidebar_pull_menu(&self, number: i64) -> Vec<MenuItem> {
         let Some(pull) = self.host_menu.pulls.iter().find(|p| p.number == number).cloned() else { return Vec::new() };
         let Some(l) = self.links(None) else { return Vec::new() };
-        let mut first = Vec::new();
+        let mut first: Vec<MenuItem> = self.merge_item(&pull, tr("Merge…").into()).into_iter().collect();
         if let Some(u) = pull.web_url.clone() {
             first.push(browse_item(trf("Open on %@", &[&l.host]), u));
         }

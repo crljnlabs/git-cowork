@@ -246,11 +246,12 @@ fn toggle_workspace_column(cx: &mut App) {
 struct HostMenu {
     pulls: Vec<git_cowork_core::host::HostPull>,
     can_create: bool,
+    can_merge: bool,
 }
 
 impl HostMenu {
     fn of(s: &host::HostStatus) -> Self {
-        HostMenu { pulls: s.pulls.clone(), can_create: s.can_create_pulls() }
+        HostMenu { pulls: s.pulls.clone(), can_create: s.can_create_pulls(), can_merge: s.can_merge_pulls() }
     }
 }
 
@@ -819,6 +820,26 @@ impl HistoryView {
                 if let Some(id) = d.strip_prefix("board:") {
                     view.cowork_selection = Some(cowork::CoworkSelection::Task(id.to_string()));
                 }
+            }
+            // sheet-merge:N: Merge Pull Request #N, once the list is there.
+            Some(d) if d.starts_with("sheet-merge:") => {
+                let number = d["sheet-merge:".len()..].parse().unwrap_or(0);
+                cx.spawn_in(window, async move |this, cx| {
+                    for _ in 0..100 {
+                        let opened = this.update_in(cx, |this, window, cx| {
+                            let listed = this.host_menu.pulls.iter().any(|p| p.number == number);
+                            if listed {
+                                this.open_sheet(sheets::SheetKind::MergePull { number }, window, cx);
+                            }
+                            listed
+                        });
+                        if opened.unwrap_or(true) {
+                            break;
+                        }
+                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    }
+                })
+                .detach();
             }
             Some("team") => view.open_sheet(sheets::SheetKind::Team, window, cx),
             Some(d) if d == "settings" || d.starts_with("settings:") => {
