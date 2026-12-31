@@ -122,11 +122,12 @@ Each release also has the files themselves: a `.deb`, an `.rpm`, an Arch
 the Windows setup `.exe` and a `.zip`, the macOS `.dmg`, each with a `.sha256`.
 On Arch, `packaging/aur/PKGBUILD` builds the newest commit.
 
-Once a day git-cowork asks GitHub for a newer release (Settings › Updates
-turns it off; nothing about you or your repositories is sent). Then the
-status bar shows "Update to X": its panel shows the line that updates this
-copy (the Homebrew line, `install.sh` or `install.ps1`) with a button to copy
-it, or for a `.deb`, `.rpm`, AppImage or `.zip` the link to the release.
+Every half hour git-cowork asks GitHub for a newer release that has the file
+for your system (Settings › Updates turns it off; nothing about you or your
+repositories is sent). Then the status bar shows "Update to X", and Update Now
+installs it the way this copy was installed (Homebrew, `install.sh`, the
+Windows setup, apt, dnf or pacman, or a new AppImage) and starts git-cowork
+again. System packages ask for your password. For the Windows `.zip` it opens the release.
 
 `git cowork open [PATH]` starts the app; `git cowork` alone is a command line
 tool for the same tasks and reviews (`git cowork list`, `git cowork inbox`).

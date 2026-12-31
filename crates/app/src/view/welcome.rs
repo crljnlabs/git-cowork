@@ -29,6 +29,10 @@ struct Clone {
     error: Option<String>,
     /// The destination already holds a repository: offer to open it.
     existing: Option<PathBuf>,
+    /// The server's SSH key isn't known yet: Clone becomes "Trust and Clone".
+    offer: Option<git_cowork_core::ssh_host::Offer>,
+    /// The server wants a sign-in: offer the accounts.
+    sign_in: bool,
     /// The signed-in accounts' repositories (CloneRepoList); None without accounts.
     list: Option<RepoList>,
     _sub: Subscription,
@@ -90,6 +94,48 @@ impl NewRepo {
         self.target = dest.as_deref().map(new_repo::target);
         self.kept = dest.map(|d| self.starter.kept(&d)).unwrap_or_default();
         self.error = None;
+    }
+}
+
+/// Why a clone failed, in plain words, with the next step.
+struct CloneFailure {
+    message: String,
+    offer: Option<git_cowork_core::ssh_host::Offer>,
+    sign_in: bool,
+}
+
+impl CloneFailure {
+    /// Asks the server for its SSH key where that is what's missing: call it
+    /// in the background.
+    fn new(raw: &str, url: &str) -> Self {
+        use git_cowork_core::{failure::GitFailure, ssh_host};
+        let plain = |message: String| CloneFailure { message, offer: None, sign_in: false };
+        match GitFailure::classify(raw) {
+            GitFailure::HostKeyUnknown => match ssh_host::target(url).and_then(|t| ssh_host::offer(&t)) {
+                Some(offer) => {
+                    let (title, message) = super::remote::host_key_question(&offer);
+                    CloneFailure { message: format!("{title}\n\n{message}"), offer: Some(offer), sign_in: false }
+                }
+                None => plain(raw.trim().to_string()),
+            },
+            GitFailure::HostKeyChanged => plain(format!("{}. {}", tr("This server's SSH key has changed"), tr(super::remote::HOST_KEY_CHANGED))),
+            GitFailure::SignIn | GitFailure::NoWriteAccess if ssh_host::target(url).is_some() => CloneFailure {
+                message: tr("The server didn't accept an SSH key from this computer. Add your account and choose Create SSH Key there, or clone with the https:// address.").into(),
+                offer: None,
+                sign_in: true,
+            },
+            // Accounts only work over https: a password never goes out in the clear.
+            GitFailure::SignIn | GitFailure::NoWriteAccess if url.trim().to_lowercase().starts_with("http://") => {
+                plain(tr("This server wants a sign-in, but its address starts with http://, which isn't encrypted. git-cowork signs in over https:// or SSH only: use one of those addresses.").into())
+            }
+            GitFailure::SignIn | GitFailure::NoWriteAccess => CloneFailure {
+                message: tr("This repository needs a sign-in. Add your account for this server, then clone again. If you're signed in, check that the account may read the repository.").into(),
+                offer: None,
+                sign_in: true,
+            },
+            GitFailure::Offline => plain(tr("The server can't be reached. Check the address and your internet connection, then try again.").into()),
+            _ => plain(raw.trim().to_string()),
+        }
     }
 }
 
@@ -390,6 +436,8 @@ impl WelcomeView {
                 if let Some(c) = this.clone.as_mut() {
                     c.existing = None;
                     c.error = None;
+                    c.offer = None;
+                    c.sign_in = false;
                     // Typing a different URL drops the highlighted repository.
                     let typed = c.url.read(cx).value().to_string();
                     if let Some(l) = c.list.as_mut() {
@@ -414,7 +462,7 @@ impl WelcomeView {
         if list.is_none() {
             url.update(cx, |s, cx| s.focus(window, cx));
         }
-        self.clone = Some(Clone { url, parent: default_parent(), running: false, error: None, existing: None, list, _sub: sub });
+        self.clone = Some(Clone { url, parent: default_parent(), running: false, error: None, existing: None, offer: None, sign_in: false, list, _sub: sub });
         self.load_repos(cx);
         cx.notify();
     }
@@ -483,6 +531,14 @@ impl WelcomeView {
             return;
         }
         c.error = None;
+        c.sign_in = false;
+        if let Some(offer) = c.offer.take()
+            && let Err(e) = git_cowork_core::ssh_host::trust(&offer)
+        {
+            c.error = Some(e.to_string());
+            cx.notify();
+            return;
+        }
         let taken = c.parent.join(&name);
         if taken.join(".git").exists() {
             c.existing = Some(taken);
@@ -501,6 +557,7 @@ impl WelcomeView {
         let folder = parent.to_string_lossy().into_owned();
         self._task = Some(cx.spawn(async move |this, cx| {
             let d = dest.clone();
+            let from = url.clone();
             let r = cx
                 .background_executor()
                 .spawn(async move {
@@ -510,7 +567,7 @@ impl WelcomeView {
                         args.extend(["-c", p.as_str()]);
                     }
                     args.extend(["--end-of-options", &url, &dest]);
-                    git_cowork_core::log::run(&parent, &args, None)?;
+                    git_cowork_core::log::run(&parent, &args, None).map_err(|e| CloneFailure::new(&e.message, &from))?;
                     // Its submodules too, in a second step: one that can't be
                     // fetched (no access, say) doesn't fail the clone. It then
                     // shows as not loaded, with Update Submodules, and the
@@ -518,7 +575,7 @@ impl WelcomeView {
                     if d.join(".gitmodules").is_file() {
                         let _ = git_cowork_core::submodule::update(&d, &[], &[]);
                     }
-                    Ok::<(), git_cowork_core::run::GitError>(())
+                    Ok::<(), CloneFailure>(())
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -536,7 +593,9 @@ impl WelcomeView {
                     }
                     Err(e) => {
                         if let Some(c) = this.clone.as_mut() {
-                            c.error = Some(e.message.trim().to_string());
+                            c.error = Some(e.message);
+                            c.offer = e.offer;
+                            c.sign_in = e.sign_in;
                         }
                     }
                 }
@@ -555,6 +614,11 @@ impl WelcomeView {
             this.update(cx, |this, cx| {
                 if let Some(c) = this.clone.as_mut() {
                     c.parent = path;
+                    // What was said was about the old folder.
+                    c.existing = None;
+                    c.error = None;
+                    c.sign_in = false;
+                    c.offer = None;
                 }
                 cx.notify();
             })
@@ -1026,7 +1090,12 @@ impl WelcomeView {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(text(tr("Clone Repository"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
             .child(body)
-            .children(c.error.clone().map(|e| small(e, p.deleted).font_family(theme::MONO)))
+            .children(c.error.clone().map(|e| small(e, if c.offer.is_some() { p.secondary } else { p.deleted })))
+            .when(c.sign_in, |d| {
+                d.child(div().flex().child(push_button("clone-accounts", tr("Open Accounts"), false, true, p).on_click(cx.listener(|this, _, _, cx| {
+                    super::settings_window::open_settings_at(this.force_dark, Some(super::settings_window::SettingsTab::Accounts), cx)
+                }))))
+            })
             .child(
                 div()
                     .flex()
@@ -1037,7 +1106,7 @@ impl WelcomeView {
                     .child(push_button("clone-cancel", tr("Cancel"), false, !c.running, p).when(!c.running, |d| {
                         d.on_click(cx.listener(|this, _, window, cx| this.cancel_clone(window, cx)))
                     }))
-                    .child(push_button("clone-confirm", tr("Clone"), true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_clone(window, cx))))),
+                    .child(push_button("clone-confirm", if c.offer.is_some() { tr("Trust and Clone") } else { tr("Clone") }, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.start_clone(window, cx))))),
             );
         div()
             .id("clone-backdrop")

@@ -24,6 +24,8 @@ pub enum GitFailure {
     Conflicts,
     IdentityUnknown,
     HostKeyUnknown,
+    /// The server shows another SSH key than the one trusted before.
+    HostKeyChanged,
     NoWriteAccess,
     SignIn,
     Offline,
@@ -125,6 +127,9 @@ impl GitFailure {
         }
         if has(&["please tell me who you are", "author identity unknown", "empty ident name", "unable to auto-detect email address"]) {
             return GitFailure::IdentityUnknown;
+        }
+        if has(&["remote host identification has changed"]) {
+            return GitFailure::HostKeyChanged;
         }
         if has(&["host key verification failed"]) {
             return GitFailure::HostKeyUnknown;
@@ -285,6 +290,7 @@ mod tests {
     fn setup() {
         assert_eq!(F::classify("Author identity unknown\n\n*** Please tell me who you are."), F::IdentityUnknown);
         assert_eq!(F::classify("Host key verification failed.\nfatal: Could not read from remote repository."), F::HostKeyUnknown);
+        assert_eq!(F::classify("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed."), F::HostKeyChanged);
         assert_eq!(F::classify("fatal: Authentication failed for 'https://github.com/o/r.git/'"), F::SignIn);
         assert_eq!(F::classify("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com"), F::Offline);
         assert_eq!(F::classify("fatal: a branch named 'x' already exists"), F::AlreadyExists);
