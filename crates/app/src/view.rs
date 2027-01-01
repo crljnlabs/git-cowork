@@ -1471,6 +1471,7 @@ impl HistoryView {
             self._host_sub = status.as_ref().map(|s| {
                 cx.observe(s, |this: &mut Self, s, cx| {
                     this.host_menu = HostMenu::of(s.read(cx));
+                    this.keep_found_account(&s, cx);
                     cx.notify();
                 })
             });
@@ -1506,12 +1507,16 @@ impl HistoryView {
         }
         let config = self.account_config.clone();
         let host_name = status.read(cx).links.host.to_lowercase();
-        let account = git_cowork_core::host::repo_accounts::choices(&crate::accounts::all(), &config)
+        let choice = git_cowork_core::host::repo_accounts::choices(&crate::accounts::all(), &config)
             .into_iter()
-            .find(|c| git_cowork_core::host::ssh_key::ssh_host(&c.host) == host_name)
-            .map(|c| c.current);
+            .find(|c| git_cowork_core::host::ssh_key::ssh_host(&c.host) == host_name);
+        let others = choice.as_ref().map(|c| c.untried(&config)).unwrap_or_default();
+        let account = choice.map(|c| c.current);
         let signed_in = account.is_some();
-        status.update(cx, |s, cx| s.use_account(account, cx));
+        status.update(cx, |s, cx| {
+            s.use_account(account, cx);
+            s.others = others;
+        });
         // GIT_COWORK_NO_SYNC (snapshots, tests): no network in the background,
         // unless GIT_COWORK_ALLOW_HOST says a test's stub curl answers. Signed
         // out still shows as such.
@@ -1520,6 +1525,26 @@ impl HistoryView {
             host::HostStatus::refresh(&status, self.commits_with_ci(), force, cx);
         }
         self.look_up_avatars(cx);
+    }
+
+    /// Another account could read the pull requests than the one guessed:
+    /// the repository keeps it, as if picked in the status bar, so git and
+    /// new pull requests use it as well.
+    fn keep_found_account(&mut self, status: &Entity<host::HostStatus>, cx: &mut Context<Self>) {
+        let Some(found) = status.read(cx).found.clone() else { return };
+        let key = git_cowork_core::host::repo_accounts::config_key(&found.host);
+        if git_cowork_core::host::repo_accounts::picked(&self.account_config, &found.host).is_some() {
+            return;
+        }
+        self.account_config += &format!("\n{key} {}\n", found.username);
+        let root = self.repo.path.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = git_cowork_core::log::run(&root, &["config", "--local", &key, &found.username], None) {
+                    eprintln!("could not keep the account: {}", e.message);
+                }
+            })
+            .detach();
     }
 
     /// Linux addition: where to look up profile pictures (avatars.rs): the
@@ -1580,8 +1605,9 @@ impl HistoryView {
                     .when(enabled, |d| d.cursor_pointer())
                     .when(!enabled, |d| d.opacity(0.5))
                     .tooltip(help::help(help_text, p.dark))
-                    .child(icon("circle-user", 11., p.tertiary))
-                    .child(text(choice.current.username.clone(), 11., p.secondary))
+                    .child(icon("circle-user", 12., p.accent))
+                    .child(text(choice.current.username.clone(), 11., p.text).font_weight(FontWeight::MEDIUM))
+                    .child(icon("chevron-down", 9., p.secondary))
                     .when(enabled, |d| {
                         d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             let items = choice
@@ -3252,9 +3278,11 @@ impl HistoryView {
                     .flex()
                     .items_center()
                     .min_h(px(m::ROW))
+                    .py(px(4.))
                     .pl(px(side::TEXT))
                     .pr(px(side::CONTENT))
-                    .child(text(s, 11., p.tertiary))
+                    // All of it: it says what to do.
+                    .child(text(s, 11., p.secondary).flex_1().min_w_0().line_height(px(15.)))
                     .into_any_element(),
                 // SidebarPullRow: [CI or pull icon] #12 Title ……… Draft. A click
                 // shows the head commit, a double click opens it on the host.

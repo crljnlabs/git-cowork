@@ -428,6 +428,7 @@
 "On this computer and online" = "Auf diesem Computer und online";
 "Only online" = "Nur online";
 "Only on this computer" = "Nur auf diesem Computer";
+"That page opens with them ticked. Choose an expiry date, create the token, copy it and paste it above." = "Die Seite öffnet sich mit den richtigen Häkchen. Wähle ein Ablaufdatum, erstelle das Token, kopiere es und füge es oben ein.";
 "Filter the sidebar" = "Seitenleiste filtern";
 "Switch between light and dark" = "Zwischen hell und dunkel wechseln";
 
@@ -482,6 +483,7 @@
 "Or git-cowork makes a new key, adds it to %@ on %@, and uses it for SSH remotes on %@." = "Oder git-cowork erzeugt einen neuen Schlüssel, fügt ihn %@ auf %@ hinzu und nutzt ihn für SSH-Remotes auf %@.";
 "Pull Request for This Branch" = "Pull Request zu diesem Branch";
 "Open Repository in Browser" = "Repository im Browser öffnen";
+"%@ can't see %@ on %@. Pick another account in the status bar, or give its token access to this repository." = "%@ hat auf %@ (%@) keinen Zugriff. Wähle in der Statusleiste einen anderen Account oder gib seinem Token Zugriff auf dieses Repository.";
 
 /* The first SSH connection to a server, and a clone that failed. */
 "Trust %@?" = "%@ vertrauen?";

@@ -1230,6 +1230,7 @@ impl SettingsView {
             .child(super::sheets::field(&t.host, p))
             .child(super::sheets::field(&t.token, p))
             .child(hint)
+            .when(t.kind != HostKind::Gitea, |d| d.child(text(tr("That page opens with them ticked. Choose an expiry date, create the token, copy it and paste it above."), 11., p.secondary).line_height(px(14.))))
             .children(t.error.clone().map(|e| text(e, 11., p.deleted).line_height(px(14.))))
             .child(buttons);
         Some(

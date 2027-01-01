@@ -28,6 +28,10 @@ pub struct HostStatus {
     pub ci: HashMap<String, CIResult>,
     /// The account this repository uses on the host.
     pub account: Option<HostAccount>,
+    /// Accounts to try when that one can't see the repository.
+    pub others: Vec<HostAccount>,
+    /// The one of them that could.
+    pub found: Option<HostAccount>,
     /// Sample data (GIT_COWORK_DEBUG_HOST): no account needed.
     pub demo: bool,
     checked_at: HashMap<String, Instant>,
@@ -42,8 +46,20 @@ struct HostStatuses(HashMap<String, Entity<HostStatus>>);
 
 impl Global for HostStatuses {}
 
-/// A failed request: its message, and whether signing in again fixes it.
-struct Problem(String, bool);
+/// A failed request.
+struct Problem {
+    message: String,
+    /// Only the user can fix it (sign in again, another account).
+    sticky: bool,
+    /// The account can't see the repository.
+    hidden: bool,
+}
+
+impl Problem {
+    fn new(message: String, sticky: bool) -> Self {
+        Self { message, sticky, hidden: false }
+    }
+}
 
 /// Why a pull request wasn't merged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +84,8 @@ impl HostStatus {
             pulls: Vec::new(),
             ci: HashMap::new(),
             account: None,
+            others: Vec::new(),
+            found: None,
             demo: false,
             checked_at: HashMap::new(),
             pulls_checked_at: None,
@@ -122,6 +140,7 @@ impl HostStatus {
             return;
         }
         self.account = account;
+        self.found = None;
         self.state = SidebarHostState::Loading;
         self.pulls.clear();
         self.ci.clear();
@@ -145,10 +164,10 @@ impl HostStatus {
     /// A problem signing in always shows. Anything else (offline, say)
     /// leaves what's already on screen alone; the next refresh tries again.
     fn fail(&mut self, p: Problem, keep_data: bool, cx: &mut Context<Self>) {
-        if keep_data && !p.1 && self.state == SidebarHostState::Ready {
+        if keep_data && !p.sticky && self.state == SidebarHostState::Ready {
             return;
         }
-        self.state = SidebarHostState::Failed(p.0);
+        self.state = SidebarHostState::Failed(p.message);
         cx.notify();
     }
 
@@ -184,14 +203,14 @@ impl HostStatus {
                 cx.notify();
             }
             let due = force || s.pulls_checked_at.is_none_or(|t| t.elapsed().as_secs_f64() >= HostPollRules::PULLS_INTERVAL);
-            Some((account, s.links.path.clone(), due))
+            Some((account, s.others.clone(), s.links.path.clone(), due))
         });
-        let Some((account, path, due)) = start else { return };
+        let Some((mut account, others, path, due)) = start else { return };
         let this = this.clone();
         cx.spawn(async move |cx| {
             let acc = account.clone();
             let token = cx.background_executor().spawn(async move { accounts::tokens(&acc) }).await;
-            let token = match token {
+            let mut token = match token {
                 Ok(Some(t)) => t.access,
                 Ok(None) | Err(_) => {
                     // The keyring's or gh's own reason when there is one.
@@ -201,18 +220,24 @@ impl HostStatus {
                     };
                     this.update(cx, |s, cx| {
                         s.running = false;
-                        s.fail(Problem(message, true), false, cx);
+                        s.fail(Problem::new(message, true), false, cx);
                     });
                     return;
                 }
             };
             if due {
                 let (a, p, t) = (account.clone(), path.clone(), token.clone());
-                let answer = cx.background_executor().spawn(async move { fetch_pulls(&a, &p, &t) }).await;
+                let answer = cx.background_executor().spawn(async move { fetch_with_any(a, t, &others, &p) }).await;
+                let (used, used_token, answer) = answer;
                 let same = this.update(cx, |s, cx| {
                     // The repository switched accounts meanwhile: this answer is for the old one.
                     if s.account.as_ref().map(HostAccount::id) != Some(account.id()) {
                         return false;
+                    }
+                    if used.id() != account.id() {
+                        s.account = Some(used.clone());
+                        s.found = Some(used.clone());
+                        cx.notify();
                     }
                     match answer {
                         Ok(Some(found)) => {
@@ -224,7 +249,13 @@ impl HostStatus {
                             }
                         }
                         Ok(None) => s.pause(),
-                        Err(p) => s.fail(p, true, cx),
+                        Err(p) => {
+                            if p.hidden {
+                                // Asked again with the next list, not on every tick.
+                                s.pulls_checked_at = Some(Instant::now());
+                            }
+                            s.fail(p, true, cx)
+                        }
                     }
                     true
                 });
@@ -232,6 +263,7 @@ impl HostStatus {
                     this.update(cx, |s, _| s.running = false);
                     return;
                 }
+                (account, token) = (used, used_token);
             }
             let commits = this
                 .update(cx, |s, _| {
@@ -372,6 +404,23 @@ impl HostStatus {
     }
 }
 
+/// The pull requests as `account` sees them. When the repository is hidden
+/// from it (a private one answers "not found"), as the first of `others` that
+/// can see it. With the account and token that worked.
+fn fetch_with_any(account: HostAccount, token: String, others: &[HostAccount], path: &str) -> (HostAccount, String, Result<Option<Vec<HostPull>>, Problem>) {
+    let first = fetch_pulls(&account, path, &token);
+    if matches!(&first, Err(Problem { hidden: true, .. })) {
+        for other in others {
+            if let Ok(Some(t)) = accounts::tokens(other)
+                && let Ok(Some(found)) = fetch_pulls(other, path, &t.access)
+            {
+                return (other.clone(), t.access, Ok(Some(found)));
+            }
+        }
+    }
+    (account, token, first)
+}
+
 impl HostStatus {
     /// This app's own: how the repository lets pull requests be merged, and
     /// whether this one can be now. Waits while GitHub is working that out.
@@ -475,9 +524,9 @@ fn fetch_pulls(account: &HostAccount, path: &str, token: &str) -> Result<Option<
         if pages >= api::MAX_PULL_PAGES {
             break;
         }
-        let resp = crate::net::send(&r).map_err(|e| Problem(trf("Couldn't reach %@: %@", &[&host, &e]), false))?;
+        let resp = crate::net::send(&r).map_err(|e| Problem::new(trf("Couldn't reach %@: %@", &[&host, &e]), false))?;
         if resp.status == 401 {
-            return Err(Problem(accounts::token_rejected(host), true));
+            return Err(Problem::new(accounts::token_rejected(host), true));
         }
         if api::is_rate_limited(resp.status, resp.header("x-ratelimit-remaining"), resp.header("retry-after")) {
             return Ok(None);
@@ -485,10 +534,15 @@ fn fetch_pulls(account: &HostAccount, path: &str, token: &str) -> Result<Option<
         if api::pulls_are_off(kind, resp.status) {
             break;
         }
+        // GitHub answers 403 when a token leaves this repository out.
+        if matches!(resp.status, 403 | 404) {
+            let message = trf("%@ can't see %@ on %@. Pick another account in the status bar, or give its token access to this repository.", &[&account.username, &path, &host]);
+            return Err(Problem { message, sticky: true, hidden: true });
+        }
         let page = (200..300).contains(&resp.status).then(|| api::parse_pulls(&resp.body, kind)).flatten();
         let Some(page) = page else {
             let msg = api::error_message(&resp.body).unwrap_or_else(|| trf("%@ didn't return a list (HTTP %lld).", &[&host, &resp.status]));
-            return Err(Problem(msg, false));
+            return Err(Problem::new(msg, false));
         };
         found.extend(page);
         pages += 1;
