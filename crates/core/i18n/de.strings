@@ -501,4 +501,7 @@
 "%@ has changed since it was merged, so it wasn't deleted." = "%@ hat sich seit dem Merge geändert und wurde deshalb nicht gelöscht.";
 "All commands" = "Alle Befehle";
 "Also show what the app runs by itself, like git status" = "Auch zeigen, was die App von selbst ausführt, zum Beispiel git status";
+"Copy All" = "Alles kopieren";
+"Copy the commands shown here, with git's output" = "Die hier gezeigten Befehle mit der Ausgabe von Git kopieren";
+"Copy this message and the commands that were run" = "Diese Meldung und die ausgeführten Befehle kopieren";
 "Branches" = "Branches";

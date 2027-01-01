@@ -216,10 +216,18 @@ impl HistoryView {
         let root = self.repo.path.clone();
         cx.notify();
         self.action_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let r = cx.background_executor().spawn(async move { job(&root) }).await;
+            let (r, logged) = cx
+                .background_executor()
+                .spawn(async move {
+                    let before = git_cowork_core::log::version();
+                    let r = job(&root);
+                    (r, (before, git_cowork_core::log::version()))
+                })
+                .await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 this.busy_label = None;
+                this.last_action = logged;
                 this.note_remote_action(&label, r.is_ok());
                 // RepoModel: a fetch, pull or push that worked brings pull requests and CI up to date.
                 let l = label.to_lowercase();

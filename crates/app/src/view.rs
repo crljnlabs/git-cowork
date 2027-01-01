@@ -161,6 +161,10 @@ pub struct HistoryView {
     /// Which toolbar actions fit (the rest are in the » menu).
     toolbar_fit: Rc<RefCell<ToolbarFit>>,
     log_this_worktree_only: bool,
+    /// Runs while a copy button for the log says "Copied".
+    log_copied: Option<Task<()>>,
+    /// What the last action logged (log::version before and after it).
+    last_action: (u64, u64),
     log_scroll: ScrollHandle,
     /// The newest entry the log has shown: a newer one scrolls it down.
     log_seen: std::cell::Cell<u64>,
@@ -693,6 +697,8 @@ impl HistoryView {
             menu: None,
             toolbar_fit: Default::default(),
             log_this_worktree_only: true,
+            log_copied: None,
+            last_action: (0, 0),
             log_scroll: ScrollHandle::new(),
             log_seen: Default::default(),
             sheet: None,

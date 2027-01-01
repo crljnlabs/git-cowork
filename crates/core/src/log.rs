@@ -33,6 +33,23 @@ impl Entry {
         s
     }
 
+    /// The command and what git said, as in a terminal: for the clipboard.
+    fn transcript(&self) -> String {
+        let mut s = format!("$ {}", self.command_line());
+        for line in self.output.lines() {
+            s.push('\n');
+            s.push_str(&without_login(line));
+        }
+        if !self.succeeded && self.output.is_empty() {
+            s.push_str("\n(failed)");
+        }
+        s
+    }
+}
+
+/// Several commands as one text to paste.
+pub fn transcript(entries: &[Entry]) -> String {
+    entries.iter().map(Entry::transcript).collect::<Vec<_>>().join("\n\n")
 }
 
 fn quoted(a: &str) -> String {
@@ -166,6 +183,22 @@ mod tests {
         assert_eq!(line(&["add", "--", "a;b", ""]), "git add -- \"a;b\" \"\"");
         assert_eq!(line(&["clone", "https://me:secret@host.example/x/y.git"]), "git clone \"https://***@host.example/x/y.git\"");
         assert_eq!(line(&["clone", "https://host.example/@me/y.git"]), "git clone https://host.example/@me/y.git");
+    }
+
+    #[test]
+    fn a_transcript_has_the_output_without_logins() {
+        let e = |args: &[&str], succeeded, output: &str| Entry {
+            id: 1,
+            directory: "/r".into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            start: SystemTime::now(),
+            duration: Duration::ZERO,
+            succeeded,
+            output: output.into(),
+            background: false,
+        };
+        let all = [e(&["fetch"], false, "one\nfatal: unable to access 'https://me:secret@host.example/x/'"), e(&["diff", "--quiet"], false, ""), e(&["status"], true, "")];
+        assert_eq!(transcript(&all), "$ git fetch\none\nfatal: unable to access 'https://***@host.example/x/'\n\n$ git diff --quiet\n(failed)\n\n$ git status");
     }
 
     /// A folder of its own: the log is shared with the other tests.

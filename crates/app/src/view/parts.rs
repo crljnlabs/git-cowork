@@ -6,7 +6,7 @@ use git_cowork_core::i18n::{tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::git;
+use git_cowork_core::{git, log};
 use git_cowork_core::status::{ChangeCounts, FileChange, FileStatus};
 
 use super::changes::{DiffTarget, neutral_button, primary_button};
@@ -327,6 +327,18 @@ impl HistoryView {
                 cx.notify();
             }))
         };
+        // To pass on: what the sheet says and every command of the action,
+        // the app's own checks too. The sheet stays.
+        let copy_button = |cx: &mut Context<Self>| {
+            let (ic, help) = if self.log_copied.is_some() { ("check", tr("Copied")) } else { ("copy", tr("Copy this message and the commands that were run")) };
+            div().id("alert-copy").flex_none().p(px(4.)).rounded(px(5.)).cursor_pointer().hover(|d| d.bg(p.hover)).tooltip(super::help::help(help, p.dark)).child(icon(ic, 14., p.secondary)).on_click(cx.listener(|this, _, _, cx| {
+                let Some(c) = this.confirm.as_ref() else { return };
+                let (before, after) = this.last_action;
+                let ran: Vec<_> = log::all_entries().into_iter().filter(|e| e.id > before && e.id <= after && e.directory == this.repo.path).collect();
+                let parts = [c.title.clone(), c.message.clone(), log::transcript(&ran)];
+                this.copy_log(parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"), cx);
+            }))
+        };
         let top = if problem.is_some() { 0. } else { 8. };
         let mut row = if stacked {
             div().flex().flex_col().gap(px(8.)).pt(px(top))
@@ -404,7 +416,8 @@ impl HistoryView {
                     .items_start()
                     .gap(px(12.))
                     .child(icon(if info { "info" } else { "triangle-alert" }, 26., if info { p.accent } else { p.modified }))
-                    .child(head),
+                    .child(head)
+                    .child(copy_button(cx)),
                 None => head,
             })
             .children(details)

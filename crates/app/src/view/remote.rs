@@ -90,6 +90,8 @@ impl HistoryView {
     pub(super) fn push(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let st = self.repo.status.clone();
         let Some(branch) = st.branch.clone() else {
+            // Nothing has run yet.
+            self.last_action = (0, 0);
             self.problem(
                 tr("Not on a branch").into(),
                 tr("You're on a commit, not a branch, so there's nothing to push. Create a branch here first.").into(),

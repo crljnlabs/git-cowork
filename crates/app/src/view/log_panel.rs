@@ -88,6 +88,20 @@ impl HistoryView {
         if self.log_this_worktree_only { all.into_iter().filter(|e| e.directory == self.repo.path).collect() } else { all }
     }
 
+    /// Copies `s`; the button says so for a moment.
+    pub(super) fn copy_log(&mut self, s: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(s));
+        self.log_copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            this.update(cx, |this, cx| {
+                this.log_copied = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
     /// StatusBar.activity: a spinner with what's running, else the last
     /// command of this worktree with its time.
     pub(super) fn activity(&self, p: &Palette) -> AnyElement {
@@ -155,6 +169,18 @@ impl HistoryView {
                 this.log_seen.set(0);
                 cx.notify();
             })))
+            .when(!entries.is_empty(), |d| {
+                let shown = log::transcript(&entries);
+                d.child(
+                    div()
+                        .id("log-copy-all")
+                        .ml(px(8.))
+                        .cursor_pointer()
+                        .tooltip(super::help::help(tr("Copy the commands shown here, with git's output"), p.dark))
+                        .child(text(if self.log_copied.is_some() { tr("Copied") } else { tr("Copy All") }, 11., p.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy_log(shown.clone(), cx))),
+                )
+            })
             .child(
                 div()
                     .id("log-clear")
@@ -225,7 +251,19 @@ fn log_row(e: &Entry, p: &Palette) -> AnyElement {
                 .child(text(format!("$ {line}"), 12., p.text).font_family(theme::MONO).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap())
                 .child(text(folder, 11., p.tertiary))
                 .child(text(format!("{:.2}s", e.duration.as_secs_f32()), 11., p.tertiary))
-                .child(text(clock(e), 11., p.tertiary)),
+                .child(text(clock(e), 11., p.tertiary))
+                .child(
+                    div()
+                        .id(("log-copy", e.id))
+                        .flex_none()
+                        .p(px(2.))
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.card_fill))
+                        .tooltip(super::help::help(tr("Copy Command"), p.dark))
+                        .child(icon("copy", 11., p.secondary))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.clone()))),
+                ),
         )
         .when(!e.output.is_empty(), |d| {
             d.child(
