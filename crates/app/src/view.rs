@@ -530,7 +530,8 @@ actions!(
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
         ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar, ToggleInspector, CheckForUpdates, RevealInFiles,
-        TogglePanels, StageAll, UnstageAll, AddWorktree, RebaseFromHere, BranchPull, OpenOnHost
+        TogglePanels, StageAll, UnstageAll, AddWorktree, RebaseFromHere, BranchPull, OpenOnHost,
+        CleanUpBranches
     ]
 );
 
@@ -1261,6 +1262,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-a"), StageAll, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-u"), UnstageAll, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-w"), AddWorktree, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-k"), CleanUpBranches, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-b"), RebaseFromHere, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-g"), BranchPull, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-g"), OpenOnHost, Some("History")),
@@ -2083,6 +2085,9 @@ impl Render for HistoryView {
                 if let Some(l) = this.links(None) {
                     let _ = crate::external::open(&l.web_base());
                 }
+            }))
+            .on_action(cx.listener(|this, _: &CleanUpBranches, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| this.open_sheet(sheets::SheetKind::CleanUp, window, cx))
             }))
             .on_action(cx.listener(|this, _: &AddWorktree, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| this.open_sheet(sheets::SheetKind::AddWorktree { base: None }, window, cx))
