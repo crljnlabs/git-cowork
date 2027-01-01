@@ -59,6 +59,8 @@ impl Commit {
 
 #[derive(Clone, Debug)]
 pub enum SidebarRow {
+    /// Sections that belong together (this app's own).
+    Group { key: &'static str, title: &'static str, collapsed: bool },
     /// `highlight`: the count is shown as an accent badge (reviews waiting for me).
     Section { key: &'static str, title: &'static str, icon: &'static str, count: usize, collapsed: bool, highlight: bool },
     /// A folder of branch names; `remote` is set on a remote's own row.
@@ -88,6 +90,9 @@ pub enum SidebarRow {
     /// A note that isn't fixed text (the host's error, say).
     Message(String),
 }
+
+/// The sidebar's sections, for Collapse All.
+pub const SIDEBAR_SECTIONS: [&str; 10] = ["local", "remote", "worktrees", "pulls", "tasks", "reviews", "team", "submodules", "stashes", "tags"];
 
 /// What the sidebar shows of the remote's host (HostStatus for SidebarBuilder).
 #[derive(Clone, Debug)]
@@ -509,100 +514,118 @@ impl Repo {
         (local, remote)
     }
 
-    /// The sidebar as flat rows. `collapsed` holds section keys, `folders`
-    /// the ids of collapsed folders and remotes (SidebarBuilder.collapsed).
-    pub fn sidebar(&self, collapsed: &HashSet<&'static str>, folders: &HashSet<String>, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> Vec<SidebarRow> {
+    /// Every folder of branches in the sidebar, by id; not the remotes.
+    pub fn sidebar_folders(&self) -> Vec<String> {
+        let rows = self.sidebar(&[], &HashSet::new(), &Default::default(), None);
+        rows.into_iter().filter_map(|r| if let SidebarRow::Folder { id, remote: None, .. } = r { Some(id) } else { None }).collect()
+    }
+
+    /// The sidebar as flat rows. `collapsed` holds section and group keys,
+    /// `folders` the ids of collapsed folders and remotes
+    /// (SidebarBuilder.collapsed).
+    pub fn sidebar(&self, collapsed: &[String], folders: &HashSet<String>, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> Vec<SidebarRow> {
         let mut out = Vec::new();
 
         let section = |out: &mut Vec<SidebarRow>, key, title, icon, count: usize| {
-            let c = collapsed.contains(key);
+            let c = collapsed.iter().any(|k| k == key);
             out.push(SidebarRow::Section { key, title, icon, count, collapsed: c, highlight: key == "reviews" && count > 0 });
             !c
         };
+        let group = |out: &mut Vec<SidebarRow>, key, title| {
+            let c = collapsed.iter().any(|k| k == key);
+            out.push(SidebarRow::Group { key, title, collapsed: c });
+            !c
+        };
 
-        if section(&mut out, "local", tr("Local"), "laptop", self.locals.len()) {
-            tree(&mut out, &self.locals, 0, "local", folders, |name| SidebarRow::Branch {
-                name: name.leaf.clone(),
-                full: name.full.clone(),
-                depth: name.depth,
-                current: name.full == self.head_branch,
-                remote: false,
-                ahead: if name.full == self.head_branch { self.status.ahead } else { 0 },
-            });
-        }
-        if section(&mut out, "remote", tr("Remote"), "cloud", self.remotes.len()) {
-            for remote in &self.remote_names {
-                let id = format!("remote:{remote}");
-                let closed = folders.contains(&id);
-                out.push(SidebarRow::Folder { name: remote.clone(), depth: 0, remote: Some(remote.clone()), id: id.clone(), collapsed: closed });
-                if closed {
-                    continue;
-                }
-                let prefix = format!("{remote}/");
-                let names: Vec<String> =
-                    self.remotes.iter().filter_map(|r| r.strip_prefix(&prefix).map(str::to_string)).collect();
-                tree(&mut out, &names, 1, &id, folders, |name| SidebarRow::Branch {
+        if group(&mut out, "group:branches", tr("Branches")) {
+            if section(&mut out, "local", tr("Local"), "laptop", self.locals.len()) {
+                tree(&mut out, &self.locals, 0, "local", folders, |name| SidebarRow::Branch {
                     name: name.leaf.clone(),
-                    full: format!("{prefix}{}", name.full),
+                    full: name.full.clone(),
                     depth: name.depth,
-                    current: false,
-                    remote: true,
-                    ahead: 0,
+                    current: name.full == self.head_branch,
+                    remote: false,
+                    ahead: if name.full == self.head_branch { self.status.ahead } else { 0 },
                 });
             }
-        }
-        if section(&mut out, "worktrees", tr("Worktrees"), "layers", self.worktrees.iter().filter(|w| !w.is_bare).count()) {
-            for wt in self.worktrees.iter().filter(|w| !w.is_bare) {
-                let current = wt.path == self.path;
-                out.push(SidebarRow::Worktree {
-                    branch: wt.branch_label(),
-                    folder: wt.folder_label(&self.name),
-                    current,
-                    dirty: wt.changes,
-                    ahead: if current { self.status.ahead } else { 0 },
-                    path: wt.path.clone(),
-                });
+            if section(&mut out, "remote", tr("Remote"), "cloud", self.remotes.len()) {
+                for remote in &self.remote_names {
+                    let id = format!("remote:{remote}");
+                    let closed = folders.contains(&id);
+                    out.push(SidebarRow::Folder { name: remote.clone(), depth: 0, remote: Some(remote.clone()), id: id.clone(), collapsed: closed });
+                    if closed {
+                        continue;
+                    }
+                    let prefix = format!("{remote}/");
+                    let names: Vec<String> =
+                        self.remotes.iter().filter_map(|r| r.strip_prefix(&prefix).map(str::to_string)).collect();
+                    tree(&mut out, &names, 1, &id, folders, |name| SidebarRow::Branch {
+                        name: name.leaf.clone(),
+                        full: format!("{prefix}{}", name.full),
+                        depth: name.depth,
+                        current: false,
+                        remote: true,
+                        ahead: 0,
+                    });
+                }
+            }
+            if section(&mut out, "worktrees", tr("Worktrees"), "layers", self.worktrees.iter().filter(|w| !w.is_bare).count()) {
+                for wt in self.worktrees.iter().filter(|w| !w.is_bare) {
+                    let current = wt.path == self.path;
+                    out.push(SidebarRow::Worktree {
+                        branch: wt.branch_label(),
+                        folder: wt.folder_label(&self.name),
+                        current,
+                        dirty: wt.changes,
+                        ahead: if current { self.status.ahead } else { 0 },
+                        path: wt.path.clone(),
+                    });
+                }
             }
         }
-        // This app's own (the Mac has no submodules): always there, for its "+".
-        if section(&mut out, "submodules", tr("Submodules"), "ship", self.submodules.len()) {
-            out.extend(self.submodule_rows(|_| true));
-        }
-        // Only for a remote on a host of known kind.
-        if let Some(h) = host {
-            // SidebarView: "Merge Requests" on GitLab.
-            if section(&mut out, "pulls", if h.gitlab { tr("Merge Requests") } else { tr("Pull Requests") }, "git-pull-request", h.pulls.len()) {
-                out.extend(h.rows());
+        if group(&mut out, "group:team", tr("Teamwork")) {
+            // Only for a remote on a host of known kind.
+            if let Some(h) = host {
+                // SidebarView: "Merge Requests" on GitLab.
+                if section(&mut out, "pulls", if h.gitlab { tr("Merge Requests") } else { tr("Pull Requests") }, "git-pull-request", h.pulls.len()) {
+                    out.extend(h.rows());
+                }
+            }
+            if section(&mut out, "tasks", tr("Tasks"), "list-todo", cowork.tasks.len()) {
+                out.extend(cowork.tasks.iter().cloned().map(SidebarRow::Task));
+                if cowork.tasks.is_empty() {
+                    out.push(SidebarRow::Note(tr("Nothing assigned to you")));
+                }
+                out.push(SidebarRow::Link { title: tr("All Tasks…"), icon: "kanban", key: "board" });
+            }
+            if section(&mut out, "reviews", tr("Reviews"), "message-square-text", cowork.waiting.len()) {
+                out.extend(cowork.waiting.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: true }));
+                out.extend(cowork.requested.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: false }));
+                if cowork.waiting.is_empty() && cowork.requested.is_empty() {
+                    out.push(SidebarRow::Note(tr("No open reviews")));
+                }
+                out.push(SidebarRow::Link { title: tr("All Reviews…"), icon: "list", key: "reviews" });
+            }
+            if section(&mut out, "team", tr("Team"), "users", cowork.people.len()) {
+                out.extend(cowork.people.iter().map(|m| SidebarRow::Person { member: m.clone(), me: m.id() == cowork.me }));
+                out.push(SidebarRow::Link { title: tr("Edit Team…"), icon: "pencil", key: "team" });
             }
         }
-        if section(&mut out, "tasks", tr("Tasks"), "list-todo", cowork.tasks.len()) {
-            out.extend(cowork.tasks.iter().cloned().map(SidebarRow::Task));
-            if cowork.tasks.is_empty() {
-                out.push(SidebarRow::Note(tr("Nothing assigned to you")));
+        if group(&mut out, "group:more", tr("More")) {
+            // This app's own (the Mac has no submodules): always there, for its "+".
+            if section(&mut out, "submodules", tr("Submodules"), "ship", self.submodules.len()) {
+                out.extend(self.submodule_rows(|_| true));
             }
-            out.push(SidebarRow::Link { title: tr("All Tasks…"), icon: "kanban", key: "board" });
-        }
-        if section(&mut out, "reviews", tr("Reviews"), "message-square-text", cowork.waiting.len()) {
-            out.extend(cowork.waiting.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: true }));
-            out.extend(cowork.requested.iter().map(|r| SidebarRow::Review { review: r.clone(), waiting: false }));
-            if cowork.waiting.is_empty() && cowork.requested.is_empty() {
-                out.push(SidebarRow::Note(tr("No open reviews")));
+            if section(&mut out, "stashes", tr("Stashes"), "archive", self.stashes.len()) {
+                for (index, s) in self.stashes.iter().enumerate() {
+                    out.push(SidebarRow::Stash { index, label: s.message.clone() });
+                }
             }
-            out.push(SidebarRow::Link { title: tr("All Reviews…"), icon: "list", key: "reviews" });
-        }
-        if section(&mut out, "stashes", tr("Stashes"), "archive", self.stashes.len()) {
-            for (index, s) in self.stashes.iter().enumerate() {
-                out.push(SidebarRow::Stash { index, label: s.message.clone() });
+            if section(&mut out, "tags", tr("Tags"), "tag", self.tags.len()) {
+                for t in &self.tags {
+                    out.push(SidebarRow::Tag { name: t.clone() });
+                }
             }
-        }
-        if section(&mut out, "tags", tr("Tags"), "tag", self.tags.len()) {
-            for t in &self.tags {
-                out.push(SidebarRow::Tag { name: t.clone() });
-            }
-        }
-        if section(&mut out, "team", tr("Team"), "users", cowork.people.len()) {
-            out.extend(cowork.people.iter().map(|m| SidebarRow::Person { member: m.clone(), me: m.id() == cowork.me }));
-            out.push(SidebarRow::Link { title: tr("Edit Team…"), icon: "pencil", key: "team" });
         }
         out
     }
@@ -748,7 +771,8 @@ pub struct TreeName {
 
 /// Groups `a/b/c` names into folders, one level per path segment. A folder's
 /// id is "folder:" + `id_prefix` + its path (SidebarNode.build); the rows of
-/// one in `collapsed` are left out.
+/// one in `collapsed` are left out. Long-lived branches (main, develop) come
+/// first (this app's own): the others start from them and end in them.
 fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, id_prefix: &str, collapsed: &HashSet<String>, leaf: impl Fn(&TreeName) -> SidebarRow) {
     // Folders first (sorted), then plain names, like the Mac sidebar.
     let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -758,6 +782,11 @@ fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, id_prefix: &st
             Some((dir, rest)) => folders.entry(dir.to_string()).or_default().push(rest.to_string()),
             None => plain.push(n.clone()),
         }
+    }
+    let (mut main, plain): (Vec<String>, Vec<String>) = plain.into_iter().partition(|n| crate::cleanup::long_lived(n).is_some());
+    main.sort_by_key(|n| crate::cleanup::long_lived(n));
+    for n in main {
+        out.push(leaf(&TreeName { full: n.clone(), leaf: n, depth: base }));
     }
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -1075,14 +1104,24 @@ mod sidebar_tree_tests {
     /// SidebarNode.build's ids: "folder:" + prefix + path.
     #[test]
     fn folders_have_the_mac_ids() {
-        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &[]), ["folder:local/feature", "folder:local/feature/a", "nested", "nested", "top"]);
+        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &[]), ["top", "folder:local/feature", "folder:local/feature/a", "nested", "nested"]);
+    }
+
+    #[test]
+    fn main_branches_come_first() {
+        let names: Vec<String> = ["abc", "dev", "develop", "feature/main", "main"].iter().map(|s| s.to_string()).collect();
+        let mut out = Vec::new();
+        let leaf = |n: &super::TreeName| SidebarRow::Tag { name: n.full.clone() };
+        tree(&mut out, &names, 0, "local", &HashSet::from(["folder:local/feature".to_string()]), leaf);
+        let shown: Vec<&str> = out.iter().map(|r| match r { SidebarRow::Tag { name } | SidebarRow::Folder { name, .. } => name.as_str(), _ => "?" }).collect();
+        assert_eq!(shown, ["main", "develop", "dev", "feature", "abc"]);
     }
 
     /// SidebarBuilder.flatten: a collapsed folder keeps its row, not its children.
     #[test]
     fn a_collapsed_folder_hides_its_rows() {
-        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature"]), ["folder:local/feature (closed)", "top"]);
-        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature/a"]), ["folder:local/feature", "folder:local/feature/a (closed)", "nested", "top"]);
+        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature"]), ["top", "folder:local/feature (closed)"]);
+        assert_eq!(rows(&["feature/a/x", "feature/b", "main"], &["folder:local/feature/a"]), ["top", "folder:local/feature", "folder:local/feature/a (closed)", "nested"]);
     }
 }
 

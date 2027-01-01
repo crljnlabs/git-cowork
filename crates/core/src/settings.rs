@@ -84,11 +84,13 @@ pub struct Settings {
     /// Keyboard shortcuts the user changed (shortcuts::Overrides); lines
     /// like "shortcut.ctrl-j = cmd-l". Used from the next launch on.
     pub shortcuts: crate::shortcuts::Overrides,
+    /// Sidebar sections and groups that are closed (git::SIDEBAR_SECTIONS).
+    pub sidebar_collapsed: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default(), sidebar_collapsed: ["stashes", "tags", "team"].map(String::from).into() }
     }
 }
 
@@ -150,6 +152,7 @@ impl Settings {
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
                 "branch_column" => s.branch_column = v.parse().unwrap_or(180.),
+                "sidebar_collapsed" => s.sidebar_collapsed = v.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect(),
                 "command_log_height" => s.command_log_height = v.parse().unwrap_or(crate::command_log_height::IDEAL),
                 "history_hidden_columns" => {
                     s.history_hidden_columns = v.split(',').map(str::trim).filter(|c| ["author", "date", "sha"].contains(c)).map(str::to_string).collect()
@@ -229,7 +232,7 @@ impl Settings {
                 h.join(",")
             },
             escape(&self.clone_parent)
-        ) + &format!("log_all = {}\nbranch_column = {}\n", self.log_all, self.branch_column)
+        ) + &format!("log_all = {}\nbranch_column = {}\nsidebar_collapsed = {}\n", self.log_all, self.branch_column, self.sidebar_collapsed.join(","))
             + &self.shortcuts.iter().map(|(d, own)| format!("shortcut.{d} = {own}\n")).collect::<String>()
     }
 }
@@ -308,12 +311,15 @@ mod tests {
             sidebar_width: 250.5,
             inspector_width: 600.,
             branch_column: 333.,
+            sidebar_collapsed: vec!["local".into(), "group:more".into()],
             command_log_height: 320.5,
             history_hidden_columns: vec!["date".into()],
             clone_parent: "C:\\new\\repos".into(),
             shortcuts: [("ctrl-,".to_string(), "f2".to_string()), ("ctrl-j".to_string(), "alt-cmd-l".to_string())].into(),
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
+        let open = Settings { sidebar_collapsed: vec![], ..Settings::default() };
+        assert_eq!(Settings::parse(&open.serialize()), open);
         // All shown is kept, not mistaken for "never set".
         let all = Settings { history_hidden_columns: Vec::new(), ..Settings::default() };
         assert_eq!(Settings::parse(&all.serialize()).history_hidden_columns, Vec::<String>::new());

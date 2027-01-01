@@ -77,7 +77,6 @@ pub struct HistoryView {
     /// to expand once the mouse has rested on them.
     badge_list: Option<usize>,
     badge_pending: Option<(usize, Task<()>)>,
-    collapsed: HashSet<&'static str>,
     /// Sidebar folders and remotes the user collapsed, by SidebarBuilder id.
     collapsed_groups: HashSet<String>,
     scroll: UniformListScrollHandle,
@@ -531,7 +530,7 @@ actions!(
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
         ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar, ToggleInspector, CheckForUpdates, RevealInFiles,
         TogglePanels, StageAll, UnstageAll, AddWorktree, RebaseFromHere, BranchPull, OpenOnHost,
-        CleanUpBranches
+        CollapseSidebar, CleanUpBranches
     ]
 );
 
@@ -656,7 +655,6 @@ impl HistoryView {
             hovered: None,
             badge_list: None,
             badge_pending: None,
-            collapsed: HashSet::from(["stashes", "tags", "team"]),
             collapsed_groups: HashSet::new(),
             scroll,
             force_dark,
@@ -1263,6 +1261,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-u"), UnstageAll, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-w"), AddWorktree, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-k"), CleanUpBranches, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-c"), CollapseSidebar, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-b"), RebaseFromHere, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-g"), BranchPull, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-g"), OpenOnHost, Some("History")),
@@ -1355,6 +1354,22 @@ mod side {
     pub fn lead(depth: usize) -> f32 {
         CONTENT - BAND + depth as f32 * INDENT + CHEVRON + GAP
     }
+}
+
+/// A small icon button in the sidebar, like HeaderAddButton.
+fn side_button(id: &'static str, ic: &'static str, p: &Palette) -> Stateful<Div> {
+    div().id(id).flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer().hover(|s| s.bg(p.hover)).child(icon(ic, 13., p.secondary))
+}
+
+/// Opens or closes a sidebar section or group, in every tab.
+fn toggle_section(key: &str, cx: &mut App) {
+    change_panels(
+        |s| match s.sidebar_collapsed.iter().position(|k| k == key) {
+            Some(i) => drop(s.sidebar_collapsed.remove(i)),
+            None => s.sidebar_collapsed.push(key.into()),
+        },
+        cx,
+    );
 }
 
 /// SidebarIcon: a symbol centered in the icon column.
@@ -2086,6 +2101,7 @@ impl Render for HistoryView {
                     let _ = crate::external::open(&l.web_base());
                 }
             }))
+            .on_action(cx.listener(|this, _: &CollapseSidebar, window, cx| this.shortcut(window, cx, |this, _, cx| this.collapse_sidebar(cx))))
             .on_action(cx.listener(|this, _: &CleanUpBranches, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| this.open_sheet(sheets::SheetKind::CleanUp, window, cx))
             }))
@@ -2557,14 +2573,30 @@ impl HistoryView {
 
     // ------------------------------------------------------------ sidebar
 
+    /// Closes every section and folder; when all sections are closed already,
+    /// opens everything.
+    fn collapse_sidebar(&mut self, cx: &mut Context<Self>) {
+        let all = git_cowork_core::git::SIDEBAR_SECTIONS;
+        let closed = git_cowork_core::settings::current().sidebar_collapsed;
+        if all.iter().all(|k| closed.iter().any(|c| c == k)) {
+            self.collapsed_groups.clear();
+            change_panels(|s| s.sidebar_collapsed.clear(), cx);
+        } else {
+            self.collapsed_groups.extend(self.repo.sidebar_folders());
+            change_panels(|s| s.sidebar_collapsed = all.map(String::from).into(), cx);
+        }
+    }
+
     fn sidebar(&self, p: &Palette, sidebar_w: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut mine = git_cowork_core::cowork::sidebar::SidebarCowork::new(&self.cowork.snapshot, &self.cowork.me.email);
         mine.people = self.cowork.people();
         let query = self.search.sidebar_input.read(cx).value().trim().to_string();
         let filtering = !query.is_empty();
         let host = self.host.as_ref().map(|h| h.read(cx).sidebar());
+        let closed = git_cowork_core::settings::current().sidebar_collapsed;
+        let all_closed = git_cowork_core::git::SIDEBAR_SECTIONS.iter().all(|k| closed.iter().any(|c| c == k));
         let (rows, matches) =
-            if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&self.collapsed, &self.collapsed_groups, &mine, host.as_ref()), 0) };
+            if filtering { self.repo.sidebar_filtered(&query, &mine, host.as_ref()) } else { (self.repo.sidebar(&closed, &self.collapsed_groups, &mine, host.as_ref()), 0) };
         let count_label = if !filtering {
             trf("Viewing %lld", &[&self.repo.sidebar_total()])
         } else if matches == 1 {
@@ -2612,7 +2644,16 @@ impl HistoryView {
                                 })),
                         )
                     }),
-            );
+            )
+            .when(!filtering, |d| {
+                let title = if all_closed { tr("Expand All") } else { tr("Collapse All") };
+                d.child(
+                    side_button("sidebar-collapse", if all_closed { "chevrons-up-down" } else { "chevrons-down-up" }, p)
+                        .ml(px(6.))
+                        .tooltip(help::help(git_cowork_core::shortcuts::labels(&format!("{title} (Ctrl+Alt+C)")), p.dark))
+                        .on_click(cx.listener(|this, _, _, cx| this.collapse_sidebar(cx))),
+                )
+            });
 
         // CIIcon on branch and worktree rows: the state of their tip commit.
         let ci_of = {
@@ -2669,33 +2710,53 @@ impl HistoryView {
         let mut first = true;
         for row in rows {
             let el: AnyElement = match row {
-                SidebarRow::Section { key, title, icon: ic, count, collapsed, highlight } => {
+                SidebarRow::Group { key, title, collapsed } => {
                     let top = !first;
                     first = false;
                     div()
                         .id(SharedString::from(key))
                         .flex()
+                        .flex_none()
                         .items_center()
                         .relative()
                         .gap(px(side::GAP))
                         .h(px(m::ROW))
+                        .when(top, |d| d.mt(px(9.)).child(div().absolute().top(px(-5.)).left(px(side::BAND)).right(px(side::BAND)).h(px(1.)).bg(p.separator)))
                         .px(px(side::CONTENT))
-                        // SidebarSectionHeader: a Divider over its top edge,
-                        // as wide as the bands.
-                        .when(top, |d| d.child(div().absolute().top_0().left(px(side::BAND)).right(px(side::BAND)).h(px(1.)).bg(p.separator)))
-                        // Filter results can't collapse (expanded: nil).
-                        .when(!filtering, |d| {
-                            d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.collapsed.remove(key) {
-                                    this.collapsed.insert(key);
-                                }
-                                cx.notify();
-                            }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |_, _, _, cx| toggle_section(key, cx)))
+                        .child(side_chevron(Some(icon(if collapsed { "chevron-right" } else { "chevron-down" }, 12., p.secondary))))
+                        .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).flex_1())
+                        .when(key == "group:branches", |d| {
+                            d.child(
+                                side_button("branches-cleanup", "brush-cleaning", p)
+                                    .tooltip(help::help(git_cowork_core::shortcuts::labels(&format!("{} (Ctrl+Alt+K)", tr("Clean Up Branches…"))), p.dark))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_sheet(sheets::SheetKind::CleanUp, window, cx);
+                                    })),
+                            )
                         })
+                        .into_any_element()
+                }
+                SidebarRow::Section { key, title, icon: ic, count, collapsed, highlight } => {
+                    div()
+                        .id(SharedString::from(key))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(side::GAP))
+                        // The same band as the rows below it.
+                        .h(px(side::BAND_H))
+                        .my(px(side::BAND_Y))
+                        .mx(px(side::BAND))
+                        .px(px(side::CONTENT - side::BAND))
+                        .rounded(px(side::RADIUS))
+                        // Filter results can't collapse (expanded: nil).
+                        .when(!filtering, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)).on_click(cx.listener(move |_, _, _, cx| toggle_section(key, cx))))
                         .child(side_chevron((!filtering).then(|| icon(if collapsed { "chevron-right" } else { "chevron-down" }, 12., p.secondary))))
                         .child(side_icon(icon(ic, 14., p.secondary)))
-                        // SidebarSectionHeader: Theme.Font.caption (11 semibold), secondary.
-                        .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD).flex_1())
+                        .child(text(title, 13., p.text).font_weight(FontWeight::MEDIUM).flex_1())
                         // Submodules: Update all (submodule update --init --recursive).
                         .when(key == "submodules" && count > 0, |d| {
                             d.child(
@@ -2797,6 +2858,7 @@ impl HistoryView {
                 }
                 SidebarRow::Branch { name, full, depth, current, remote, ahead: _ } => {
                     let ci = ci_icon(ci_of.get(&full).copied());
+                    let main = git_cowork_core::cleanup::long_lived(if remote { full.split_once('/').map_or("", |f| f.1) } else { &full }).is_some();
                     // SidebarRefRow: ahead/behind and a deleted upstream from
                     // for-each-ref; the help names the upstream.
                     let local = (!remote).then(|| self.repo.branches.get(&full)).flatten();
@@ -2855,7 +2917,7 @@ impl HistoryView {
                     .when(!current, |d| d.hover(|s| s.bg(p.hover)))
                     .tooltip(help::help(row_help, p.dark))
                     // SidebarRefRow: the icon in the accent color, the name semibold.
-                    .child(side_icon(icon(if current { "check" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary })))
+                    .child(side_icon(icon(if current { "check" } else if main { "pin" } else { "git-branch" }, 13., if current { p.accent } else { p.secondary })))
                     .child(
                         text(name, 13., p.text)
                             .when(current, |t| t.font_weight(FontWeight::SEMIBOLD))

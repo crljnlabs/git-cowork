@@ -50,6 +50,7 @@ pub fn groups() -> [(&'static str, Vec<Shortcut>); 5] {
                 ("ctrl-0", tr("Show Uncommitted Changes")),
                 ("ctrl-f", tr("Filter Commits")),
                 ("ctrl-alt-f", tr("Filter the sidebar")),
+                ("ctrl-alt-c", tr("Collapse or Expand the Sidebar")),
             ],
         ),
         (

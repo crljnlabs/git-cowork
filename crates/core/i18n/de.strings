@@ -535,6 +535,10 @@
 "Copy the commands shown here, with git's output" = "Die hier gezeigten Befehle mit der Ausgabe von Git kopieren";
 "Copy this message and the commands that were run" = "Diese Meldung und die ausgeführten Befehle kopieren";
 "Branches" = "Branches";
+"Teamwork" = "Zusammenarbeit";
+"Collapse All" = "Alles zuklappen";
+"Expand All" = "Alles aufklappen";
+"Collapse or Expand the Sidebar" = "Seitenleiste zu- oder aufklappen";
 "Clean Up Branches" = "Branches aufräumen";
 "Clean Up Branches…" = "Branches aufräumen…";
 "Fetching and looking for merged branches…" = "Wird gefetcht und nach gemergten Branches gesucht …";

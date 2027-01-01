@@ -12,7 +12,7 @@ use gpui_kit::*;
 use crate::Quit;
 use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
 use crate::view::{
-    AddWorktree, BranchPull, CheckForUpdates, CleanUpBranches, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenOnHost, OpenRepository, OpenSettings, OpenTerminal, PopStash,
+    AddWorktree, BranchPull, CheckForUpdates, CleanUpBranches, CollapseSidebar, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenOnHost, OpenRepository, OpenSettings, OpenTerminal, PopStash,
     PullAction, PushAction, RebaseFromHere, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
     StageAll, StashAction, ToggleInspector, ToggleLog, TogglePanels, UnstageAll, ToggleSidebar, ToggleWorkspace,
 };
@@ -98,6 +98,7 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("Show or Hide Workspace"), ToggleWorkspace),
             item(tr("Show or Hide Sidebar"), ToggleSidebar),
             item(tr("Show or Hide Details"), ToggleInspector),
+            item(tr("Collapse or Expand the Sidebar"), CollapseSidebar),
             MenuItem::separator(),
             item(tr("History"), ShowHistory),
             item(tr("Board"), ShowBoard),
