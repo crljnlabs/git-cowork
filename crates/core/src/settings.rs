@@ -68,6 +68,9 @@ pub struct Settings {
     /// inspectorWidth; shared by every tab).
     pub sidebar_width: f32,
     pub inspector_width: f32,
+    /// The history's Branch / tag column, dragged in its header (this app's
+    /// own: the Mac doesn't save it).
+    pub branch_column: f32,
     /// The height the command log's top line was dragged to
     /// (Prefs.commandLogHeight; shared by every tab).
     pub command_log_height: f32,
@@ -85,7 +88,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
     }
 }
 
@@ -146,6 +149,7 @@ impl Settings {
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
+                "branch_column" => s.branch_column = v.parse().unwrap_or(180.),
                 "command_log_height" => s.command_log_height = v.parse().unwrap_or(crate::command_log_height::IDEAL),
                 "history_hidden_columns" => {
                     s.history_hidden_columns = v.split(',').map(str::trim).filter(|c| ["author", "date", "sha"].contains(c)).map(str::to_string).collect()
@@ -225,7 +229,7 @@ impl Settings {
                 h.join(",")
             },
             escape(&self.clone_parent)
-        ) + &format!("log_all = {}\n", self.log_all)
+        ) + &format!("log_all = {}\nbranch_column = {}\n", self.log_all, self.branch_column)
             + &self.shortcuts.iter().map(|(d, own)| format!("shortcut.{d} = {own}\n")).collect::<String>()
     }
 }
@@ -303,6 +307,7 @@ mod tests {
             language: Language::De,
             sidebar_width: 250.5,
             inspector_width: 600.,
+            branch_column: 333.,
             command_log_height: 320.5,
             history_hidden_columns: vec!["date".into()],
             clone_parent: "C:\\new\\repos".into(),

@@ -357,7 +357,8 @@ impl Render for DraggedColumn {
 /// The history's column widths (HistoryColumn.width and minWidth). The
 /// columns resize by dragging the dividers in the header, as the Mac's
 /// NSTableView columns do (resizingMask .userResizingMask), and like there
-/// the widths aren't saved. The graph follows its lanes until it is dragged
+/// the widths aren't saved, except that of the branches (this app's own).
+/// The graph follows its lanes until it is dragged
 /// (graphUserResized); the commit message takes the rest.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ColWidths {
@@ -378,7 +379,9 @@ impl Default for ColWidths {
 mod col_min {
     pub const REFS: f32 = 60.;
     pub const GRAPH: f32 = 40.;
-    pub const MESSAGE: f32 = 160.;
+    /// Less than the Mac's 160: with every panel open that left the branches
+    /// no room to grow.
+    pub const MESSAGE: f32 = 80.;
     pub const OTHER: f32 = 50.;
 }
 
@@ -1706,6 +1709,14 @@ impl HistoryView {
         self.col_w.graph.unwrap_or(self.graph_width)
     }
 
+    /// The saved width of the branches, as far as this window has room.
+    fn refs_w(&self) -> f32 {
+        let c = self.columns;
+        let others: f32 = [(c.author, self.col_w.author), (c.date, self.col_w.date), (c.sha, self.col_w.sha)].iter().filter(|t| t.0).map(|t| t.1 + 1.).sum();
+        let hi = self.table_frame.1 - self.graph_w() - 1. - others - col_min::MESSAGE;
+        fit(git_cowork_core::settings::current().branch_column, col_min::REFS, hi)
+    }
+
     /// Widest the row's badges and "+N" may be in the Branch / tag column.
     fn badge_room(&self) -> f32 {
         (self.col_w.refs - g::BADGE_LEAD - 6.).max(0.)
@@ -1730,7 +1741,11 @@ impl HistoryView {
         // What the message can give before it reaches its minimum.
         let room = (message - col_min::MESSAGE).max(0.);
         match col {
-            Col::Refs => w.refs = fit(at, col_min::REFS, w.refs + room),
+            Col::Refs => {
+                w.refs = fit(at, col_min::REFS, w.refs + room);
+                let width = w.refs;
+                self.save_width(move |s| s.branch_column = width, cx);
+            }
             Col::Graph => w.graph = Some(fit(at - w.refs, col_min::GRAPH, gw + room)),
             Col::Message => {
                 let Some(&(next, next_w)) = shown.first() else { return };
@@ -1796,8 +1811,13 @@ impl HistoryView {
             Panel::Sidebar => s.sidebar_width = width,
             Panel::Inspector => s.inspector_width = width,
         };
+        self.save_width(set, cx);
+    }
+
+    /// A dragged width, for every tab and window (shared, like @AppStorage);
+    /// written once the divider rests.
+    fn save_width(&mut self, set: impl Fn(&mut git_cowork_core::settings::Settings) + Copy + Send + 'static, cx: &mut Context<Self>) {
         git_cowork_core::settings::preview(set);
-        // Every tab and window shows the new width (shared, like @AppStorage).
         cx.refresh_windows();
         self._save_widths = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
@@ -1932,6 +1952,7 @@ impl Render for HistoryView {
         self.table_frame = ((if column { column_w + 1. } else { 0. }) + if show_sidebar { sidebar_w + 1. } else { 0. }, center_w);
         self.watch_undo(cx);
         self.columns = HistoryColumns::current();
+        self.col_w.refs = self.refs_w();
         let (center, inspector) = match (self.center, self.open_diff.is_some()) {
             // A review's file stays next to the review panel.
             (CenterMode::History, true) => (self.diff_pane(&p, cx), self.inspector(&p, window, cx)),
