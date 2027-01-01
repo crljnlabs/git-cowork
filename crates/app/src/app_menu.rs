@@ -14,7 +14,7 @@ use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NextTa
 use crate::view::{
     CheckForUpdates, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenRepository, OpenSettings, OpenTerminal, PopStash,
     PullAction, PushAction, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
-    StashAction, ToggleLog, ToggleSidebar, ToggleWorkspace,
+    StashAction, ToggleInspector, ToggleLog, TogglePanels, ToggleSidebar, ToggleWorkspace,
 };
 use gpui_kit::base::input;
 
@@ -94,8 +94,10 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("Filter Commits"), FocusSearch),
         ]),
         Menu::new(tr("View")).items([
+            item(tr("Show or Hide All Panels"), TogglePanels),
             item(tr("Show or Hide Workspace"), ToggleWorkspace),
             item(tr("Show or Hide Sidebar"), ToggleSidebar),
+            item(tr("Show or Hide Details"), ToggleInspector),
             MenuItem::separator(),
             item(tr("History"), ShowHistory),
             item(tr("Board"), ShowBoard),

@@ -132,6 +132,7 @@ impl HistoryView {
         self.open_diff = None;
         self.center = CenterMode::Reviews;
         self.cowork_selection = Some(CoworkSelection::Review(id.to_string()));
+        super::show_inspector(cx);
         cx.notify();
     }
 
@@ -140,6 +141,7 @@ impl HistoryView {
         self.open_diff = None;
         self.center = CenterMode::Board;
         self.cowork_selection = Some(CoworkSelection::Task(id.to_string()));
+        super::show_inspector(cx);
         cx.notify();
     }
 
@@ -284,6 +286,7 @@ impl HistoryView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_diff = None;
                 this.cowork_selection = Some(CoworkSelection::Review(id.clone()));
+                super::show_inspector(cx);
                 cx.notify();
             }))
             .child(

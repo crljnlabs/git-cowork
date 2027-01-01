@@ -39,7 +39,9 @@ pub fn groups() -> [(&'static str, Vec<Shortcut>); 5] {
         (
             tr("Panels and Views"),
             vec![
+                ("ctrl-alt-0", tr("Show or Hide All Panels")),
                 ("ctrl-alt-s", tr("Show or Hide Sidebar")),
+                ("ctrl-alt-i", tr("Show or Hide Details")),
                 ("ctrl-alt-p", tr("Show or Hide Workspace")),
                 ("ctrl-j", tr("Show or Hide Command Log")),
                 ("ctrl-1", tr("History")),

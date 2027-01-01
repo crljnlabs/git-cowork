@@ -50,6 +50,11 @@ pub struct Settings {
     /// (Prefs.workspaceVisible / workspaceWidth; shared by every tab).
     pub workspace_visible: bool,
     pub workspace_width: f32,
+    /// The sidebar, the panel on the right and the command log, shown or
+    /// hidden in every tab (the Mac app forgets the sidebar's per tab).
+    pub sidebar_visible: bool,
+    pub inspector_visible: bool,
+    pub log_visible: bool,
     /// How deep Scan Folder and Add Repository look (Prefs.scanDepth).
     pub scan_depth: usize,
     /// The checked-out branch as a badge on each row of the workspace tree
@@ -78,7 +83,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
     }
 }
 
@@ -132,6 +137,9 @@ impl Settings {
                 "check_updates" => s.check_updates = flag(&v).unwrap_or(true),
                 "reopen_repos" => s.reopen_repos = flag(&v).unwrap_or(true),
                 "workspace_visible" => s.workspace_visible = flag(&v).unwrap_or(true),
+                "sidebar_visible" => s.sidebar_visible = flag(&v).unwrap_or(true),
+                "inspector_visible" => s.inspector_visible = flag(&v).unwrap_or(true),
+                "log_visible" => s.log_visible = flag(&v).unwrap_or(false),
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
@@ -190,7 +198,7 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\ncheck_updates = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\nclone_parent = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\ncheck_updates = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nsidebar_visible = {}\ninspector_visible = {}\nlog_visible = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\nclone_parent = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -200,6 +208,9 @@ impl Settings {
             self.reopen_repos,
             self.workspace_visible,
             self.workspace_width,
+            self.sidebar_visible,
+            self.inspector_visible,
+            self.log_visible,
             self.scan_depth,
             self.workspace_show_branch,
             self.sidebar_width,
@@ -279,6 +290,9 @@ mod tests {
             reopen_repos: false,
             workspace_visible: false,
             workspace_width: 312.5,
+            sidebar_visible: false,
+            inspector_visible: false,
+            log_visible: true,
             scan_depth: 3,
             workspace_show_branch: false,
             language: Language::De,

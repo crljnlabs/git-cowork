@@ -547,6 +547,7 @@ impl HistoryView {
                 let id = id.clone();
                 move |this, _, window, cx| {
                     this.cowork_selection = Some(CoworkSelection::Task(id.clone()));
+                    super::show_inspector(cx);
                     window.focus(&this.focus, cx);
                     cx.notify();
                 }

@@ -323,7 +323,7 @@ impl HistoryView {
         let log_button = |cx: &mut Context<Self>| {
             neutral_button("alert-log", tr("Command Log"), p).on_click(cx.listener(|this, _, _, cx| {
                 this.confirm = None;
-                this.show_log = true;
+                super::change_panels(|s| s.log_visible = true, cx);
                 cx.notify();
             }))
         };

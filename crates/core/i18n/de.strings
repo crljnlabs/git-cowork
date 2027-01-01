@@ -287,6 +287,8 @@
 "Show Previous Tab" = "Vorherigen Tab zeigen";
 "Show or Hide Workspace" = "Workspace ein-/ausblenden";
 "Show or Hide Sidebar" = "Seitenleiste ein-/ausblenden";
+"Show or Hide Details" = "Details ein-/ausblenden";
+"Show or hide the details (Ctrl+Alt+I)" = "Details ein- oder ausblenden (Strg+Alt+I)";
 "Show or Hide Command Log" = "Befehlsprotokoll ein-/ausblenden";
 "Menu" = "Menü";
 "OK" = "OK";
@@ -417,6 +419,7 @@
 "%@ is reserved." = "%@ ist reserviert.";
 "%@ is already used for “%@”." = "%@ wird schon für „%@“ verwendet.";
 "%@ needs a modifier like Ctrl or ⌘, or a function key." = "%@ braucht eine Zusatztaste wie Strg oder ⌘, oder eine Funktionstaste.";
+"Show or Hide All Panels" = "Alle Leisten ein-/ausblenden";
 "Panels and Views" = "Leisten und Ansichten";
 "Projects and Tabs" = "Projekte und Tabs";
 "Tasks and Reviews" = "Aufgaben und Reviews";

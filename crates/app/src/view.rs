@@ -147,9 +147,6 @@ pub struct HistoryView {
     /// Where the Author or Date column being dragged started: its left edge
     /// moves as the message gives way, so the drag measures from here.
     col_anchor: Option<(Col, f32)>,
-    /// Whether the sidebar shows. The widths the user chose are in the
-    /// settings (RepoView's @AppStorage); the drawn ones come from `fitted`.
-    sidebar_visible: bool,
     /// Where the dividers sit in the last layout, for dragging them.
     divider_frame: DividerFrame,
     /// Saves dragged widths once the divider rests.
@@ -163,8 +160,6 @@ pub struct HistoryView {
     menu: Option<menu::Menu>,
     /// Which toolbar actions fit (the rest are in the » menu).
     toolbar_fit: Rc<RefCell<ToolbarFit>>,
-    /// The command log panel under the content (Ctrl+J).
-    show_log: bool,
     log_this_worktree_only: bool,
     /// An open sheet (SheetKind on the Mac).
     sheet: Option<sheets::Sheet>,
@@ -233,12 +228,32 @@ pub fn window_min_size() -> Size<Pixels> {
     size(px(SIDEBAR_MIN + CENTER_MIN + INSPECTOR_MIN + 2.), px(500.))
 }
 
-/// The workspace column, shown or hidden in every tab (Prefs.workspaceVisible).
-fn toggle_workspace_column(cx: &mut App) {
-    if let Err(e) = git_cowork_core::settings::update(|s| s.workspace_visible = !s.workspace_visible) {
+/// Shows or hides a panel in every tab, and remembers it.
+fn change_panels(change: impl FnOnce(&mut git_cowork_core::settings::Settings), cx: &mut App) {
+    if let Err(e) = git_cowork_core::settings::update(change) {
         eprintln!("could not save the settings: {e}");
     }
     cx.refresh_windows();
+}
+
+/// Every panel around the history away, or all of them back.
+fn toggle_panels(s: &mut git_cowork_core::settings::Settings) {
+    let show = !(s.workspace_visible || s.sidebar_visible || s.inspector_visible || s.log_visible);
+    (s.workspace_visible, s.sidebar_visible, s.inspector_visible) = (show, show, show);
+    // The log only goes away with them: it is off by default.
+    s.log_visible = false;
+}
+
+/// The workspace column, shown or hidden in every tab (Prefs.workspaceVisible).
+fn toggle_workspace_column(cx: &mut App) {
+    change_panels(|s| s.workspace_visible = !s.workspace_visible, cx);
+}
+
+/// The panel on the right comes back when something is picked to be shown in it.
+fn show_inspector(cx: &mut App) {
+    if !git_cowork_core::settings::current().inspector_visible {
+        change_panels(|s| s.inspector_visible = true, cx);
+    }
 }
 
 /// What the menus need from the host status.
@@ -456,20 +471,23 @@ fn divider(id: &'static str, panel: Panel, p: &Palette) -> Div {
 
 /// RepoView.fitted: the center keeps its minimum; sidebar and inspector give
 /// up room in proportion, down to their own minimums.
-fn fitted(total: f32, sidebar: f32, inspector: f32, sidebar_visible: bool) -> (f32, f32) {
+/// A hidden panel takes no room.
+fn fitted(total: f32, sidebar: f32, inspector: f32, sidebar_visible: bool, inspector_visible: bool) -> (f32, f32) {
     use layout::*;
-    let dividers = if sidebar_visible { 2. } else { 1. };
+    let dividers = sidebar_visible as u8 as f32 + inspector_visible as u8 as f32;
     let room = (total - CENTER_MIN - dividers).max(0.);
     let mut s = if sidebar_visible { sidebar.clamp(SIDEBAR_MIN, SIDEBAR_MAX) } else { 0. };
-    let mut i = inspector.clamp(INSPECTOR_MIN, INSPECTOR_MAX);
+    let mut i = if inspector_visible { inspector.clamp(INSPECTOR_MIN, INSPECTOR_MAX) } else { 0. };
     let excess = s + i - room;
-    let give = if sidebar_visible { s - SIDEBAR_MIN } else { 0. } + (i - INSPECTOR_MIN);
+    let give = if sidebar_visible { s - SIDEBAR_MIN } else { 0. } + if inspector_visible { i - INSPECTOR_MIN } else { 0. };
     if excess > 0. && give > 0. {
         let share = (excess / give).min(1.);
         if sidebar_visible {
             s -= (s - SIDEBAR_MIN) * share;
         }
-        i -= (i - INSPECTOR_MIN) * share;
+        if inspector_visible {
+            i -= (i - INSPECTOR_MIN) * share;
+        }
     }
     (s, i)
 }
@@ -498,7 +516,8 @@ actions!(
         SelectPrev, SelectNext, ToggleAppearance, CloseDiff, Undo, Confirm, ToggleLog, Fetch, FocusSearch, Refresh, PullAction,
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
-        ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar, CheckForUpdates, RevealInFiles
+        ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar, ToggleInspector, CheckForUpdates, RevealInFiles,
+        TogglePanels
     ]
 );
 
@@ -666,12 +685,10 @@ impl HistoryView {
             divider_frame: DividerFrame::default(),
             _save_widths: None,
             _save_log_height: None,
-            sidebar_visible: true,
             inspector_w: layout::INSPECTOR_IDEAL,
             busy_label: None,
             menu: None,
             toolbar_fit: Default::default(),
-            show_log: false,
             log_this_worktree_only: true,
             sheet: None,
             search,
@@ -868,7 +885,7 @@ impl HistoryView {
                 view.new_task_sheet(git_cowork_core::cowork::models::TaskStatus::Todo, window, cx);
             }
             Some("fetch-log") => {
-                view.show_log = true;
+                change_panels(|s| s.log_visible = true, cx);
                 view.fetch(window, cx);
             }
             _ => {}
@@ -1012,6 +1029,7 @@ impl HistoryView {
     fn show_uncommitted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_center(CenterMode::History, window, cx);
         self.close_diff(cx);
+        show_inspector(cx);
         if let Some(ix) = self.rows.rows.iter().position(|r| matches!(r, HistoryRow::Wip)) {
             self.select(ix, cx);
         }
@@ -1218,7 +1236,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-0"), ShowUncommitted, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-r"), RequestReview, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-s"), ToggleSidebar, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-i"), ToggleInspector, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-,"), OpenSettings, Some("History")),
+        // This app's own.
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-0"), TogglePanels, Some("History")),
     ]);
 }
 
@@ -1861,31 +1882,32 @@ impl Render for HistoryView {
         // RepoWindow.workspaceSplit: in a window too narrow for both, the tree
         // gives way (down to its minimum) so the repository's panels keep theirs.
         let window_w = f32::from(window.viewport_size().width);
-        let repo_min = layout::CENTER_MIN + layout::INSPECTOR_MIN + 1. + if self.sidebar_visible { layout::SIDEBAR_MIN + 1. } else { 0. };
+        let saved = git_cowork_core::settings::current();
+        let (show_sidebar, show_inspector) = (saved.sidebar_visible, saved.inspector_visible);
+        let repo_min = layout::CENTER_MIN + if show_inspector { layout::INSPECTOR_MIN + 1. } else { 0. } + if show_sidebar { layout::SIDEBAR_MIN + 1. } else { 0. };
         let column_w = workspace::width().min((window_w - repo_min - 1.).max(workspace::MIN_WIDTH));
         let total = window_w - if column { column_w + 1. } else { 0. };
-        let saved = git_cowork_core::settings::current();
-        let (sidebar_w, inspector_w) = fitted(total, saved.sidebar_width, saved.inspector_width, self.sidebar_visible);
+        let (sidebar_w, inspector_w) = fitted(total, saved.sidebar_width, saved.inspector_width, show_sidebar, show_inspector);
         self.inspector_w = inspector_w;
         {
             use layout::*;
-            let room = (total - CENTER_MIN - if self.sidebar_visible { 2. } else { 1. }).max(0.);
+            let room = (total - CENTER_MIN - show_sidebar as u8 as f32 - show_inspector as u8 as f32).max(0.);
             let range = |min: f32, max: f32, other: f32| (min, min.max(max.min(room - other)));
             self.divider_frame = DividerFrame {
                 sidebar_left: if column { column_w + 1. } else { 0. },
                 window_w,
                 sidebar: range(SIDEBAR_MIN, SIDEBAR_MAX, inspector_w),
-                inspector: range(INSPECTOR_MIN, INSPECTOR_MAX, if self.sidebar_visible { sidebar_w } else { 0. }),
+                inspector: range(INSPECTOR_MIN, INSPECTOR_MAX, if show_sidebar { sidebar_w } else { 0. }),
             };
         }
         self.watch.active = window.is_window_active();
         self.sync_task_editor(window, cx);
         self.sync_review_editor(window, cx);
-        let center_w = total - inspector_w - 1. - if self.sidebar_visible { sidebar_w + 1. } else { 0. };
+        let center_w = total - if show_inspector { inspector_w + 1. } else { 0. } - if show_sidebar { sidebar_w + 1. } else { 0. };
         if self.col_anchor.is_some() && !cx.has_active_drag() {
             self.col_anchor = None;
         }
-        self.table_frame = ((if column { column_w + 1. } else { 0. }) + if self.sidebar_visible { sidebar_w + 1. } else { 0. }, center_w);
+        self.table_frame = ((if column { column_w + 1. } else { 0. }) + if show_sidebar { sidebar_w + 1. } else { 0. }, center_w);
         self.watch_undo(cx);
         self.columns = HistoryColumns::current();
         let (center, inspector) = match (self.center, self.open_diff.is_some()) {
@@ -1936,16 +1958,12 @@ impl Render for HistoryView {
                 }
             }))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_yes(window, cx)))
-            // Show/Hide Workspace: only in a workspace tab (AppCommands).
-            .on_action(cx.listener(|this, _: &ToggleWorkspace, _, cx| {
-                if this.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some()) {
-                    toggle_workspace_column(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleLog, _, cx| {
-                this.show_log = !this.show_log;
-                cx.notify();
-            }))
+            // Show/Hide Workspace: only in a workspace tab (AppCommands), so
+            // the menu bar greys it elsewhere.
+            .when(self.workspace.as_ref().is_some_and(|w| w.read(cx).workspace.is_some()), |d| {
+                d.on_action(cx.listener(|_, _: &ToggleWorkspace, _, cx| toggle_workspace_column(cx)))
+            })
+            .on_action(cx.listener(|_, _: &ToggleLog, _, cx| change_panels(|s| s.log_visible = !s.log_visible, cx)))
             // Shortcuts that start git or open things wait while a menu,
             // sheet or alert is up.
             .on_action(cx.listener(|this, _: &Fetch, window, cx| this.shortcut(window, cx, |this, window, cx| this.fetch(window, cx))))
@@ -1960,7 +1978,12 @@ impl Render for HistoryView {
                 })
             }))
             .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
-                this.shortcut(window, cx, |this, window, cx| this.search.sidebar_input.update(cx, |s, cx| s.focus(window, cx)))
+                this.shortcut(window, cx, |this, window, cx| {
+                    if !git_cowork_core::settings::current().sidebar_visible {
+                        change_panels(|s| s.sidebar_visible = true, cx);
+                    }
+                    this.search.sidebar_input.update(cx, |s, cx| s.focus(window, cx))
+                })
             }))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| this.shortcut(window, cx, |this, _, cx| this.refresh(changes::Refresh::All, cx))))
             .on_action(cx.listener(|this, _: &PullAction, window, cx| {
@@ -2002,10 +2025,13 @@ impl Render for HistoryView {
                 })
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                this.shortcut(window, cx, |this, _, cx| {
-                    this.sidebar_visible = !this.sidebar_visible;
-                    cx.notify();
-                })
+                this.shortcut(window, cx, |_, _, cx| change_panels(|s| s.sidebar_visible = !s.sidebar_visible, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, window, cx| {
+                this.shortcut(window, cx, |_, _, cx| change_panels(|s| s.inspector_visible = !s.inspector_visible, cx))
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanels, window, cx| {
+                this.shortcut(window, cx, |_, _, cx| change_panels(toggle_panels, cx))
             }))
             .on_action(cx.listener(|this, _: &NewTask, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| {
@@ -2042,14 +2068,13 @@ impl Render for HistoryView {
                                     .flex()
                                     .flex_1()
                                     .min_h(px(git_cowork_core::command_log_height::PANELS_MINIMUM))
-                                    .when(self.sidebar_visible, |d| {
+                                    .when(show_sidebar, |d| {
                                         d.child(div().w(px(sidebar_w)).flex_none().h_full().child(self.sidebar(&p, sidebar_w, window, cx))).child(divider("divider-sidebar", Panel::Sidebar, &p))
                                     })
                                     .child(div().relative().flex().flex_1().min_w_0().h_full().child(center).children(self.undo_hint(&p, cx)))
-                                    .child(divider("divider-inspector", Panel::Inspector, &p))
-                                    .child(div().w(px(inspector_w)).flex_none().h_full().child(inspector)),
+                                    .when(show_inspector, |d| d.child(divider("divider-inspector", Panel::Inspector, &p)).child(div().w(px(inspector_w)).flex_none().h_full().child(inspector))),
                             )
-                            .when(self.show_log, |d| d.child(log_panel::log_divider(&p)).child(self.log_panel(&p, cx)))
+                            .when(saved.log_visible, |d| d.child(log_panel::log_divider(&p)).child(self.log_panel(&p, cx)))
                             .child(self.statusbar(&p, cx)),
                     ),
             )
@@ -2222,10 +2247,7 @@ impl HistoryView {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar_visible = !this.sidebar_visible;
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(|_, _, _, cx| change_panels(|s| s.sidebar_visible = !s.sidebar_visible, cx)))
                     .tooltip(tip(git_cowork_core::shortcuts::labels(tr("Show or hide the sidebar (Ctrl+Alt+S)")).into()))
                     .child(icon("panel-left", 17., p.secondary)),
             )
@@ -2381,13 +2403,24 @@ impl HistoryView {
             .child(self.inbox_bell(p, cx))
             .child(div().flex_1())
             .child(self.search_field(p, cx))
+            .child(
+                div()
+                    .id("toggle-inspector")
+                    .p(px(5.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(|_, _, _, cx| change_panels(|s| s.inspector_visible = !s.inspector_visible, cx)))
+                    .tooltip(help::help(git_cowork_core::shortcuts::labels(tr("Show or hide the details (Ctrl+Alt+I)")), p.dark))
+                    .child(icon("panel-right", 17., p.secondary)),
+            )
             // Room for the actions from what doesn't depend on how many
             // are shown: the navigation's end, the bell, the narrowest
-            // search field and the row's four gaps. Then how far right
+            // search field, the details' toggle and the row's five gaps. Then how far right
             // of the navigation they can sit to be centered.
             .on_children_prepainted(move |bounds, window, cx| {
-                let [left, actions, bell, _, _] = bounds.as_slice() else { return };
-                let fixed = f32::from(left.right()) + 4. * TOOLBAR_GAP + f32::from(bell.size.width);
+                let [left, actions, bell, _, _, toggle] = bounds.as_slice() else { return };
+                let fixed = f32::from(left.right()) + 5. * TOOLBAR_GAP + f32::from(bell.size.width) + f32::from(toggle.size.width);
                 let room = right_edge - fixed - search::SEARCH_MIN;
                 let mut f = fit.borrow_mut();
                 let hidden = f.hidden_for(room);
@@ -3012,6 +3045,7 @@ impl HistoryView {
                             d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                                 window.focus(&this.focus, cx);
                                 this.select(r, cx);
+                                show_inspector(cx);
                             }))
                         })
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -3614,6 +3648,7 @@ impl HistoryView {
                     return;
                 }
                 this.select(ix, cx);
+                show_inspector(cx);
                 if ev.click_count() == 2 {
                     this.double_click(ix, window, cx);
                 }
@@ -3939,6 +3974,7 @@ impl HistoryView {
                     return;
                 }
                 this.select(ix, cx);
+                show_inspector(cx);
                 if ev.click_count() == 2 {
                     this.double_click(ix, window, cx);
                 }
@@ -4198,13 +4234,10 @@ impl HistoryView {
             .child(
                 div()
                     .id("toggle-log")
-                    .tooltip(help::help(git_cowork_core::shortcuts::labels(if self.show_log { tr("Hide command log (Ctrl+J)") } else { tr("Show command log (Ctrl+J)") }), p.dark))
+                    .tooltip(help::help(git_cowork_core::shortcuts::labels(if git_cowork_core::settings::current().log_visible { tr("Hide command log (Ctrl+J)") } else { tr("Show command log (Ctrl+J)") }), p.dark))
                     .cursor_pointer()
-                    .child(icon("scroll-text", 12., if self.show_log { p.accent } else { p.secondary }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_log = !this.show_log;
-                        cx.notify();
-                    })),
+                    .child(icon("scroll-text", 12., if git_cowork_core::settings::current().log_visible { p.accent } else { p.secondary }))
+                    .on_click(cx.listener(|_, _, _, cx| change_panels(|s| s.log_visible = !s.log_visible, cx))),
             )
     }
 }
@@ -4305,6 +4338,24 @@ mod toolbar_fit_tests {
         assert_eq!(fit.hidden_for(112.), 7);
         assert_eq!(fit.hidden_for(24.), 9);
         assert_eq!(fit.hidden_for(10.), 9);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::fitted;
+
+    #[test]
+    fn hidden_panels_take_no_room_and_the_others_keep_their_minimum() {
+        assert_eq!(fitted(1600., 300., 440., true, true), (300., 440.));
+        assert_eq!(fitted(1600., 300., 440., true, false), (300., 0.));
+        assert_eq!(fitted(1600., 300., 440., false, true), (0., 440.));
+        assert_eq!(fitted(1600., 300., 440., false, false), (0., 0.));
+        // Too narrow: what shows shrinks, never below its minimum.
+        let (s, i) = fitted(900., 300., 440., true, false);
+        assert_eq!((s, i), (300., 0.));
+        assert_eq!(fitted(700., 300., 440., true, false), (220., 0.));
+        assert_eq!(fitted(700., 300., 440., false, true), (0., 320.));
     }
 }
 

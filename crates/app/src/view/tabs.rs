@@ -357,7 +357,7 @@ impl TabsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut v = Self::empty(force_dark);
-        Self::register(cx);
+        Self::register(window, cx);
         // --demo clone:URL: the clone sheet with URL typed in (snapshots).
         if let Some(url) = start.demo.as_deref().and_then(|d| d.strip_prefix("clone:")).map(str::to_string) {
             cx.defer_in(window, move |this, window, cx| this.show_clone_with(url, window, cx));
@@ -386,7 +386,7 @@ impl TabsView {
 
     pub fn with_welcome(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut v = Self::empty(force_dark);
-        Self::register(cx);
+        Self::register(window, cx);
         let tab = v.welcome_tab(window, cx);
         v.tabs.push(tab);
         v
@@ -401,7 +401,7 @@ impl TabsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut v = Self::empty(force_dark);
-        Self::register(cx);
+        Self::register(window, cx);
         let mut active = 0;
         for t in session.tabs {
             if session.selected.as_ref() == Some(&t) {
@@ -533,7 +533,15 @@ impl TabsView {
         }
     }
 
-    fn register(cx: &mut Context<Self>) {
+    fn register(window: &mut Window, cx: &mut Context<Self>) {
+        // A text field that went away with its panel leaves the keyboard to
+        // nobody, and no shortcut would work until the next click.
+        cx.on_focus_lost(window, |this, window, cx| {
+            if this.scan.is_none() && this.clone.is_none() {
+                this.focus_active(window, cx);
+            }
+        })
+        .detach();
         let me = cx.weak_entity();
         if !cx.has_global::<OpenWindows>() {
             cx.set_global(OpenWindows(vec![]));
