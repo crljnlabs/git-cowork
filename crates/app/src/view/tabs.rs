@@ -184,6 +184,13 @@ fn all_tabs(cx: &App) -> Vec<Entity<TabsView>> {
     cx.try_global::<OpenWindows>().map(|o| o.0.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default()
 }
 
+/// Fetched in the background: every list and tree reads its status again.
+pub(super) fn reload_projects(cx: &mut App) {
+    for w in all_tabs(cx) {
+        w.update(cx, |w, cx| w.reload_workspaces(cx));
+    }
+}
+
 /// Every repository tab that has loaded, in every window (LiveRepos.models).
 pub(super) fn open_history_views(cx: &App) -> Vec<Entity<HistoryView>> {
     all_tabs(cx)

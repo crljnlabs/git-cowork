@@ -510,6 +510,12 @@
 "In the SSH agent" = "Im SSH-Agent";
 "Pick a key you have. It must be on your account on %@ already." = "Wähle einen vorhandenen Schlüssel. Er muss in deinem Account auf %@ schon eingetragen sein.";
 "Or git-cowork makes a new key, adds it to %@ on %@, and uses it for SSH remotes on %@." = "Oder git-cowork erzeugt einen neuen Schlüssel, fügt ihn %@ auf %@ hinzu und nutzt ihn für SSH-Remotes auf %@.";
+"Interval" = "Intervall";
+"1 min" = "1 Min.";
+"5 min" = "5 Min.";
+"15 min" = "15 Min.";
+"30 min" = "30 Min.";
+"Runs git fetch --all --prune for each open repository and those in your workspaces while git-cowork is in front, so remote branches and ahead/behind stay current. It never asks for a password: if signing in fails, it pauses until a fetch, pull or push of yours works." = "Führt git fetch --all --prune für jedes offene Repository und die in deinen Projektmappen aus, solange git-cowork im Vordergrund ist, damit Remote-Branches und Voraus/Zurück aktuell bleiben. Es fragt nie nach einem Passwort: Schlägt die Anmeldung fehl, pausiert es, bis ein Fetch, Pull oder Push von dir klappt.";
 "Pull Request for This Branch" = "Pull Request zu diesem Branch";
 "Open Repository in Browser" = "Repository im Browser öffnen";
 "%@ can't see %@ on %@. Pick another account in the status bar, or give its token access to this repository." = "%@ hat auf %@ (%@) keinen Zugriff. Wähle in der Statusleiste einen anderen Account oder gib seinem Token Zugriff auf dieses Repository.";

@@ -593,6 +593,7 @@ impl SettingsView {
             Ok(()) => self.key_sheet = None,
             Err(message) => k.error = Some(crate::ssh_keys::KeyError { message, needs_sign_in: false }),
         }
+        super::auto_fetch::resume_hosts();
         cx.refresh_windows();
         cx.notify();
     }
@@ -1455,8 +1456,14 @@ impl Render for SettingsView {
         let git = card(&f)
             .child(row(tr("Fetch automatically"), switch("fetch", s.auto_fetch, &f, &p, |s, v| s.auto_fetch = v), &p))
             .child(separator(&f))
+            .child(row(
+                tr("Interval"),
+                segmented("fetch-minutes", &git_cowork_core::auto_fetch::MINUTES.map(|m| (match m { 1 => tr("1 min"), 5 => tr("5 min"), 15 => tr("15 min"), _ => tr("30 min") }, m)), s.fetch_minutes, &f, &p, |s, v| s.fetch_minutes = v),
+                &p,
+            ))
+            .child(separator(&f))
             .child(note(
-                tr("Runs git fetch --all --prune for each open repository every 5 minutes while git-cowork is in front, so remote branches and ahead/behind stay current. It never asks for a password: if signing in fails, it pauses until a fetch, pull or push of yours works."),
+                tr("Runs git fetch --all --prune for each open repository and those in your workspaces while git-cowork is in front, so remote branches and ahead/behind stay current. It never asks for a password: if signing in fails, it pauses until a fetch, pull or push of yours works."),
                 &p,
             ))
             .child(separator(&f))
@@ -1679,6 +1686,7 @@ impl SettingsView {
             self.agent.update(cx, |i, cx| i.set_value(&v, window, cx));
         }
         let picker = segmented("ssh-agent", &[(tr("System"), 0), ("1Password", 1), (tr("Custom"), 2)], which, f, p, |s, v| {
+            super::auto_fetch::resume_hosts();
             s.ssh_agent = match v {
                 0 => String::new(),
                 1 => "1password".into(),

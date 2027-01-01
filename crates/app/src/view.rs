@@ -16,7 +16,7 @@ mod links;
 mod task_start;
 mod watch;
 pub mod frame;
-mod auto_fetch;
+pub mod auto_fetch;
 mod dashboard;
 pub mod rebase_sheet;
 mod workspace_sheet;

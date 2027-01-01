@@ -84,6 +84,8 @@ pub struct Settings {
     /// Keyboard shortcuts the user changed (shortcuts::Overrides); lines
     /// like "shortcut.ctrl-j = cmd-l". Used from the next launch on.
     pub shortcuts: crate::shortcuts::Overrides,
+    /// Minutes between automatic fetches (auto_fetch::MINUTES).
+    pub fetch_minutes: u64,
     /// Which SSH agent git-cowork's git uses: "" (the system's),
     /// "1password", or a socket's path.
     pub ssh_agent: String,
@@ -96,7 +98,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default(), ssh_agent: String::new(), closed_projects: vec![], sidebar_collapsed: ["stashes", "tags", "team"].map(String::from).into() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default(), fetch_minutes: 5, ssh_agent: String::new(), closed_projects: vec![], sidebar_collapsed: ["stashes", "tags", "team"].map(String::from).into() }
     }
 }
 
@@ -180,6 +182,11 @@ impl Settings {
                         _ => FileSortMode::Path,
                     }
                 }
+                "fetch_minutes" => {
+                    if let Some(m) = v.parse().ok().filter(|m| crate::auto_fetch::MINUTES.contains(m)) {
+                        s.fetch_minutes = m
+                    }
+                }
                 "ssh_agent" => s.ssh_agent = v,
                 "closed_project" => s.closed_projects.push(v),
                 _ => {
@@ -240,7 +247,7 @@ impl Settings {
                 h.join(",")
             },
             escape(&self.clone_parent)
-        ) + &format!("ssh_agent = {}\nlog_all = {}\nbranch_column = {}\nsidebar_collapsed = {}\n", escape(&self.ssh_agent), self.log_all, self.branch_column, self.sidebar_collapsed.join(","))
+        ) + &format!("fetch_minutes = {}\nssh_agent = {}\nlog_all = {}\nbranch_column = {}\nsidebar_collapsed = {}\n", self.fetch_minutes, escape(&self.ssh_agent), self.log_all, self.branch_column, self.sidebar_collapsed.join(","))
             + &self.closed_projects.iter().map(|id| format!("closed_project = {id}\n")).collect::<String>()
             + &self.shortcuts.iter().map(|(d, own)| format!("shortcut.{d} = {own}\n")).collect::<String>()
     }
@@ -324,6 +331,7 @@ mod tests {
             command_log_height: 320.5,
             history_hidden_columns: vec!["date".into()],
             clone_parent: "C:\\new\\repos".into(),
+            fetch_minutes: 15,
             ssh_agent: "/run/user/1/my agent.sock".into(),
             closed_projects: vec![String::new(), "6F1C".into()],
             shortcuts: [("ctrl-,".to_string(), "f2".to_string()), ("ctrl-j".to_string(), "alt-cmd-l".to_string())].into(),

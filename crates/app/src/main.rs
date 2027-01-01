@@ -174,6 +174,7 @@ fn main() {
         // After every bind_keys: the menu bar shows their shortcuts.
         app_menu::init(cx);
         view::updater::Updater::start_automatic_checks(cx);
+        view::auto_fetch::start_for_workspaces(cx);
 
         // GitCoworkApp.openFromCommandLine: the tabs open at the last quit
         // (Settings › Reopen repositories), then the folder from the command
