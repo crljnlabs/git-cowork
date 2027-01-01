@@ -21,6 +21,8 @@ use git_cowork_core::host::avatars::{self as av, Answer, Place, Step};
 use git_cowork_core::host::{HostAccount, is_rate_limited};
 use git_cowork_core::remote_links::HostKind;
 
+use crate::theme::{self, Palette};
+
 /// How long a person rests after a look, whatever came of it.
 const REST: Duration = Duration::from_secs(3600);
 /// After a failure (offline, server error): try again sooner.
@@ -399,23 +401,30 @@ fn shrink(data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A person's picture on `under` (the circle in their color), or their
-/// `initials` when there is none. Never both: many pictures have
-/// see-through parts, and the letters showed in them.
-pub fn over(under: Div, initials: impl Fn() -> AnyElement + 'static, email: &str, size: f32) -> Div {
+/// A person's picture on `under` (the circle), or their `initials` on their
+/// `color` when there is none. Never both: many pictures have see-through
+/// parts, and the letters and the color showed in them.
+pub fn over(under: Div, color: Rgba, initials: impl Fn() -> AnyElement + 'static, email: &str, size: f32, p: &Palette) -> Div {
     match picture(email) {
-        Some(path) => under.relative().child(round(path, initials).absolute().top_0().left_0().size(px(size))),
-        None => under.child(initials()),
+        Some(path) => under.relative().child(round(path, color, initials, p).absolute().top_0().left_0().size(px(size))),
+        None => under.bg(color).child(initials()),
     }
 }
 
-/// The picture in `path`, cut round; the `initials` in its place if the file
-/// can't be read (gone or damaged on disk).
-pub fn round(path: Arc<Path>, initials: impl Fn() -> AnyElement + 'static) -> Img {
+/// Behind a picture's see-through parts, as on GitHub: white, in dark a
+/// tenth of it over the background.
+fn backdrop(p: &Palette) -> Rgba {
+    theme::blend(p.content, theme::white(1., 1.), if p.dark { 0.1 } else { 1. })
+}
+
+/// The picture in `path`, cut round; the `initials` on `color` in its place
+/// if the file can't be read (gone or damaged on disk).
+pub fn round(path: Arc<Path>, color: Rgba, initials: impl Fn() -> AnyElement + 'static, p: &Palette) -> Img {
     img(path)
         .rounded_full()
+        .bg(backdrop(p))
         .object_fit(ObjectFit::Cover)
-        .with_fallback(move || div().size_full().flex().items_center().justify_center().child(initials()).into_any_element())
+        .with_fallback(move || div().size_full().rounded_full().bg(color).flex().items_center().justify_center().child(initials()).into_any_element())
 }
 
 #[cfg(test)]

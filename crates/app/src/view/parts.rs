@@ -46,13 +46,14 @@ pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<Stri
                 .size(px(40.))
                 .flex_none()
                 .rounded_full()
-                .bg(avatar_c)
                 .flex()
                 .items_center()
                 .justify_center(),
+            avatar_c,
             move || text(letters.clone(), 16., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD).into_any_element(),
             email,
             40.,
+            p,
         ))
         .child(
             div()
@@ -90,13 +91,14 @@ pub fn co_author_list(authors: &[git_cowork_core::commit_text::CoAuthor], p: &Pa
                         .size(px(18.))
                         .flex_none()
                         .rounded_full()
-                        .bg(c)
                         .flex()
                         .items_center()
                         .justify_center(),
+                    c,
                     move || text(letters.clone(), 8., theme::readable_text(c)).font_weight(FontWeight::SEMIBOLD).into_any_element(),
                     &a.email,
                     18.,
+                    p,
                 ))
                 .child(text(a.name.clone(), 11., p.text).whitespace_nowrap())
         })),

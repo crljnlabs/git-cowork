@@ -3749,7 +3749,7 @@ impl HistoryView {
         // as `faded` does the node's color.
         let face = (!merge).then(|| match crate::avatars::picture(&commit.email) {
             Some(path) => on_node(g::NODE - 2. * g::NODE_RING)
-                .child(crate::avatars::round(path, initials).size_full())
+                .child(crate::avatars::round(path, author_c, initials, p).size_full())
                 .when(dimmed, |e| e.child(div().absolute().top_0().left_0().size_full().rounded_full().bg(alpha(p.content, 1. - g::DIMMED)))),
             None => on_node(g::NODE).child(initials()),
         });
