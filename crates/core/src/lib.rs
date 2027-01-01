@@ -29,6 +29,7 @@ pub mod new_repo;
 pub mod starter;
 pub mod onboarding;
 pub mod auto_fetch;
+pub mod identity;
 pub mod rebase;
 pub mod refs;
 pub mod remote_links;

@@ -41,6 +41,8 @@ pub enum TabEvent {
     ShowInWorkspace(PathBuf),
     /// Open the workspace (its tab comes to the front, or a new one).
     OpenWorkspace(String),
+    /// The sheet for a workspace; None: a new one with these repositories.
+    EditWorkspace(Option<String>, Vec<String>),
     /// A workspace was made, renamed or deleted: labels and lists change.
     WorkspacesChanged,
     /// This tab's worktree was removed elsewhere: show this main worktree
@@ -51,7 +53,7 @@ pub enum TabEvent {
     Reveal,
 }
 
-actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository, NewRepository]);
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository, NewRepository, NewWorkspace]);
 
 /// File › Open Workspace › a workspace (the menu bar and the ⋮ menu).
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -72,6 +74,7 @@ fn app_button_shown() -> bool {
 
 pub fn bind_tab_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-n"), NewWorkspace, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-t"), NewTab, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-w"), CloseTab, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-tab"), NextTab, Some("Tabs")),
@@ -322,6 +325,8 @@ pub struct TabsView {
     app_menu: bool,
     /// Scan Folder…: the sheet over the window.
     scan: Option<(Entity<super::scan::ScanSheet>, Subscription)>,
+    /// New or Edit Workspace…: the sheet over the window.
+    edit: Option<(Entity<super::workspace_sheet::WorkspaceSheet>, Subscription)>,
     title: String,
     /// Left button went down on this tab at this x: where a drag starts.
     press: Option<(usize, f32)>,
@@ -471,6 +476,7 @@ impl TabsView {
             menu: None,
             app_menu: std::env::var("GIT_COWORK_APP_BUTTON").as_deref() == Ok("open"),
             scan: None,
+            edit: None,
             title: String::new(),
             press: None,
             drag: None,
@@ -537,7 +543,7 @@ impl TabsView {
         // A text field that went away with its panel leaves the keyboard to
         // nobody, and no shortcut would work until the next click.
         cx.on_focus_lost(window, |this, window, cx| {
-            if this.scan.is_none() && this.clone.is_none() {
+            if this.scan.is_none() && this.edit.is_none() && this.clone.is_none() {
                 this.focus_active(window, cx);
             }
         })
@@ -665,6 +671,7 @@ impl TabsView {
                 }
             }
             TabEvent::OpenWorkspace(id) => self.open_workspace(id.clone(), from, window, cx),
+            TabEvent::EditWorkspace(id, repos) => self.edit_workspace(id.clone(), repos.clone(), window, cx),
             TabEvent::WorkspacesChanged => self.workspaces_changed(cx),
             TabEvent::LeaveVanished(main) => {
                 let Some(ix) = from else { return };
@@ -729,6 +736,23 @@ impl TabsView {
             cx.notify();
         });
         self.scan = Some((sheet, sub));
+        cx.notify();
+    }
+
+    /// New or Edit Workspace…: the sheet, over whatever is shown.
+    fn edit_workspace(&mut self, id: Option<String>, repos: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        use super::workspace_sheet::{WorkspaceEvent, WorkspaceSheet};
+        let force_dark = self.force_dark;
+        let sheet = cx.new(|cx| WorkspaceSheet::new(id, repos, force_dark, window, cx));
+        let sub = cx.subscribe_in(&sheet, window, |this, _, e: &WorkspaceEvent, window, cx| {
+            this.edit = None;
+            this.focus_active(window, cx);
+            // Cancelled after an error it may be saved all the same.
+            let (WorkspaceEvent::Saved | WorkspaceEvent::Cancel) = e;
+            this.workspaces_changed(cx);
+            cx.notify();
+        });
+        self.edit = Some((sheet, sub));
         cx.notify();
     }
 
@@ -2256,7 +2280,7 @@ impl TabsView {
 }
 
 /// TabGroupColor.title, for the color buttons' help.
-fn color_title(c: tab_groups::Color) -> &'static str {
+pub(super) fn color_title(c: tab_groups::Color) -> &'static str {
     use tab_groups::Color::*;
     tr(match c {
         Grey => "Grey",
@@ -2401,6 +2425,7 @@ impl Render for TabsView {
         let editor = self.group_editor(&p, cx);
         let clone = self.clone.as_ref().map(|(v, _)| v.clone());
         let scan = self.scan.as_ref().map(|(v, _)| v.clone());
+        let edit = self.edit.as_ref().map(|(v, _)| v.clone());
         let strip = super::frame::title_bar(
             div()
                 .id("tab-strip")
@@ -2460,6 +2485,12 @@ impl Render for TabsView {
                 let accent = p.accent;
                 move |s, _, _, _| s.border_2().border_color(accent)
             })
+            .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
+                // Not over a workspace sheet with something typed in.
+                if this.edit.is_none() {
+                    this.edit_workspace(None, vec![], window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &ScanFolder, window, cx| this.choose_scan_folder(window, cx)))
             // The menu bar (Window, File › Open Workspace) and the ⋮ menu.
@@ -2505,6 +2536,7 @@ impl Render for TabsView {
                     .child(v)
             }))
             .children(scan)
+            .children(edit)
             .children(menu)
             .children(app_menu)
             .children(editor);

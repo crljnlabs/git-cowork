@@ -317,8 +317,8 @@ impl HistoryView {
         if w.scan_root.is_some() {
             first.push(MenuItem::new(tr("Scan Folder Again"), |this, _, cx| this.rescan_workspace(cx)));
         }
-        let old = w.name.clone();
-        first.push(MenuItem::new(tr("Rename…"), move |this, window, cx| this.open_sheet(super::sheets::SheetKind::RenameWorkspace { old }, window, cx)));
+        let id = w.id.clone();
+        first.push(MenuItem::new(tr("Edit Workspace…"), move |_, _, cx| cx.emit(super::tabs::TabEvent::EditWorkspace(Some(id), vec![]))));
         if let Some(root) = w.scan_root.clone() {
             first.push(MenuItem::new(tr("Show in Files"), move |_, _, _| {
                 let _ = external::open(&root);

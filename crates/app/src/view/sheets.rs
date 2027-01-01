@@ -49,8 +49,6 @@ pub enum SheetKind {
     RequestReview { branch: String },
     /// TeamSheet: handle, name and email per member; inputs come in threes.
     Team,
-    /// RenameWorkspaceSheet.
-    RenameWorkspace { old: String },
     /// CreatePullSheet: title, description, base, draft; pushes first if needed.
     CreatePull { branch: String },
     /// Merge Pull Request (this app's own): asks GitHub, then merges.
@@ -192,7 +190,6 @@ impl HistoryView {
             SheetKind::NewBranch { .. } => vec![field(tr("Branch name"), "", window, cx)],
             SheetKind::NewTag { .. } => vec![field(tr("Tag name, e.g. v1.2.0"), "", window, cx), field(tr("Message (optional, makes an annotated tag)"), "", window, cx)],
             SheetKind::RenameBranch(old) => vec![field(tr("New name"), old, window, cx)],
-            SheetKind::RenameWorkspace { old } => vec![field(tr("Name"), old, window, cx)],
             SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } | SheetKind::CleanUp => vec![],
             SheetKind::Stash => vec![field(tr("Message (optional)"), "", window, cx)],
             // "Use for all repositories" starts on.
@@ -452,7 +449,6 @@ impl HistoryView {
             SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => (merge::state(s), None),
             SheetKind::CleanUp => (!busy && cleanup::state(s), None),
             SheetKind::Identity => (!v0.trim().is_empty() && s.value(1, cx).contains('@'), None),
-            SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::StartTask { id, .. } => {
                 let branch = self.cowork.task(id).and_then(git_cowork_core::task_start::branch_name);
@@ -527,14 +523,6 @@ impl HistoryView {
                 }
                 cx.notify();
                 self.run_start_sheet(id, branch, check, chosen, window, cx);
-            }
-            SheetKind::RenameWorkspace { .. } => {
-                let name = v0.trim().to_string();
-                if let Some(state) = self.workspace.clone() {
-                    state.update(cx, |w, cx| w.update(move |w| w.name = name, cx));
-                }
-                self.close_sheet(window, cx);
-                cx.emit(super::tabs::TabEvent::WorkspacesChanged);
             }
             SheetKind::Team => {
                 let members: Vec<TeamMember> = team_rows(s, cx)
@@ -987,10 +975,6 @@ impl HistoryView {
             SheetKind::RenameBranch(old) => {
                 body = body.child(field(&s.inputs[0], p)).children(note.clone().map(error_text));
                 (trf("Rename %@", &[&old]), tr("Rename"))
-            }
-            SheetKind::RenameWorkspace { .. } => {
-                body = body.child(field(&s.inputs[0], p));
-                (tr("Rename Workspace").into(), tr("Rename"))
             }
             SheetKind::StartTask { id, .. } => {
                 use super::task_start::Place;

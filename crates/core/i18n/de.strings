@@ -285,7 +285,7 @@
 "Zoom" = "Zoomen";
 "Show Next Tab" = "Nächsten Tab zeigen";
 "Show Previous Tab" = "Vorherigen Tab zeigen";
-"Show or Hide Workspace" = "Workspace ein-/ausblenden";
+"Show or Hide Workspace" = "Projektmappe ein-/ausblenden";
 "Show or Hide Sidebar" = "Seitenleiste ein-/ausblenden";
 "Show or Hide Details" = "Details ein-/ausblenden";
 "Show or hide the details (Ctrl+Alt+I)" = "Details ein- oder ausblenden (Strg+Alt+I)";
@@ -433,8 +433,26 @@
 "Switch between light and dark" = "Zwischen hell und dunkel wechseln";
 
 /* Projects, workspaces with an identity (this app's own). */
+"New Workspace…" = "Neue Projektmappe …";
+"New Workspace" = "Neue Projektmappe";
+"Edit Workspace…" = "Projektmappe bearbeiten …";
+"Edit Workspace" = "Projektmappe bearbeiten";
 "Open Workspace" = "Projektmappe öffnen";
 "Workspace actions" = "Aktionen für die Projektmappe";
+"Color" = "Farbe";
+"Commit as" = "Committen als";
+"As in your git config" = "Wie in deiner git-Konfiguration";
+"Account on %@" = "Account auf %@";
+"Decide per repository" = "Pro Repository";
+"Goes into the git config of each repository in the workspace, also of those you add later. Leave it empty to change nothing there." = "Kommt in die git-Konfiguration jedes Repositorys der Projektmappe, auch der später hinzugefügten. Leer lassen, um dort nichts zu ändern.";
+"This changes the git config of 1 repository." = "Das ändert die git-Konfiguration von 1 Repository.";
+"This changes the git config of %lld repositories." = "Das ändert die git-Konfiguration von %lld Repositorys.";
+"These already have a different name, email or account of their own:" = "Diese haben schon einen eigenen, anderen Namen, eine andere E-Mail oder einen anderen Account:";
+"Replace Them" = "Ersetzen";
+"Keep Theirs" = "Eigene behalten";
+"Change" = "Ändern";
+"Couldn't save the workspace: %@" = "Projektmappe konnte nicht gesichert werden: %@";
+"The workspace is saved, but some repositories couldn't be changed:\n%@" = "Die Projektmappe ist gesichert, aber einige Repositorys konnten nicht geändert werden:\n%@";
 
 /* Interactive rebase (this app's own). */
 "Interactive Rebase from Here…" = "Interaktiver Rebase ab hier …";

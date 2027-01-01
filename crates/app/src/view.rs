@@ -18,6 +18,7 @@ mod watch;
 pub mod frame;
 mod auto_fetch;
 pub mod rebase_sheet;
+mod workspace_sheet;
 pub mod welcome;
 pub mod tabs;
 pub mod settings_window;
