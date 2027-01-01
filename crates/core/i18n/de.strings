@@ -531,6 +531,7 @@
 "Also show what the app runs by itself, like git status" = "Auch zeigen, was die App von selbst ausführt, zum Beispiel git status";
 "%lld selected" = "%lld ausgewählt";
 "Select None" = "Auswahl aufheben";
+"The server refused the sign-in. If your SSH key is in 1Password, open and unlock it. The app tries again every minute." = "Der Server hat die Anmeldung abgelehnt. Liegt dein SSH-Key in 1Password, dann öffne und entsperre es. Die App versucht es jede Minute erneut.";
 "Copy All" = "Alles kopieren";
 "Copy the commands shown here, with git's output" = "Die hier gezeigten Befehle mit der Ausgabe von Git kopieren";
 "Copy this message and the commands that were run" = "Diese Meldung und die ausgeführten Befehle kopieren";
