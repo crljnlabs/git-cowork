@@ -71,11 +71,14 @@ pub struct Settings {
     /// clone sheet offers it again (git-cowork starts at ~/Documents/GitHub
     /// or home every time).
     pub clone_parent: String,
+    /// Keyboard shortcuts the user changed (shortcuts::Overrides); lines
+    /// like "shortcut.ctrl-j = cmd-l". Used from the next launch on.
+    pub shortcuts: crate::shortcuts::Overrides,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
     }
 }
 
@@ -153,7 +156,14 @@ impl Settings {
                         _ => FileSortMode::Path,
                     }
                 }
-                _ => {}
+                _ => {
+                    // An unreadable one would stop the app at launch.
+                    if let Some(default) = k.strip_prefix("shortcut.")
+                        && crate::shortcuts::valid(&v)
+                    {
+                        s.shortcuts.insert(default.to_string(), v);
+                    }
+                }
             }
         }
         s
@@ -201,7 +211,7 @@ impl Settings {
                 h.join(",")
             },
             escape(&self.clone_parent)
-        )
+        ) + &self.shortcuts.iter().map(|(d, own)| format!("shortcut.{d} = {own}\n")).collect::<String>()
     }
 }
 
@@ -277,6 +287,7 @@ mod tests {
             command_log_height: 320.5,
             history_hidden_columns: vec!["date".into()],
             clone_parent: "C:\\new\\repos".into(),
+            shortcuts: [("ctrl-,".to_string(), "f2".to_string()), ("ctrl-j".to_string(), "alt-cmd-l".to_string())].into(),
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
         // All shown is kept, not mistaken for "never set".
@@ -287,7 +298,7 @@ mod tests {
 
     #[test]
     fn defaults_for_missing_or_bad_values() {
-        let s = Settings::parse("auto_fetch = maybe\nunknown = 1\nappearance = light\n");
+        let s = Settings::parse("shortcut.ctrl-j = cmd-shift\nauto_fetch = maybe\nunknown = 1\nappearance = light\n");
         assert_eq!(s, Settings { appearance: Appearance::Light, ..Settings::default() });
     }
 }

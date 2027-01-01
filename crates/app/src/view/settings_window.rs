@@ -114,6 +114,11 @@ pub struct SettingsView {
     focus: FocusHandle,
     /// In the first-launch setup's window: its steps, shown instead of the form.
     onboarding: Option<onboarding::Onboarding>,
+    /// Settings › Shortcuts: the default being given a new key, what catches
+    /// the keys meanwhile, and why the last one couldn't be used.
+    recording: Option<(&'static str, Subscription)>,
+    shortcut_error: Option<String>,
+    shortcut_search: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
@@ -200,10 +205,11 @@ pub enum SettingsTab {
     Workspaces,
     Cowork,
     Git,
+    Shortcuts,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 6] = [Self::General, Self::Accounts, Self::Apps, Self::Workspaces, Self::Cowork, Self::Git];
+    const ALL: [SettingsTab; 7] = [Self::General, Self::Accounts, Self::Apps, Self::Workspaces, Self::Cowork, Self::Git, Self::Shortcuts];
 
     /// Its icon and label in the tab bar.
     fn look(self) -> (&'static str, &'static str) {
@@ -214,6 +220,7 @@ impl SettingsTab {
             Self::Workspaces => ("folder-tree", tr("Workspaces")),
             Self::Cowork => ("square-check-big", "Cowork"),
             Self::Git => ("git-branch", "Git"),
+            Self::Shortcuts => ("keyboard", tr("Shortcuts")),
         }
     }
 
@@ -244,7 +251,9 @@ impl SettingsView {
         let terminal = cx.new(|cx| InputState::new(window, cx).placeholder(auto_names[1].clone()).default_value(s.terminal.clone()));
         let hosts = cx.new(|cx| TextareaState::new(window, cx).placeholder("git.example.com = gitlab").rows(4).default_value(s.host_overrides.clone()));
         // The fields hold what is typed; every change is saved as it comes.
+        let shortcut_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search by command or keys")));
         let subs = vec![
+            cx.observe(&shortcut_search, |_, _, cx| cx.notify()),
             cx.subscribe_in(&editor, window, |_, st, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
                     let v = st.read(cx).value().to_string();
@@ -294,7 +303,7 @@ impl SettingsView {
             });
         }
         let onboarding = step.map(|_| onboarding::Onboarding::new(window, cx));
-        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, connect_menu: false, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, _subs: subs };
+        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, connect_menu: false, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, recording: None, shortcut_error: None, shortcut_search, _subs: subs };
         if let Some(step) = step {
             this.go_to_step(step, window, cx);
         }
@@ -1383,6 +1392,7 @@ impl Render for SettingsView {
             SettingsTab::Apps => vec![apps],
             SettingsTab::Workspaces => vec![workspaces],
             SettingsTab::Cowork => vec![cowork],
+            SettingsTab::Shortcuts => vec![self.shortcuts_card(&s, &f, &p, cx)],
             SettingsTab::Git => {
                 let mut page = vec![section(tr("Global git config"), self.git_config_card(&f, &p, cx), &p).pt(px(0.))];
                 if !self.git_config.entries.is_empty() {
@@ -1546,7 +1556,7 @@ impl SettingsView {
                 .flex_col()
                 .items_center()
                 .gap(px(3.))
-                .min_w(px(66.))
+                .min_w(px(58.))
                 .px(px(6.))
                 .pt(px(5.))
                 .pb(px(4.))
@@ -1558,10 +1568,125 @@ impl SettingsView {
                 .child(text(label, 11., color).whitespace_nowrap())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.save_git_fields(cx);
+                    this.recording = None;
+                    this.shortcut_error = None;
                     this.tab = tab;
                     cx.notify();
                 }))
         }))
+    }
+
+    /// Settings › Shortcuts: each command with its key; a click on the key
+    /// takes the next one pressed.
+    fn shortcuts_card(&self, s: &Settings, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+        use git_cowork_core::shortcuts;
+        let restart = s.shortcuts != *shortcuts::at_launch();
+        let mut card = card(f).child(note(tr("Click a shortcut, then press the new keys. Esc cancels."), p));
+        if restart {
+            card = card.child(note(tr("Restart git-cowork to use it."), p));
+        }
+        card = card.children(self.shortcut_error.clone().map(|e| div().px(px(10.)).pb(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))));
+        card = card.child(div().px(px(10.)).pb(px(8.)).child(super::sheets::field(&self.shortcut_search, p)));
+        let found = shortcuts::search(&self.shortcut_search.read(cx).value(), &s.shortcuts);
+        if found.is_empty() {
+            card = card.child(separator(f)).child(note(tr("No matches"), p));
+        }
+        for (group, list) in found {
+            card = card.child(separator(f)).child(div().px(px(10.)).pt(px(14.)).pb(px(6.)).child(text(group, 11., p.secondary).font_weight(FontWeight::SEMIBOLD)));
+            for (default, title) in list {
+                let recording = self.recording.as_ref().is_some_and(|(d, _)| *d == default);
+                let shown = if recording { tr("Press keys…").to_string() } else { shortcuts::display(&shortcuts::effective(default, &s.shortcuts)) };
+                let key = div()
+                    .id(SharedString::from(format!("shortcut-{default}")))
+                    .min_w(px(90.))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if recording { p.accent } else { f.border })
+                    .bg(f.segment)
+                    .cursor_pointer()
+                    .child(text(shown, 12., if recording { p.accent } else { p.text }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.record_shortcut(default, window, cx)));
+                let reset = s.shortcuts.contains_key(default).then(|| {
+                    div()
+                        .id(SharedString::from(format!("shortcut-reset-{default}")))
+                        .p(px(4.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.hover))
+                        .tooltip(super::help::help(trf("Back to %@", &[&shortcuts::display(&shortcuts::effective(default, &Default::default()))]), p.dark))
+                        .child(super::icon("rotate-ccw", 12., p.secondary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let native = shortcuts::effective(default, &Default::default());
+                            this.set_shortcut(default, native, cx);
+                        }))
+                });
+                card = card.child(separator(f)).child(row(title, div().flex().items_center().gap(px(4.)).children(reset).child(key), p));
+            }
+        }
+        card
+    }
+
+    /// The next key pressed in this window becomes the shortcut. It is caught
+    /// before any command sees it, so ⌘W here doesn't close anything.
+    fn record_shortcut(&mut self, default: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_error = None;
+        window.focus(&self.focus, cx);
+        let (view, here) = (cx.entity().downgrade(), window.window_handle());
+        let keys = cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle() != here {
+                return;
+            }
+            cx.stop_propagation();
+            let k = &ev.keystroke;
+            let m = &k.modifiers;
+            let mods = [(m.control, "ctrl-"), (m.alt, "alt-"), (m.shift, "shift-"), (m.platform, "cmd-")];
+            let pressed = mods.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect::<String>() + &k.key;
+            view.update(cx, |this, cx| {
+                if pressed == "escape" {
+                    this.recording = None;
+                    cx.notify();
+                } else {
+                    this.set_shortcut(default, pressed, cx);
+                }
+            })
+            .ok();
+        });
+        self.recording = Some((default, keys));
+        cx.notify();
+    }
+
+    /// Saves `binding` for `default`, unless it can't be used.
+    fn set_shortcut(&mut self, default: &'static str, binding: String, cx: &mut Context<Self>) {
+        use git_cowork_core::shortcuts;
+        let own = settings::current().shortcuts;
+        let original = binding == shortcuts::effective(default, &Default::default());
+        let shown = shortcuts::display(&binding);
+        self.shortcut_error = match shortcuts::taken_by(&binding, default, &own) {
+            // Ctrl+Tab and the like are fine as the default they are.
+            Some("") if !original => Some(trf("%@ is reserved.", &[&shown])),
+            Some(title) if !title.is_empty() => Some(trf("%@ is already used for “%@”.", &[&shown, &title.trim_end_matches('…').trim_end()])),
+            _ if !original && !shortcuts::valid(&binding) => Some(trf("%@ needs a modifier like Ctrl or ⌘, or a function key.", &[&shown])),
+            _ => None,
+        };
+        if self.shortcut_error.is_none() {
+            self.recording = None;
+            change(
+                |s| {
+                    if original {
+                        s.shortcuts.remove(default);
+                    } else {
+                        s.shortcuts.insert(default.to_string(), binding);
+                    }
+                },
+                cx,
+            );
+        }
+        cx.notify();
     }
 
     /// Settings › Git's global git config: name, email and default branch
@@ -1732,6 +1857,7 @@ pub fn open_settings_at(force_dark: Option<bool>, tab: Option<SettingsTab>, cx: 
         && h
             .update(cx, |view, window, cx| {
                 if let Some(tab) = tab {
+                    view.recording = None;
                     view.tab = tab;
                     cx.notify();
                 }

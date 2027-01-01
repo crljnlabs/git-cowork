@@ -50,6 +50,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     login_path::apply();
     git_cowork_core::i18n::init(git_cowork_core::settings::current().language);
+    git_cowork_core::shortcuts::init(git_cowork_core::settings::current().shortcuts);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let force_dark = if args.iter().any(|a| a == "--dark") {
         Some(true)

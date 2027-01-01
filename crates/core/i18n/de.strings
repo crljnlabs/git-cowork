@@ -409,6 +409,29 @@
 "Open Worktree in Terminal" = "Worktree im Terminal öffnen";
 "Copy Worktree Path" = "Worktree-Pfad kopieren";
 
+/* Settings › Shortcuts (this app's own). */
+"Shortcuts" = "Tastenkürzel";
+"Click a shortcut, then press the new keys. Esc cancels." = "Klicke auf ein Kürzel und drücke dann die neuen Tasten. Esc bricht ab.";
+"Press keys…" = "Tasten drücken …";
+"Back to %@" = "Zurück zu %@";
+"%@ is reserved." = "%@ ist reserviert.";
+"%@ is already used for “%@”." = "%@ wird schon für „%@“ verwendet.";
+"%@ needs a modifier like Ctrl or ⌘, or a function key." = "%@ braucht eine Zusatztaste wie Strg oder ⌘, oder eine Funktionstaste.";
+"Panels and Views" = "Leisten und Ansichten";
+"Projects and Tabs" = "Projekte und Tabs";
+"Tasks and Reviews" = "Aufgaben und Reviews";
+"Apps and Settings" = "Programme und Einstellungen";
+"Search by command or keys" = "Nach Befehl oder Tasten suchen";
+"Filter the sidebar" = "Seitenleiste filtern";
+"Switch between light and dark" = "Zwischen hell und dunkel wechseln";
+
+/* Projects, workspaces with an identity (this app's own). */
+"Open Workspace" = "Projektmappe öffnen";
+"Workspace actions" = "Aktionen für die Projektmappe";
+
+/* Interactive rebase (this app's own). */
+"Commit message" = "Commit-Nachricht";
+
 /* The first SSH connection to a server, and a clone that failed. */
 "Trust %@?" = "%@ vertrauen?";
 "Trust and Continue" = "Vertrauen und fortfahren";
@@ -469,3 +492,4 @@
 "A rebase or merge is still going on there." = "Dort läuft noch ein Rebase oder Merge.";
 "The worktree %@ is locked." = "Der Worktree %@ ist gesperrt.";
 "%@ has changed since it was merged, so it wasn't deleted." = "%@ hat sich seit dem Merge geändert und wurde deshalb nicht gelöscht.";
+"Branches" = "Branches";
