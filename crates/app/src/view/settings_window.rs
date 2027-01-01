@@ -244,6 +244,8 @@ fn change(f: impl FnOnce(&mut Settings), cx: &mut App) {
         eprintln!("could not save settings: {e}");
     }
     theme::apply_appearance(cx);
+    #[cfg(target_os = "macos")]
+    crate::menu_bar::apply(cx);
     cx.refresh_windows();
 }
 
@@ -1377,6 +1379,7 @@ impl Render for SettingsView {
             .when(restart_for_language(&s), |d| d.child(note(tr("Restart git-cowork to use it."), &p)))
             .child(separator(&f))
             .child(row(tr("Reopen repositories at launch"), switch("reopen", s.reopen_repos, &f, &p, |s, v| s.reopen_repos = v), &p))
+            .when(cfg!(target_os = "macos"), |d| d.child(separator(&f)).child(row(tr("Show in the menu bar"), switch("menu-bar", s.menu_bar, &f, &p, |s, v| s.menu_bar = v), &p)))
             .child(separator(&f))
             .child(row(
                 tr("First-launch setup"),

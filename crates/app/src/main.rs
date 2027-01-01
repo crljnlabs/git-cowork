@@ -14,6 +14,8 @@ mod net;
 mod publish;
 mod accounts;
 mod app_menu;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod avatars;
 mod browser_sign_in;
 mod credentials;
@@ -173,6 +175,8 @@ fn main() {
         cx.on_action(|_: &view::CheckForUpdates, cx| view::updater::check_and_prompt(cx));
         // After every bind_keys: the menu bar shows their shortcuts.
         app_menu::init(cx);
+        #[cfg(target_os = "macos")]
+        menu_bar::apply(cx);
         view::updater::Updater::start_automatic_checks(cx);
         view::auto_fetch::start_for_workspaces(cx);
 

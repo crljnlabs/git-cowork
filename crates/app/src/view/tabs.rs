@@ -204,6 +204,40 @@ pub(super) fn open_tab_paths(cx: &App) -> Vec<PathBuf> {
     all_tabs(cx).iter().flat_map(|t| t.read(cx).tabs.iter().filter_map(|tab| tab.path(cx)).collect::<Vec<_>>()).collect()
 }
 
+/// What the menu bar's icon can bring to the front.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum FromMenuBar {
+    Projects,
+    Home,
+    Repo(PathBuf),
+    Workspace(String),
+}
+
+#[cfg(target_os = "macos")]
+pub fn show_from_menu_bar(what: FromMenuBar, cx: &mut App) {
+    let Some(tabs) = all_tabs(cx).into_iter().next_back() else { return };
+    cx.with_window(tabs.entity_id(), |window, cx| {
+        window.activate_window();
+        tabs.update(cx, |t, cx| match what {
+            FromMenuBar::Projects if t.projects.is_some() => {}
+            FromMenuBar::Projects => t.show_projects(window, cx),
+            FromMenuBar::Home => t.go_home(window, cx),
+            FromMenuBar::Repo(path) => t.open_in_tab(path, None, window, cx),
+            FromMenuBar::Workspace(id) => t.open_workspace(id, None, window, cx),
+        });
+    });
+}
+
+/// The overview's repositories: the workspaces' first, then the recent ones.
+#[cfg(target_os = "macos")]
+pub fn project_paths() -> Vec<String> {
+    use git_cowork_core::workspace as ws;
+    let recent = super::pickers::visible_recents();
+    let mut seen = std::collections::HashSet::new();
+    ws::sorted(ws::load()).into_iter().flat_map(|w| w.repos).chain(recent.iter().map(|p| ws::real(&p.to_string_lossy()))).filter(|p| seen.insert(p.clone())).collect()
+}
+
 /// A tab being dragged (its index), with what the pointer shows.
 #[derive(Clone)]
 struct DraggedTab {

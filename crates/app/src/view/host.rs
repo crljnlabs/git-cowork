@@ -61,6 +61,42 @@ impl Problem {
     }
 }
 
+/// A pull request as the menu bar shows it.
+#[cfg(target_os = "macos")]
+pub struct MenuPull {
+    pub repo: String,
+    pub number: i64,
+    pub title: String,
+    pub url: String,
+    /// Its CI, after the title.
+    pub mark: &'static str,
+}
+
+/// The open pull requests of the repositories opened since the launch.
+#[cfg(target_os = "macos")]
+pub fn open_pulls(cx: &App) -> Vec<MenuPull> {
+    let mut out: Vec<MenuPull> = cx
+        .try_global::<HostStatuses>()
+        .into_iter()
+        .flat_map(|all| all.0.values())
+        .flat_map(|s| {
+            let s = s.read(cx);
+            let repo = s.links.path.rsplit('/').next().unwrap_or_default().to_string();
+            s.pulls.iter().filter_map(move |p| {
+                let mark = match s.ci_state(&p.head_sha) {
+                    Some(CIState::Success) => "  ✓",
+                    Some(CIState::Failure) => "  ✗",
+                    Some(CIState::Pending) => "  …",
+                    _ => "",
+                };
+                Some(MenuPull { repo: repo.clone(), number: p.number, title: p.title.clone(), url: p.web_url.clone()?, mark })
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.repo.cmp(&b.repo).then(b.number.cmp(&a.number)));
+    out
+}
+
 /// Why a pull request wasn't merged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeProblem {

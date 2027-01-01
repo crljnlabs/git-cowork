@@ -34,6 +34,9 @@ pub fn init(cx: &mut App) {
         ]);
     }
     refresh(cx);
+    if cfg!(target_os = "macos") {
+        cx.set_dock_menu(vec![item(tr("Projects"), ShowProjects), item(tr("Start Page"), GoHome), item(tr("New Tab"), NewTab)]);
+    }
 }
 
 /// Sets the menu bar again: Open Workspace lists the workspaces as they are now.

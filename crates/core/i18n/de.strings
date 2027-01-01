@@ -436,6 +436,7 @@
 
 /* Projects, workspaces with an identity (this app's own). */
 "Search projects" = "Projekte suchen";
+"Search projects…" = "Projekte suchen …";
 "All" = "Alle";
 "No projects found" = "Keine Projekte gefunden";
 "Without Workspace" = "Ohne Projektmappe";
@@ -516,8 +517,13 @@
 "15 min" = "15 Min.";
 "30 min" = "30 Min.";
 "Runs git fetch --all --prune for each open repository and those in your workspaces while git-cowork is in front, so remote branches and ahead/behind stay current. It never asks for a password: if signing in fails, it pauses until a fetch, pull or push of yours works." = "Führt git fetch --all --prune für jedes offene Repository und die in deinen Projektmappen aus, solange git-cowork im Vordergrund ist, damit Remote-Branches und Voraus/Zurück aktuell bleiben. Es fragt nie nach einem Passwort: Schlägt die Anmeldung fehl, pausiert es, bis ein Fetch, Pull oder Push von dir klappt.";
+"Show in the menu bar" = "In der Menüleiste zeigen";
 "Pull Request for This Branch" = "Pull Request zu diesem Branch";
 "Open Repository in Browser" = "Repository im Browser öffnen";
+"%lld changed" = "%lld geändert";
+"Nothing waiting in your projects" = "In deinen Projekten ist nichts offen";
+"Waiting in your projects" = "Offen in deinen Projekten";
+"Open pull requests" = "Offene Pull Requests";
 "%@ can't see %@ on %@. Pick another account in the status bar, or give its token access to this repository." = "%@ hat auf %@ (%@) keinen Zugriff. Wähle in der Statusleiste einen anderen Account oder gib seinem Token Zugriff auf dieses Repository.";
 
 /* The first SSH connection to a server, and a clone that failed. */
