@@ -55,6 +55,8 @@ pub struct Settings {
     pub sidebar_visible: bool,
     pub inspector_visible: bool,
     pub log_visible: bool,
+    /// The command log also lists what the app runs by itself.
+    pub log_all: bool,
     /// How deep Scan Folder and Add Repository look (Prefs.scanDepth).
     pub scan_depth: usize,
     /// The checked-out branch as a badge on each row of the workspace tree
@@ -83,7 +85,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default() }
     }
 }
 
@@ -140,6 +142,7 @@ impl Settings {
                 "sidebar_visible" => s.sidebar_visible = flag(&v).unwrap_or(true),
                 "inspector_visible" => s.inspector_visible = flag(&v).unwrap_or(true),
                 "log_visible" => s.log_visible = flag(&v).unwrap_or(false),
+                "log_all" => s.log_all = flag(&v).unwrap_or(false),
                 "workspace_width" => s.workspace_width = v.parse().unwrap_or(260.),
                 "sidebar_width" => s.sidebar_width = v.parse().unwrap_or(300.),
                 "inspector_width" => s.inspector_width = v.parse().unwrap_or(440.),
@@ -222,7 +225,8 @@ impl Settings {
                 h.join(",")
             },
             escape(&self.clone_parent)
-        ) + &self.shortcuts.iter().map(|(d, own)| format!("shortcut.{d} = {own}\n")).collect::<String>()
+        ) + &format!("log_all = {}\n", self.log_all)
+            + &self.shortcuts.iter().map(|(d, own)| format!("shortcut.{d} = {own}\n")).collect::<String>()
     }
 }
 
@@ -293,6 +297,7 @@ mod tests {
             sidebar_visible: false,
             inspector_visible: false,
             log_visible: true,
+            log_all: true,
             scan_depth: 3,
             workspace_show_branch: false,
             language: Language::De,

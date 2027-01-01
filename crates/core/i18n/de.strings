@@ -499,4 +499,6 @@
 "A rebase or merge is still going on there." = "Dort läuft noch ein Rebase oder Merge.";
 "The worktree %@ is locked." = "Der Worktree %@ ist gesperrt.";
 "%@ has changed since it was merged, so it wasn't deleted." = "%@ hat sich seit dem Merge geändert und wurde deshalb nicht gelöscht.";
+"All commands" = "Alle Befehle";
+"Also show what the app runs by itself, like git status" = "Auch zeigen, was die App von selbst ausführt, zum Beispiel git status";
 "Branches" = "Branches";
