@@ -90,6 +90,19 @@ impl Session {
     }
 }
 
+/// Each folder once, where it came first; with its workspace, if one of its
+/// tabs had one (this app's own: sessions saved before could have two).
+pub fn one_per_folder(tabs: &[TabTarget]) -> Vec<TabTarget> {
+    let mut out: Vec<TabTarget> = vec![];
+    for t in tabs {
+        match out.iter_mut().find(|o| o.path.is_some() && o.path == t.path) {
+            Some(o) => o.workspace = o.workspace.take().or_else(|| t.workspace.clone()),
+            None => out.push(t.clone()),
+        }
+    }
+    out
+}
+
 pub fn path() -> Option<PathBuf> {
     Some(crate::dirs::state()?.join("session"))
 }
@@ -171,6 +184,13 @@ mod tests {
         let (open, front) = plan(&[plain.clone(), in_ws.clone(), plain.clone()], Some(&in_ws), &[], &[], |_| true);
         assert_eq!(open, vec![plain, in_ws.clone()]);
         assert_eq!(front, Some(in_ws));
+    }
+
+    #[test]
+    fn a_folder_gets_one_tab() {
+        let ws = |p: &str| TabTarget { path: Some(p.into()), workspace: Some("W".into()) };
+        let tree = TabTarget { path: None, workspace: Some("W".into()) };
+        assert_eq!(one_per_folder(&[TabTarget::path("/a"), TabTarget::path("/b"), ws("/a"), tree.clone()]), [ws("/a"), TabTarget::path("/b"), tree]);
     }
 
     #[test]

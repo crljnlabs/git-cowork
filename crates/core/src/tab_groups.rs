@@ -134,6 +134,20 @@ pub fn group_for_new_tab(index: usize, row: &[Option<String>]) -> Option<String>
         .flatten()
 }
 
+/// Where a tab opened at `at` goes when it belongs in `group` (this app's
+/// own): behind the group's last tab, or, with none of it in the row, past
+/// the group it would split.
+pub fn place(row: &[Option<String>], at: usize, group: Option<&str>) -> usize {
+    if let Some(last) = row.iter().rposition(|g| g.is_some() && g.as_deref() == group) {
+        return last + 1;
+    }
+    let mut at = at.min(row.len());
+    while at > 0 && at < row.len() && row[at].is_some() && row[at] == row[at - 1] {
+        at += 1;
+    }
+    at
+}
+
 /// indexLeavingGroup: where Remove from Group moves the tab at `index`: past
 /// the last tab of its group.
 pub fn index_leaving_group(index: usize, row: &[Option<String>]) -> usize {
@@ -506,6 +520,18 @@ mod tests {
         );
         assert_eq!(group_for_new_tab(1, &row(&[None, None, Some("a")])), None);
         assert_eq!(group_for_new_tab(0, &row(&[None, Some("a")])), None);
+    }
+
+    #[test]
+    fn a_tab_with_a_group_of_its_own_goes_there() {
+        let r = row(&[Some("a"), Some("a"), None, Some("b")]);
+        assert_eq!(place(&r, 4, Some("a")), 2);
+        assert_eq!(place(&r, 1, Some("b")), 4);
+        // Not in the row yet, or in none: never into another group.
+        assert_eq!(place(&r, 1, Some("c")), 2);
+        assert_eq!(place(&r, 1, None), 2);
+        assert_eq!(place(&r, 3, None), 3);
+        assert_eq!(place(&[], 1, None), 0);
     }
 
     #[test]

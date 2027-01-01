@@ -1920,7 +1920,7 @@ impl HistoryView {
             .bg(p.content)
             .text_color(p.text)
             .font_family(theme::FONT)
-            .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(&p, cx))).child(divider("divider-workspace", Panel::Workspace, &p)))
+            .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(column_w, &p, window, cx))).child(divider("divider-workspace", Panel::Workspace, &p)))
             .child(changes::empty_state_with("layers", tr("Choose a repository"), Some(tr("Pick one in the workspace on the left.").into()), None, show, &p))
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
@@ -2165,7 +2165,7 @@ impl Render for HistoryView {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(&p, cx))).child(divider("divider-workspace", Panel::Workspace, &p)))
+                    .when(column, |d| d.child(div().w(px(column_w)).flex_none().h_full().child(self.workspace_column(column_w, &p, window, cx))).child(divider("divider-workspace", Panel::Workspace, &p)))
                     .child(
                         div()
                             .flex()

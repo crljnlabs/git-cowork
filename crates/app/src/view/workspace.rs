@@ -38,6 +38,8 @@ pub struct WorkspaceState {
     pub current: Option<String>,
     /// Picked in the tree and loading: marked in the tree already.
     pub pending: Option<String>,
+    /// The folder shown when the user closed the repository around it.
+    closed_around: Option<String>,
     worktrees: BTreeMap<String, Vec<String>>,
     missing: HashSet<String>,
     /// Changes and commits to push/pull of every checkout, as of the last reload.
@@ -48,11 +50,16 @@ pub struct WorkspaceState {
 }
 
 impl WorkspaceState {
-    pub fn new(id: String, current: Option<String>, cx: &mut Context<Self>) -> Self {
+    /// Its worktrees and badges are read once its tab is selected (`reload`).
+    pub fn new(id: String, current: Option<String>) -> Self {
         let workspace = ws::load().into_iter().find(|w| w.id == id);
-        let mut s = Self { id, workspace, current, pending: None, worktrees: BTreeMap::new(), missing: HashSet::new(), status: HashMap::new(), unpushed: HashMap::new(), _task: None };
-        s.reload(cx);
-        s
+        Self { id, workspace, current, pending: None, closed_around: None, worktrees: BTreeMap::new(), missing: HashSet::new(), status: HashMap::new(), unpushed: HashMap::new(), _task: None }
+    }
+
+    /// Only the workspace as saved, for a tab in the background.
+    pub fn reread(&mut self, cx: &mut Context<Self>) {
+        self.workspace = ws::load().into_iter().find(|w| w.id == self.id);
+        cx.notify();
     }
 
     pub fn name(&self) -> Option<&str> {
@@ -120,10 +127,27 @@ impl WorkspaceState {
         ws::build(repos, &self.worktrees)
     }
 
-    fn is_open(&self, node: &ws::Node) -> bool {
-        // The repository of the worktree shown here stays open, so the current row shows.
+    /// Whether the folder shown here (or being opened) is a worktree below `node`.
+    fn holds_current(&self, id: &str) -> bool {
         let current = self.pending.as_ref().or(self.current.as_ref());
-        if node.kind == Kind::Repo && current.is_some_and(|c| node.children.iter().any(|ch| ch.id == *c)) {
+        current.is_some_and(|c| c != id && self.worktrees.get(id).is_some_and(|w| w.contains(c)))
+    }
+
+    /// Opens or closes a node. A repository opened only because its worktree
+    /// is shown closes too, until another worktree is picked.
+    fn toggle(&mut self, id: String, cx: &mut Context<Self>) {
+        let current = self.pending.clone().or(self.current.clone());
+        if self.holds_current(&id) && self.closed_around != current {
+            self.closed_around = current;
+            self.update(|w| w.toggled.retain(|t| *t != id), cx);
+        } else {
+            self.update(|w| w.toggle(&id), cx);
+        }
+    }
+
+    fn is_open(&self, node: &ws::Node) -> bool {
+        // The repository of the worktree shown here opens by itself, so the current row shows.
+        if self.holds_current(&node.id) && self.closed_around.as_ref() != self.pending.as_ref().or(self.current.as_ref()) {
             return true;
         }
         let toggled = self.workspace.as_ref().is_some_and(|w| w.toggled.contains(&node.id));
@@ -256,7 +280,7 @@ impl HistoryView {
 
     fn toggle_workspace_node(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(state) = &self.workspace {
-            state.update(cx, |s, cx| s.update(|w| w.toggle(&id), cx));
+            state.update(cx, |s, cx| s.toggle(id, cx));
         }
     }
 
@@ -270,7 +294,7 @@ impl HistoryView {
         if node.kind != Kind::Folder {
             let (a, b, c, d) = (path.clone(), path.clone(), path.clone(), path.clone());
             open.push(item(tr("Open"), !gone && !current, Box::new(move |this, _, cx| this.show_in_workspace(a, cx))));
-            open.push(item(tr("Open in New Tab"), !gone, Box::new(move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenInTab(PathBuf::from(b))))));
+            open.push(item(tr("Open in New Tab"), !gone && !current, Box::new(move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenInTab(PathBuf::from(b))))));
             outside.push(item(
                 tr("Open in Terminal"),
                 !gone,
@@ -432,7 +456,7 @@ impl HistoryView {
         );
     }
 
-    pub(super) fn workspace_column(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn workspace_column(&self, width: f32, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.workspace.clone() else { return div().into_any_element() };
         let s = state.read(cx);
         let Some(w) = s.workspace.clone() else { return div().into_any_element() };
@@ -523,6 +547,17 @@ impl HistoryView {
                 });
             let tip = if gone { trf("%@ is gone", &[&node.id]) } else { tilde(&node.id) };
             let color = if is_current { p.accent } else { p.secondary };
+            // The branch beside the name only where a readable part of it
+            // fits; else the row's help says it.
+            let info = status.get(&node.id).filter(|_| show_branch && !is_folder && !gone);
+            let inner = width - 16. - 12. - 16. * row.depth as f32;
+            let name_w = super::text_width(&node.name, 13., FontWeight::SEMIBOLD, window).min(inner * 0.7);
+            let counts = info.map_or(0., |i| if i.changes > 0 { 24. } else { 0. } + if i.ahead + i.behind > 0 { 28. } else { 0. });
+            let badge = info.filter(|_| inner - 28. - 30. - name_w - counts >= 52.).and_then(|i| branch_badge(ix, i, is_current, p));
+            let tip = match info.and_then(|i| i.branch.as_ref()) {
+                Some(b) if badge.is_none() => format!("{tip}\n{}", trf("On branch %@", &[b])),
+                _ => tip,
+            };
             list = list.child(
                 div()
                     .id(("ws-row", ix))
@@ -559,9 +594,7 @@ impl HistoryView {
                             .min_w_0()
                             .truncate(),
                     )
-                    .when(show_branch && node.kind != Kind::Folder && !gone, |d| {
-                        d.children(status.get(&node.id).and_then(|info| branch_badge(ix, info, is_current, p)))
-                    })
+                    .children(badge)
                     .child(div().flex_1())
                     .when(node.kind != Kind::Folder && !gone, |d| {
                         // A repository's ↑ counts every branch with commits to push.
