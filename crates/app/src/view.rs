@@ -2664,6 +2664,7 @@ impl HistoryView {
             }
             lines.join("\n")
         };
+        let (pushed, checked_out) = self.repo.on_both_sides();
         let mut list = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().pt(px(side::TOP)).pb(px(8.));
         let mut first = true;
         for row in rows {
@@ -2801,10 +2802,23 @@ impl HistoryView {
                     let local = (!remote).then(|| self.repo.branches.get(&full)).flatten();
                     let (ahead, behind) = local.map(|b| (b.ahead, b.behind)).unwrap_or((0, 0));
                     let gone = local.is_some_and(|b| b.upstream_gone);
-                    let row_help = match local.and_then(|b| b.upstream.clone()) {
-                        Some(up) => format!("{full} → {up}"),
-                        None => full.clone(),
+                    let both = if remote { checked_out.contains(full.as_str()) } else { pushed.contains(full.as_str()) };
+                    let place = match (both, remote) {
+                        (true, _) => tr("On this computer and online"),
+                        (false, true) => tr("Only online"),
+                        (false, false) => tr("Only on this computer"),
                     };
+                    let row_help = match local.and_then(|b| b.upstream.clone()) {
+                        Some(up) => format!("{full} → {up}\n{place}"),
+                        None => format!("{full}\n{place}"),
+                    };
+                    // As on the graph's labels; each keeps its column.
+                    let places = div()
+                        .flex_none()
+                        .flex()
+                        .gap(px(4.))
+                        .child(div().size(px(12.)).when(both || !remote, |d| d.child(icon("laptop", 12., p.secondary))))
+                        .child(div().size(px(12.)).when(both || remote, |d| d.child(icon("cloud", 12., p.secondary))));
                     let counts = ahead_behind(SharedString::from(format!("side-ab-{full}")), ahead, behind, String::new());
                     let gone_id = SharedString::from(format!("side-gone-{full}"));
                     div()
@@ -2860,6 +2874,7 @@ impl HistoryView {
                     })
                     .children(ci)
                     .children(counts)
+                    .child(places)
                     .into_any_element()
                 }
                 SidebarRow::Worktree { branch, folder, current, dirty, ahead: _, path } => {

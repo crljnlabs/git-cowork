@@ -492,6 +492,23 @@ impl Repo {
         details(&self.path, id, parent)
     }
 
+    /// Branches that exist both here and on a remote: the local names and the
+    /// full remote ones ("origin/main"). An upstream counts under any name.
+    pub fn on_both_sides(&self) -> (HashSet<&str>, HashSet<&str>) {
+        let remotes: HashSet<&str> = self.remotes.iter().map(String::as_str).collect();
+        let (mut local, mut remote) = (HashSet::new(), HashSet::new());
+        for name in &self.locals {
+            let same = self.remote_names.iter().map(|r| format!("{r}/{name}"));
+            for full in same.chain(self.branches.get(name).and_then(|b| b.upstream.clone())) {
+                if let Some(full) = remotes.get(full.as_str()) {
+                    local.insert(name.as_str());
+                    remote.insert(*full);
+                }
+            }
+        }
+        (local, remote)
+    }
+
     /// The sidebar as flat rows. `collapsed` holds section keys, `folders`
     /// the ids of collapsed folders and remotes (SidebarBuilder.collapsed).
     pub fn sidebar(&self, collapsed: &HashSet<&'static str>, folders: &HashSet<String>, cowork: &crate::cowork::sidebar::SidebarCowork, host: Option<&SidebarHost>) -> Vec<SidebarRow> {
@@ -1012,6 +1029,27 @@ mod worktree_label_tests {
         assert_eq!(wt("/w/scratch", Some("feature/cache"), false).folder_label("app").as_deref(), Some("scratch"));
         assert_eq!(wt("/w/scratch", None, false).folder_label("app").as_deref(), Some("scratch"));
         assert_eq!(wt("/w/scratch", None, false).branch_label(), "detached abcdef1");
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::Repo;
+
+    #[test]
+    fn a_branch_is_online_by_name_or_upstream() {
+        let s = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let up = |u: &str| crate::branch::LocalBranch { upstream: Some(u.into()), ..Default::default() };
+        let repo = Repo {
+            locals: s(&["main", "mine", "renamed", "gone"]),
+            remotes: s(&["origin/main", "origin/other", "origin/theirs"]),
+            remote_names: s(&["origin"]),
+            branches: [("renamed".to_string(), up("origin/other")), ("gone".to_string(), up("origin/gone"))].into(),
+            ..Default::default()
+        };
+        let (local, remote) = repo.on_both_sides();
+        assert_eq!(local, ["main", "renamed"].into());
+        assert_eq!(remote, ["origin/main", "origin/other"].into());
     }
 }
 
