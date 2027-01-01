@@ -464,6 +464,22 @@
 "The branch has changed meanwhile. Open the list again." = "Der Branch hat sich inzwischen geändert. Öffne die Liste noch einmal.";
 
 /* SSH agent and existing keys, fetch interval (this app's own). */
+"SSH agent" = "SSH-Agent";
+"Agent" = "Agent";
+"Custom" = "Eigener";
+"Socket" = "Socket";
+"On Windows, git uses the agent of its own ssh." = "Unter Windows nutzt git den Agent seines eigenen ssh.";
+"1Password's agent isn't running. Turn it on in 1Password under Settings › Developer." = "Der Agent von 1Password läuft nicht. Schalte ihn in 1Password unter Einstellungen › Entwickler ein.";
+"There is no agent at this path." = "Unter diesem Pfad ist kein Agent.";
+"For SSH remotes, in git-cowork only. With several accounts on one server, give each its key above under SSH Key…, so the right one is offered. A repository with its own core.sshCommand keeps it." = "Für SSH-Remotes, nur in git-cowork. Bei mehreren Accounts auf einem Server gib jedem oben unter „SSH-Key …“ seinen Schlüssel, damit der richtige angeboten wird. Ein Repository mit eigenem core.sshCommand behält es.";
+"SSH Key…" = "SSH-Key …";
+"SSH Key for %@" = "SSH-Key für %@";
+"Don't Use" = "Nicht verwenden";
+"Looking for keys…" = "Suche Schlüssel …";
+"No keys in the SSH agent or in ~/.ssh." = "Keine Schlüssel im SSH-Agent oder in ~/.ssh.";
+"In the SSH agent" = "Im SSH-Agent";
+"Pick a key you have. It must be on your account on %@ already." = "Wähle einen vorhandenen Schlüssel. Er muss in deinem Account auf %@ schon eingetragen sein.";
+"Or git-cowork makes a new key, adds it to %@ on %@, and uses it for SSH remotes on %@." = "Oder git-cowork erzeugt einen neuen Schlüssel, fügt ihn %@ auf %@ hinzu und nutzt ihn für SSH-Remotes auf %@.";
 "Pull Request for This Branch" = "Pull Request zu diesem Branch";
 "Open Repository in Browser" = "Repository im Browser öffnen";
 

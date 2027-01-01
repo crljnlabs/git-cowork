@@ -117,6 +117,8 @@ pub struct SettingsView {
     /// Settings › Shortcuts: the default being given a new key, what catches
     /// the keys meanwhile, and why the last one couldn't be used.
     recording: Option<(&'static str, Subscription)>,
+    /// The custom SSH agent's socket.
+    agent: Entity<InputState>,
     shortcut_error: Option<String>,
     shortcut_search: Entity<InputState>,
     _subs: Vec<Subscription>,
@@ -155,6 +157,9 @@ struct KeySheet {
     /// Where the key will go, as shown (~ for the home folder).
     shown_path: String,
     error: Option<crate::ssh_keys::KeyError>,
+    /// The keys there already (agent, ~/.ssh); None while they are read.
+    existing: Option<Vec<crate::ssh_keys::ExistingKey>>,
+    _task: Task<()>,
 }
 
 /// Use gh Login (Linux addition): the GitHub CLI's accounts, to add.
@@ -230,6 +235,9 @@ impl SettingsTab {
     }
 }
 
+/// Where a custom SSH agent is until another path is typed.
+const CUSTOM_AGENT: &str = "~/.ssh/agent.sock";
+
 /// Saves a change and redraws every window (appearance, link labels).
 fn change(f: impl FnOnce(&mut Settings), cx: &mut App) {
     if let Err(e) = settings::update(f) {
@@ -251,9 +259,18 @@ impl SettingsView {
         let terminal = cx.new(|cx| InputState::new(window, cx).placeholder(auto_names[1].clone()).default_value(s.terminal.clone()));
         let hosts = cx.new(|cx| TextareaState::new(window, cx).placeholder("git.example.com = gitlab").rows(4).default_value(s.host_overrides.clone()));
         // The fields hold what is typed; every change is saved as it comes.
+        let own_agent = if matches!(s.ssh_agent.as_str(), "" | "1password") { CUSTOM_AGENT.to_string() } else { s.ssh_agent.clone() };
+        let agent = cx.new(|cx| InputState::new(window, cx).default_value(own_agent));
         let shortcut_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search by command or keys")));
         let subs = vec![
             cx.observe(&shortcut_search, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&agent, window, |_, st, e: &InputEvent, _, cx| {
+                // Empty would mean the system's: that is a choice of its own.
+                let v = st.read(cx).value().trim().to_string();
+                if matches!(e, InputEvent::Change) && !v.is_empty() && !matches!(settings::current().ssh_agent.as_str(), "" | "1password") {
+                    change(|s| s.ssh_agent = v, cx);
+                }
+            }),
             cx.subscribe_in(&editor, window, |_, st, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
                     let v = st.read(cx).value().to_string();
@@ -303,7 +320,7 @@ impl SettingsView {
             });
         }
         let onboarding = step.map(|_| onboarding::Onboarding::new(window, cx));
-        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, connect_menu: false, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, recording: None, shortcut_error: None, shortcut_search, _subs: subs };
+        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, connect_menu: false, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, agent, recording: None, shortcut_error: None, shortcut_search, _subs: subs };
         if let Some(step) = step {
             this.go_to_step(step, window, cx);
         }
@@ -549,8 +566,34 @@ impl SettingsView {
             Some(rest) if !home.is_empty() && rest.starts_with('/') => format!("~{rest}"),
             _ => path,
         };
-        self.key_sheet = Some(KeySheet { account, shown_path, error: None });
+        let task = cx.spawn(async move |this, cx| {
+            let keys = cx.background_executor().spawn(async { crate::ssh_keys::existing() }).await;
+            this.update(cx, |this, cx| {
+                if let Some(k) = this.key_sheet.as_mut() {
+                    k.existing = Some(keys);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        self.key_sheet = Some(KeySheet { account, shown_path, error: None, existing: None, _task: task });
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Uses one of the keys there already for the sheet's account; None: ssh
+    /// decides again. No key file is changed or deleted.
+    fn pick_key(&mut self, key: Option<crate::ssh_keys::ExistingKey>, cx: &mut Context<Self>) {
+        let Some(k) = self.key_sheet.as_mut() else { return };
+        let r = match &key {
+            Some(key) => crate::ssh_keys::assign(&k.account, key),
+            None => accounts::set_ssh_key(&k.account, None),
+        };
+        match r {
+            Ok(()) => self.key_sheet = None,
+            Err(message) => k.error = Some(crate::ssh_keys::KeyError { message, needs_sign_in: false }),
+        }
+        cx.refresh_windows();
         cx.notify();
     }
 
@@ -575,7 +618,7 @@ impl SettingsView {
                 .background_executor()
                 .spawn(async move {
                     let path = crate::ssh_keys::create(&a)?;
-                    accounts::set_ssh_key(&a, &path).map_err(|e| crate::ssh_keys::KeyError { message: e, needs_sign_in: false })
+                    accounts::set_ssh_key(&a, Some(&path)).map_err(|e| crate::ssh_keys::KeyError { message: e, needs_sign_in: false })
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -749,11 +792,11 @@ impl SettingsView {
             .px(px(10.))
             .child(kind_icon(a.kind, 18., p))
             .child(label)
-            .when(a.ssh_key.is_none() && a.can_add_ssh_key(), |d| {
+            .child({
                 let busy = self.creating_key(&a);
                 let a = a.clone();
-                d.when(busy, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Creating key…"), 11., p.secondary)))
-                    .child(super::sheets::push_button("create-key", tr("Create SSH Key…"), false, !busy, p).id(("create-key", i)).flex_none().when(!busy, |b| b.on_click(cx.listener(move |this, _, window, cx| this.open_key_sheet(a.clone(), window, cx)))))
+                div().flex().flex_none().items_center().gap(px(6.)).when(busy, |d| d.child(super::icon("loader-circle", 12., p.secondary)).child(text(tr("Creating key…"), 11., p.secondary)))
+                    .child(super::sheets::push_button("create-key", tr("SSH Key…"), false, !busy, p).id(("create-key", i)).flex_none().when(!busy, |b| b.on_click(cx.listener(move |this, _, window, cx| this.open_key_sheet(a.clone(), window, cx)))))
             })
             .child(super::sheets::push_button("sign-out", tr("Sign Out"), false, true, p).id(("sign-out", i)).flex_none().on_click(cx.listener(move |this, _, _, cx| this.sign_out(a.clone(), cx))))
     }
@@ -918,6 +961,35 @@ impl SettingsView {
         let k = self.key_sheet.as_ref()?;
         let a = &k.account;
         let working = self.creating_key(a);
+        let can_create = a.ssh_key.is_none() && a.can_add_ssh_key();
+        let mut keys = div().id("existing-keys").flex().flex_col().gap(px(1.)).max_h(px(190.)).overflow_y_scroll().p(px(4.)).rounded(px(8.)).bg(p.card_fill);
+        match &k.existing {
+            None => keys = keys.child(div().p(px(6.)).child(text(tr("Looking for keys…"), 11., p.secondary))),
+            Some(l) if l.is_empty() => keys = keys.child(div().p(px(6.)).child(text(tr("No keys in the SSH agent or in ~/.ssh."), 11., p.secondary))),
+            Some(l) => {
+                for (i, key) in l.iter().enumerate() {
+                    let from = key.file.as_deref().map(git_cowork_core::dirs::tilde).unwrap_or_else(|| tr("In the SSH agent").to_string());
+                    let kind = key.public.key.split(' ').next().unwrap_or("").to_string();
+                    let name = if key.public.name.is_empty() { kind.clone() } else { key.public.name.clone() };
+                    let key = key.clone();
+                    keys = keys.child(
+                        div()
+                            .id(("existing-key", i))
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .child(text(name, 13., p.text).truncate())
+                            .child(text(format!("{kind} · {from}"), 11., p.secondary).truncate())
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick_key(Some(key.clone()), cx))),
+                    );
+                }
+            }
+        }
         let small = |t: String| text(t, 11., p.secondary).line_height(px(14.));
         let ssh_host = git_cowork_core::host::ssh_key::ssh_host(&a.host).to_string();
         let needs = k.error.as_ref().is_some_and(|e| e.needs_sign_in);
@@ -944,7 +1016,7 @@ impl SettingsView {
                 this.key_sheet = None;
                 cx.notify();
             })))
-            .child(super::sheets::push_button("key-create", tr("Create Key"), true, !working, p).when(!working, |d| d.on_click(cx.listener(|this, _, _, cx| this.create_key(cx)))));
+            .when(can_create, |d| d.child(super::sheets::push_button("key-create", tr("Create Key"), true, !working, p).when(!working, |d| d.on_click(cx.listener(|this, _, _, cx| this.create_key(cx))))));
         let card = div()
             .id("key-card")
             .w(px(420.))
@@ -958,9 +1030,22 @@ impl SettingsView {
             .border_color(p.separator)
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(text(tr("Create SSH Key"), 15., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(trf("git-cowork makes a new key, adds it to %@ on %@, and uses it for SSH remotes on %@.", &[&a.username, &a.host, &ssh_host]), 13., p.text).line_height(px(17.)))
-            .child(small(trf("Saved as %@, with its passphrase in your desktop keyring. Your ~/.ssh/config isn't changed.", &[&k.shown_path])))
+            .child(text(trf("SSH Key for %@", &[&a.username]), 15., p.text).font_weight(FontWeight::SEMIBOLD))
+            .children(a.ssh_key.as_deref().map(|path| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(super::icon("check", 13., p.added))
+                    .child(text(git_cowork_core::dirs::tilde(path), 13., p.text).flex_1().min_w_0().truncate())
+                    .child(super::sheets::push_button("key-unset", tr("Don't Use"), false, true, p).flex_none().on_click(cx.listener(|this, _, _, cx| this.pick_key(None, cx))))
+            }))
+            .child(text(trf("Pick a key you have. It must be on your account on %@ already.", &[&ssh_host]), 13., p.text).line_height(px(17.)))
+            .child(keys)
+            .when(can_create, |d| {
+                d.child(text(trf("Or git-cowork makes a new key, adds it to %@ on %@, and uses it for SSH remotes on %@.", &[&a.username, &a.host, &ssh_host]), 13., p.text).line_height(px(17.)))
+                    .child(small(trf("Saved as %@, with its passphrase in your desktop keyring. Your ~/.ssh/config isn't changed.", &[&k.shown_path])))
+            })
             .children(k.error.as_ref().map(|e| text(e.message.clone(), 11., p.deleted).line_height(px(14.))))
             .child(buttons);
         Some(
@@ -1388,7 +1473,7 @@ impl Render for SettingsView {
         let tab = self.tab;
         let page: Vec<Div> = match tab {
             SettingsTab::General => vec![general, section(tr("Updates"), updates, &p)],
-            SettingsTab::Accounts => vec![connections, section(tr("Self-hosted servers"), servers, &p)],
+            SettingsTab::Accounts => vec![connections, section(tr("SSH agent"), self.agent_card(&s, &f, &p, window, cx), &p), section(tr("Self-hosted servers"), servers, &p)],
             SettingsTab::Apps => vec![apps],
             SettingsTab::Workspaces => vec![workspaces],
             SettingsTab::Cowork => vec![cowork],
@@ -1574,6 +1659,43 @@ impl SettingsView {
                     cx.notify();
                 }))
         }))
+    }
+
+    /// Settings › Accounts: which SSH agent git-cowork's git asks for keys.
+    fn agent_card(&self, s: &Settings, f: &Form, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        use git_cowork_core::host::ssh_key;
+        if cfg!(windows) {
+            return card(f).child(note(tr("On Windows, git uses the agent of its own ssh."), p));
+        }
+        let which = match s.ssh_agent.as_str() {
+            "" => 0,
+            "1password" => 1,
+            _ => 2,
+        };
+        // Back to Custom with something else typed before: the field follows.
+        if which == 2 && self.agent.read(cx).value() != s.ssh_agent {
+            let v = s.ssh_agent.clone();
+            self.agent.update(cx, |i, cx| i.set_value(&v, window, cx));
+        }
+        let picker = segmented("ssh-agent", &[(tr("System"), 0), ("1Password", 1), (tr("Custom"), 2)], which, f, p, |s, v| {
+            s.ssh_agent = match v {
+                0 => String::new(),
+                1 => "1password".into(),
+                _ if !matches!(s.ssh_agent.as_str(), "" | "1password") => return,
+                _ => CUSTOM_AGENT.into(),
+            }
+        });
+        let socket = git_cowork_core::dirs::home().and_then(|h| ssh_key::agent_socket(&s.ssh_agent, &h));
+        let gone = socket.is_some_and(|p| !std::path::Path::new(&p).exists());
+        card(f)
+            .child(row(tr("Agent"), picker, p))
+            .when(which == 2, |d| d.child(separator(f)).child(row(tr("Socket"), super::sheets::field(&self.agent, p).w(px(250.)), p)))
+            .child(separator(f))
+            .when(gone, |d| {
+                let t = if which == 1 { tr("1Password's agent isn't running. Turn it on in 1Password under Settings › Developer.") } else { tr("There is no agent at this path.") };
+                d.child(div().px(px(10.)).pt(px(8.)).child(text(t, 11., p.deleted).line_height(px(14.))))
+            })
+            .child(note(tr("For SSH remotes, in git-cowork only. With several accounts on one server, give each its key above under SSH Key…, so the right one is offered. A repository with its own core.sshCommand keeps it."), p))
     }
 
     /// Settings › Shortcuts: each command with its key; a click on the key

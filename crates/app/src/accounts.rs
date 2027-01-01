@@ -69,13 +69,14 @@ pub fn add(mut account: HostAccount, tokens: &TokenSet) -> Result<(), String> {
     save(host::adding(&list, account))
 }
 
-/// AccountStore.setSSHKey: the account uses this key for SSH remotes.
-pub fn set_ssh_key(account: &HostAccount, path: &str) -> Result<(), String> {
+/// AccountStore.setSSHKey: the account uses this key for SSH remotes (None:
+/// whatever ssh picks). Key files stay where they are.
+pub fn set_ssh_key(account: &HostAccount, path: Option<&str>) -> Result<(), String> {
     let list: Vec<HostAccount> = all()
         .into_iter()
         .map(|mut a| {
             if a.id() == account.id() {
-                a.ssh_key = Some(path.to_string());
+                a.ssh_key = path.map(str::to_string);
             }
             a
         })

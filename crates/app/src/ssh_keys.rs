@@ -248,20 +248,83 @@ pub fn askpass_main() -> i32 {
     }
 }
 
-/// GitRunner's SSH part: the environment that makes git's ssh use the keys
-/// of `selected`, or nothing when none has a key file, or the person picked
+/// The socket of the SSH agent picked in Settings; None: the system's.
+pub fn agent() -> Option<String> {
+    if cfg!(windows) {
+        return None; // git's own ssh there can't reach a Windows agent
+    }
+    ssh_key::agent_socket(&git_cowork_core::settings::current().ssh_agent, &git_cowork_core::dirs::home()?)
+}
+
+/// A key the person has already: in the agent, or in ~/.ssh.
+#[derive(Debug, Clone)]
+pub struct ExistingKey {
+    pub public: ssh_key::PublicKey,
+    /// Its file in ~/.ssh: the private key, or the public one when only an
+    /// agent has the private part. None: only the agent knows it.
+    pub file: Option<String>,
+}
+
+/// The keys in ~/.ssh and in the agent. Blocking (asks the agent).
+pub fn existing() -> Vec<ExistingKey> {
+    let mut keys: Vec<ExistingKey> = vec![];
+    let files = ssh_dir().and_then(|d| std::fs::read_dir(d).ok());
+    let mut files: Vec<PathBuf> = files.into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "pub")).collect();
+    files.sort();
+    for f in files {
+        let Some(public) = std::fs::read_to_string(&f).ok().and_then(|t| ssh_key::public_keys(&t).into_iter().next()) else { continue };
+        let private = f.with_extension("");
+        let file = if private.is_file() { private } else { f };
+        keys.push(ExistingKey { public, file: Some(file.to_string_lossy().into_owned()) });
+    }
+    let mut add = git_cowork_core::run::program("ssh-add");
+    add.arg("-L").stdin(Stdio::null());
+    if let Some(socket) = agent() {
+        add.env("SSH_AUTH_SOCK", socket);
+    }
+    let out = add.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    for public in ssh_key::public_keys(&out) {
+        if !keys.iter().any(|k| k.public.key == public.key) {
+            keys.push(ExistingKey { public, file: None });
+        }
+    }
+    keys
+}
+
+/// The account uses this key from now on. Of a key that is only in the
+/// agent, the public part is kept: ssh asks the agent for exactly that one.
+pub fn assign(account: &HostAccount, key: &ExistingKey) -> Result<(), String> {
+    let path = match &key.file {
+        Some(f) => f.clone(),
+        None => {
+            let dir = git_cowork_core::dirs::config().ok_or(tr("No folder for settings (HOME isn't set)."))?.join("ssh-keys");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let file = dir.join(format!("{}.pub", host::credentials::short_hash(&key.public.key)));
+            std::fs::write(&file, format!("{}\n", key.public.key)).map_err(|e| e.to_string())?;
+            // ssh refuses an identity file others can read.
+            #[cfg(unix)]
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(|e| e.to_string())?;
+            file.to_string_lossy().into_owned()
+        }
+    };
+    accounts::set_ssh_key(account, Some(&path))
+}
+
+/// GitRunner's SSH part: the environment that makes git's ssh use the agent
+/// picked in Settings and the keys of `selected`, or nothing when there is
+/// neither, or the person picked
 /// an ssh command themselves (GIT_SSH_COMMAND, GIT_SSH, core.sshCommand).
 pub fn ssh_env(repo: &Path, selected: &[HostAccount], runtime: &Path) -> Vec<(String, String)> {
     let keys: Vec<(String, String)> = selected.iter().filter_map(|a| a.ssh_key.clone().filter(|p| Path::new(p).is_file()).map(|p| (a.host.clone(), for_ssh(&p)))).collect();
-    if keys.is_empty() || std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
+    let agent = agent();
+    if (keys.is_empty() && agent.is_none()) || std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
         return Vec::new();
     }
     if !git_cowork_core::run::text(repo, &["config", "--get", "core.sshCommand"]).trim().is_empty() {
         return Vec::new();
     }
-    let Ok(me) = std::env::current_exe() else { return Vec::new() };
     let pairs: Vec<(&str, &str)> = keys.iter().map(|(h, p)| (h.as_str(), p.as_str())).collect();
-    let config = ssh_key::app_config(&pairs, &ssh_key::DEFAULT_INCLUDES);
+    let config = ssh_key::app_config(&pairs, agent.as_deref(), &ssh_key::DEFAULT_INCLUDES);
     // Named after its contents, so repositories using different accounts
     // each keep their own file.
     let file = runtime.join(format!("ssh_config-{}", host::credentials::short_hash(&config)));
@@ -282,12 +345,14 @@ pub fn ssh_env(repo: &Path, selected: &[HostAccount], runtime: &Path) -> Vec<(St
             return Vec::new();
         }
     }
-    let mut env = vec![
-        ("GIT_SSH_COMMAND".to_string(), ssh_key::ssh_command(&for_ssh(&file.to_string_lossy()))),
+    let mut env = vec![("GIT_SSH_COMMAND".to_string(), ssh_key::ssh_command(&for_ssh(&file.to_string_lossy())))];
+    // Without a key of an account there is no passphrase to answer with.
+    let Some(me) = std::env::current_exe().ok().filter(|_| !keys.is_empty()) else { return env };
+    env.extend([
         ("SSH_ASKPASS".to_string(), for_ssh(&me.to_string_lossy())),
         ("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string()),
         (ssh_key::ASKPASS_ENV.to_string(), "1".to_string()),
-    ];
+    ]);
     if let Some(prev) = previous_askpass() {
         env.push((ssh_key::PREVIOUS_ASKPASS_ENV.to_string(), prev));
     }
