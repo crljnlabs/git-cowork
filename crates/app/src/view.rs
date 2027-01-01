@@ -4376,6 +4376,14 @@ impl HistoryView {
                     .tooltip(help::help(self.repo.path.display().to_string(), p.dark))
                     .child(text(self.repo.path.display().to_string(), 11., p.secondary).max_w(px(360.)).text_ellipsis_start().whitespace_nowrap().overflow_hidden()),
             )
+            // This app's own: which build runs here.
+            .child(
+                div()
+                    .id("app-version")
+                    .flex_none()
+                    .tooltip(help::help(format!("git-cowork {}", env!("CARGO_PKG_VERSION")), p.dark))
+                    .child(text(concat!("v", env!("CARGO_PKG_VERSION")), 11., p.tertiary)),
+            )
             .child(
                 div()
                     .id("toggle-log")
