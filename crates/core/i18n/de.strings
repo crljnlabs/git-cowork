@@ -433,7 +433,32 @@
 "Workspace actions" = "Aktionen für die Projektmappe";
 
 /* Interactive rebase (this app's own). */
+"Interactive Rebase from Here…" = "Interaktiver Rebase ab hier …";
+"Interactive rebase" = "Interaktiver Rebase";
+"Can't rebase from here" = "Rebase ab hier nicht möglich";
+"Rebase %@" = "Rebase von %@";
+"Newest on top. Drag to reorder, or ⌥↑ and ⌥↓. Keys: K keep, R reword, S squash, F fixup, D drop." = "Neueste oben. Ziehen zum Umsortieren, oder ⌥↑ und ⌥↓. Tasten: K behalten, R umformulieren, S Squash, F Fixup, D verwerfen.";
+"Keep" = "Behalten";
+"Reword" = "Umformulieren";
+"Squash" = "Squash";
+"Fixup" = "Fixup";
+"Drop" = "Verwerfen";
+"as it is" = "unverändert";
+"with a new message" = "mit neuer Nachricht";
+"into the one below, both messages" = "in den darunter, beide Nachrichten";
+"into the one below, without its message" = "in den darunter, ohne eigene Nachricht";
+"remove the commit" = "Commit entfernen";
 "Commit message" = "Commit-Nachricht";
+"Start Rebase" = "Rebase starten";
+"Some of these commits are pushed already. Afterwards you need a force push, and others have to catch up." = "Einige dieser Commits sind schon gepusht. Danach brauchst du einen Force Push, und andere müssen nachziehen.";
+"Finish or abort the operation in progress first." = "Beende zuerst den laufenden Vorgang oder brich ihn ab.";
+"This commit isn't part of the current branch." = "Dieser Commit gehört nicht zum aktuellen Branch.";
+"There is a merge commit in between. Rebasing would flatten it, so start after it." = "Dazwischen liegt ein Merge-Commit. Ein Rebase würde ihn auflösen, beginne also danach.";
+"At least one commit has to stay." = "Mindestens ein Commit muss bleiben.";
+"The oldest commit has none below it to be merged into." = "Unter dem ältesten Commit ist keiner, in den er aufgehen könnte.";
+"A commit needs a message." = "Ein Commit braucht eine Nachricht.";
+"Git drops message lines that start with #." = "Git verwirft Nachrichtenzeilen, die mit # beginnen.";
+"The branch has changed meanwhile. Open the list again." = "Der Branch hat sich inzwischen geändert. Öffne die Liste noch einmal.";
 
 /* SSH agent and existing keys, fetch interval (this app's own). */
 "Pull Request for This Branch" = "Pull Request zu diesem Branch";

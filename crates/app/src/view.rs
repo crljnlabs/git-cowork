@@ -17,6 +17,7 @@ mod task_start;
 mod watch;
 pub mod frame;
 mod auto_fetch;
+pub mod rebase_sheet;
 pub mod welcome;
 pub mod tabs;
 pub mod settings_window;
@@ -170,6 +171,8 @@ pub struct HistoryView {
     log_seen: std::cell::Cell<u64>,
     /// An open sheet (SheetKind on the Mac).
     sheet: Option<sheets::Sheet>,
+    /// Interactive Rebase…, over the tab.
+    rebase: Option<(Entity<rebase_sheet::RebaseSheet>, Subscription)>,
     /// The "Filter commits" field.
     search: search::Search,
     /// Diff shown side by side (DiffMode.split).
@@ -524,7 +527,7 @@ actions!(
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
         ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar, ToggleInspector, CheckForUpdates, RevealInFiles,
-        TogglePanels, StageAll, UnstageAll, AddWorktree, BranchPull, OpenOnHost
+        TogglePanels, StageAll, UnstageAll, AddWorktree, RebaseFromHere, BranchPull, OpenOnHost
     ]
 );
 
@@ -702,6 +705,7 @@ impl HistoryView {
             log_scroll: ScrollHandle::new(),
             log_seen: Default::default(),
             sheet: None,
+            rebase: None,
             search,
             diff_split: start.split,
             center: CenterMode::History,
@@ -1254,6 +1258,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-a"), StageAll, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-u"), UnstageAll, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-w"), AddWorktree, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-b"), RebaseFromHere, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-g"), BranchPull, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-g"), OpenOnHost, Some("History")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-r"), RevealInFiles, Some("History")),
@@ -1884,7 +1889,7 @@ impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::match_text_fields(&self.palette(window), cx);
         help::menu_shown(window, cx.entity_id(), self.menu.is_some() || self.inbox.open_at.is_some() || self.update_panel_at.is_some());
-        help::sheet_shown(window, cx.entity_id(), self.sheet.is_some() || self.confirm.is_some());
+        help::sheet_shown(window, cx.entity_id(), self.sheet.is_some() || self.rebase.is_some() || self.confirm.is_some());
         if self.choosing() {
             return self.chooser_view(window, cx);
         }
@@ -2061,6 +2066,14 @@ impl Render for HistoryView {
             .on_action(cx.listener(|this, _: &AddWorktree, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| this.open_sheet(sheets::SheetKind::AddWorktree { base: None }, window, cx))
             }))
+            .on_action(cx.listener(|this, _: &RebaseFromHere, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| {
+                    if let Some(HistoryRow::Commit(i)) = this.selected.and_then(|s| this.rows.rows.get(s)) {
+                        let sha = this.repo.commits[*i].id.clone();
+                        this.open_rebase(sha, window, cx)
+                    }
+                })
+            }))
             .on_action(cx.listener(|this, _: &NewTask, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| {
                     this.set_center(CenterMode::Board, window, cx);
@@ -2108,6 +2121,7 @@ impl Render for HistoryView {
             )
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
+            .children(self.rebase.as_ref().map(|(s, _)| s.clone()))
             .children(self.inbox_overlay(&p, cx))
             .children(self.update_overlay(&p, cx))
             .children(self.menu_overlay(&p, window, cx))

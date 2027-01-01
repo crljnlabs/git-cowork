@@ -96,7 +96,7 @@ impl HistoryView {
         self.worktree_folder(branch).map(|p| copy_item(tr("Copy Worktree Path"), p.to_string_lossy().into_owned()))
     }
 
-    fn current(&self) -> String {
+    pub(super) fn current(&self) -> String {
         self.repo.status.branch.clone().unwrap_or_else(|| "HEAD".into())
     }
 
@@ -870,6 +870,10 @@ impl HistoryView {
         };
         let history = vec![
             MenuItem::new(tr("Revert Commit"), move |this, window, cx| this.revert(&c2, cx, window)),
+            MenuItem::new(tr("Interactive Rebase from Here…"), {
+                let sha = sha.clone();
+                move |this, window, cx| this.open_rebase(sha, window, cx)
+            }),
             MenuItem::Submenu {
                 title: trf("Reset %@ to this commit", &[&current]),
                 items: vec![

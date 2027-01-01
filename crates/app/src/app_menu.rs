@@ -13,7 +13,7 @@ use crate::Quit;
 use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
 use crate::view::{
     AddWorktree, BranchPull, CheckForUpdates, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenOnHost, OpenRepository, OpenSettings, OpenTerminal, PopStash,
-    PullAction, PushAction, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
+    PullAction, PushAction, RebaseFromHere, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
     StageAll, StashAction, ToggleInspector, ToggleLog, TogglePanels, UnstageAll, ToggleSidebar, ToggleWorkspace,
 };
 use gpui_kit::base::input;
@@ -117,6 +117,7 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             MenuItem::separator(),
             item(tr("New Branch…"), NewBranch),
             item(tr("Add worktree"), AddWorktree),
+            item(tr("Interactive Rebase from Here…"), RebaseFromHere),
             item(tr("Stash Changes…"), StashAction),
             item(tr("Pop Stash"), PopStash),
             MenuItem::separator(),

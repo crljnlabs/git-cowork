@@ -124,6 +124,12 @@ fn message(cx: &App, c: &Composer) -> String {
     status::message(&c.summary.read(cx).value(), &c.description.read(cx).value())
 }
 
+/// Continue and Skip: the messages given in an interactive rebase still
+/// reach their commits.
+fn go_on(root: &std::path::Path, args: &[&str]) -> Result<(), GitError> {
+    git_cowork_core::log::run_env(root, args, None, &git_cowork_core::rebase::editor_env()).map(|_| ())
+}
+
 impl HistoryView {
     // ------------------------------------------------------------ actions
 
@@ -1541,7 +1547,7 @@ impl HistoryView {
                 buttons.push(
                     neutral_button("op-skip", tr("Skip"), p)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.run_git("Skip commit", Refresh::All, |root| git_cowork_core::remote::perform(root, &["rebase", "--skip"]), |_, _, _, _| {}, window, cx);
+                            this.run_git("Skip commit", Refresh::All, |root| go_on(root, &["rebase", "--skip"]), |_, _, _, _| {}, window, cx);
                         }))
                         .into_any_element(),
                 );
@@ -1552,7 +1558,7 @@ impl HistoryView {
                 primary_button("op-continue", tr("Continue"), None, p.accent, p)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let (label, args) = op.continue_args();
-                        this.run_git(label, Refresh::All, move |root| git_cowork_core::remote::perform(root, args), |_, _, _, _| {}, window, cx);
+                        this.run_git(label, Refresh::All, move |root| go_on(root, args), |_, _, _, _| {}, window, cx);
                     }))
                     .into_any_element()
             });

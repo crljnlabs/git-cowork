@@ -166,6 +166,7 @@ fn main() {
         view::welcome::bind_welcome_keys(cx);
         view::settings_window::bind_settings_keys(cx);
         view::tabs::bind_tab_keys(cx);
+        view::rebase_sheet::bind_rebase_keys(cx);
         // From the menu bar or the ⋮ menu with no repository in front (a
         // welcome tab); a repository tab handles them itself.
         cx.on_action(|_: &view::OpenSettings, cx| view::settings_window::open_settings(None, cx));

@@ -76,6 +76,7 @@ pub fn groups() -> [(&'static str, Vec<Shortcut>); 5] {
                 ("ctrl-shift-u", tr("Unstage All")),
                 ("ctrl-shift-b", tr("New Branch…")),
                 ("ctrl-alt-w", tr("Add worktree")),
+                ("ctrl-alt-b", tr("Interactive Rebase from Here…")),
                 ("ctrl-shift-s", tr("Stash Changes…")),
                 ("ctrl-alt-shift-s", tr("Pop Stash")),
                 ("ctrl-shift-g", tr("Pull Request for This Branch")),
