@@ -79,6 +79,22 @@ impl HistoryView {
         MenuItem::new(trf("Create %@…", &[&term]), move |this, window, cx| this.open_sheet(SheetKind::CreatePull { branch: b.clone() }, window, cx))
     }
 
+    /// The checked-out branch's pull request: its page, or a new one.
+    pub(super) fn branch_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(branch) = self.repo.status.branch.clone() else { return };
+        let Some(l) = self.links(None) else { return };
+        if let Some(url) = self.menu_pull(&branch).and_then(|p| p.web_url.clone()) {
+            let _ = crate::external::open(&url);
+        } else if branch == self.base_branch_name() {
+            // Nothing to ask for: the list of all of them.
+            let _ = crate::external::open(&l.pulls_url());
+        } else if self.can_create_pull(None) {
+            self.open_sheet(SheetKind::CreatePull { branch }, window, cx);
+        } else {
+            let _ = crate::external::open(&l.new_pull_request_url(&branch, Some(&self.base_branch_name())));
+        }
+    }
+
     /// The history menu's pull request item: open it, or create one in the app.
     pub(super) fn history_pull_items(&self, branch: &str) -> Vec<MenuItem> {
         let Some(l) = self.links(None) else { return Vec::new() };

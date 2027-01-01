@@ -242,11 +242,11 @@ impl HistoryView {
         self.run_git(tr("Unstage"), Refresh::Status, move |root| status::unstage(root, &files, has_head), |_, _, _, _| {}, window, cx);
     }
 
-    fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_git(tr("Stage"), Refresh::Status, status::stage_all, |_, _, _, _| {}, window, cx);
     }
 
-    fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_head = self.repo.status.head_oid.is_some();
         self.run_git(tr("Unstage"), Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
     }

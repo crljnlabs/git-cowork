@@ -12,9 +12,9 @@ use gpui_kit::*;
 use crate::Quit;
 use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
 use crate::view::{
-    CheckForUpdates, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenRepository, OpenSettings, OpenTerminal, PopStash,
+    AddWorktree, BranchPull, CheckForUpdates, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenOnHost, OpenRepository, OpenSettings, OpenTerminal, PopStash,
     PullAction, PushAction, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
-    StashAction, ToggleInspector, ToggleLog, TogglePanels, ToggleSidebar, ToggleWorkspace,
+    StageAll, StashAction, ToggleInspector, ToggleLog, TogglePanels, UnstageAll, ToggleSidebar, ToggleWorkspace,
 };
 use gpui_kit::base::input;
 
@@ -112,9 +112,16 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("Pull"), PullAction),
             item(tr("Push"), PushAction),
             MenuItem::separator(),
+            item(tr("Stage All"), StageAll),
+            item(tr("Unstage All"), UnstageAll),
+            MenuItem::separator(),
             item(tr("New Branch…"), NewBranch),
+            item(tr("Add worktree"), AddWorktree),
             item(tr("Stash Changes…"), StashAction),
             item(tr("Pop Stash"), PopStash),
+            MenuItem::separator(),
+            item(tr("Pull Request for This Branch"), BranchPull),
+            item(tr("Open Repository in Browser"), OpenOnHost),
             MenuItem::separator(),
             item(tr("New Task…"), NewTask),
             item(tr("Request Review…"), RequestReview),

@@ -92,6 +92,12 @@ impl RemoteLinks {
         }
     }
 
+    /// The page with the open pull/merge requests.
+    pub fn pulls_url(&self) -> String {
+        let page = if self.kind == Some(HostKind::Gitlab) { "-/merge_requests" } else { "pulls" };
+        format!("{}/{page}", self.web_base())
+    }
+
     /// Page for opening a pull/merge request from `branch` into `base`.
     pub fn new_pull_request_url(&self, branch: &str, base: Option<&str>) -> String {
         let (w, b) = (self.web_base(), escape(branch));

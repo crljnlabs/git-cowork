@@ -435,6 +435,10 @@
 /* Interactive rebase (this app's own). */
 "Commit message" = "Commit-Nachricht";
 
+/* SSH agent and existing keys, fetch interval (this app's own). */
+"Pull Request for This Branch" = "Pull Request zu diesem Branch";
+"Open Repository in Browser" = "Repository im Browser öffnen";
+
 /* The first SSH connection to a server, and a clone that failed. */
 "Trust %@?" = "%@ vertrauen?";
 "Trust and Continue" = "Vertrauen und fortfahren";

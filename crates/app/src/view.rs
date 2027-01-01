@@ -517,7 +517,7 @@ actions!(
         PushAction, NewBranch, StashAction, PopStash, OpenTerminal, OpenEditor, OpenRepository, ShowHistory, ShowBoard,
         ShowReviews, NewTask, OpenSettings, SelectLeft, SelectRight, MoveTaskLeft, MoveTaskRight, FocusSidebarFilter,
         ToggleWorkspace, DiffCopy, DiffSelectAll, ShowUncommitted, RequestReview, ToggleSidebar, ToggleInspector, CheckForUpdates, RevealInFiles,
-        TogglePanels
+        TogglePanels, StageAll, UnstageAll, AddWorktree, BranchPull, OpenOnHost
     ]
 );
 
@@ -1240,6 +1240,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-,"), OpenSettings, Some("History")),
         // This app's own.
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-0"), TogglePanels, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-a"), StageAll, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-u"), UnstageAll, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-w"), AddWorktree, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-g"), BranchPull, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-g"), OpenOnHost, Some("History")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-alt-r"), RevealInFiles, Some("History")),
     ]);
 }
 
@@ -2032,6 +2038,17 @@ impl Render for HistoryView {
             }))
             .on_action(cx.listener(|this, _: &TogglePanels, window, cx| {
                 this.shortcut(window, cx, |_, _, cx| change_panels(toggle_panels, cx))
+            }))
+            .on_action(cx.listener(|this, _: &StageAll, window, cx| this.shortcut(window, cx, |this, window, cx| this.stage_all(window, cx))))
+            .on_action(cx.listener(|this, _: &UnstageAll, window, cx| this.shortcut(window, cx, |this, window, cx| this.unstage_all(window, cx))))
+            .on_action(cx.listener(|this, _: &BranchPull, window, cx| this.shortcut(window, cx, |this, window, cx| this.branch_pull(window, cx))))
+            .on_action(cx.listener(|this, _: &OpenOnHost, _, _| {
+                if let Some(l) = this.links(None) {
+                    let _ = crate::external::open(&l.web_base());
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AddWorktree, window, cx| {
+                this.shortcut(window, cx, |this, window, cx| this.open_sheet(sheets::SheetKind::AddWorktree { base: None }, window, cx))
             }))
             .on_action(cx.listener(|this, _: &NewTask, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| {
