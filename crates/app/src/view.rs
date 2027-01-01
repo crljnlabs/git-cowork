@@ -4089,7 +4089,7 @@ impl HistoryView {
                 .child(text("// WIP", 12., primary).italic())
                 .when(w.changes > 0, |d| d.child(count(git_cowork_core::status::FileStatus::Modified, w.changes)))
                 .when_some(w.branch.clone(), |d, b| {
-                    d.child(div().flex().gap(px(4.)).child(text("on", 11., secondary)).child(text(b, 11., primary)))
+                    d.child(div().flex().gap(px(4.)).child(text(trf("on %@", &[&""]).trim_end().to_string(), 11., secondary)).child(text(b, 11., primary)))
                 })
                 .when_some(other.and_then(|i| self.repo.worktrees.get(i)).and_then(|wt| Some((wt.conflicts, in_progress_texts(wt)?))), |d, (conflicts, (short, help_text))| {
                     d.child(in_progress_chip(SharedString::from(format!("wip-op-{ix}")), short, help_text, conflicts, p))

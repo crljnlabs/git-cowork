@@ -856,7 +856,7 @@ impl HistoryView {
             (None, 0) => String::new(),
             (None, _) => "detached HEAD".to_string(),
         };
-        let short_prefix = if n == 0 { String::new() } else { format!("{n} on ") };
+        let short_prefix = if n == 0 { String::new() } else { format!("{n} {}", trf("on %@", &[&""])) };
         let short_name = branch.clone().unwrap_or_else(|| "detached".to_string());
         if task.is_some() && w(&long_prefix) + w(&long_name) > room && w(&short_prefix) + w(&short_name) > room {
             compact = true;
