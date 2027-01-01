@@ -53,7 +53,7 @@ pub enum TabEvent {
     Reveal,
 }
 
-actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository, NewRepository, NewWorkspace]);
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository, NewRepository, ShowProjects, GoHome, NewWorkspace]);
 
 /// File › Open Workspace › a workspace (the menu bar and the ⋮ menu).
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -62,6 +62,8 @@ pub struct OpenWorkspaceById {
     pub id: String,
 }
 
+/// The house's width with its gap, before the tabs.
+const HOME_BUTTON: f32 = ROW_INSET + TAB_HEIGHT;
 /// The ⋮ button's width with its gap, in the tab row of Linux and Windows.
 const APP_BUTTON: f32 = TAB_HEIGHT + 6.;
 
@@ -74,6 +76,8 @@ fn app_button_shown() -> bool {
 
 pub fn bind_tab_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-p"), ShowProjects, Some("Tabs")),
+        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-h"), GoHome, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-n"), NewWorkspace, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-t"), NewTab, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-w"), CloseTab, Some("Tabs")),
@@ -327,6 +331,8 @@ pub struct TabsView {
     scan: Option<(Entity<super::scan::ScanSheet>, Subscription)>,
     /// New or Edit Workspace…: the sheet over the window.
     edit: Option<(Entity<super::workspace_sheet::WorkspaceSheet>, Subscription)>,
+    /// The project overview (⌘P) over the window.
+    projects: Option<(Entity<super::dashboard::Dashboard>, Subscription)>,
     title: String,
     /// Left button went down on this tab at this x: where a drag starts.
     press: Option<(usize, f32)>,
@@ -477,6 +483,7 @@ impl TabsView {
             app_menu: std::env::var("GIT_COWORK_APP_BUTTON").as_deref() == Ok("open"),
             scan: None,
             edit: None,
+            projects: None,
             title: String::new(),
             press: None,
             drag: None,
@@ -543,7 +550,7 @@ impl TabsView {
         // A text field that went away with its panel leaves the keyboard to
         // nobody, and no shortcut would work until the next click.
         cx.on_focus_lost(window, |this, window, cx| {
-            if this.scan.is_none() && this.edit.is_none() && this.clone.is_none() {
+            if this.projects.is_none() && this.scan.is_none() && this.edit.is_none() && this.clone.is_none() {
                 this.focus_active(window, cx);
             }
         })
@@ -756,6 +763,44 @@ impl TabsView {
         cx.notify();
     }
 
+    /// Projects (⌘P): over the tab, and again to close. The start page has
+    /// them already: there the search gets the focus.
+    fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::dashboard::{Dashboard, DashboardEvent};
+        // One sheet at a time.
+        if self.scan.is_some() || self.clone.is_some() || self.edit.is_some() {
+            return;
+        }
+        if self.projects.take().is_some() {
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(Content::Welcome(v)) = self.tabs.get(self.active).map(|t| &t.content) {
+            v.update(cx, |v, cx| v.focus_projects(window, cx));
+            return;
+        }
+        let force_dark = self.force_dark;
+        let view = cx.new(|cx| Dashboard::new(true, force_dark, window, cx));
+        let sub = cx.subscribe_in(&view, window, |this, _, e: &DashboardEvent, window, cx| {
+            if let DashboardEvent::WorkspacesChanged = e {
+                this.workspaces_changed(cx);
+                return;
+            }
+            this.projects = None;
+            this.focus_active(window, cx);
+            match e {
+                DashboardEvent::Open(path) => this.open_in_tab(path.clone(), None, window, cx),
+                DashboardEvent::OpenWorkspace(id) => this.open_workspace(id.clone(), None, window, cx),
+                DashboardEvent::EditWorkspace(id, repos) => this.edit_workspace(id.clone(), repos.clone(), window, cx),
+                DashboardEvent::WorkspacesChanged | DashboardEvent::Close => {}
+            }
+            cx.notify();
+        });
+        self.projects = Some((view, sub));
+        cx.notify();
+    }
+
     /// Lists and trees show the workspaces as saved now, in every window.
     fn workspaces_changed(&mut self, cx: &mut Context<Self>) {
         crate::app_menu::refresh(cx);
@@ -777,6 +822,9 @@ impl TabsView {
             if let Some(w) = &t.workspace {
                 w.update(cx, |w, cx| w.reload(cx));
             }
+        }
+        if let Some((d, _)) = &self.projects {
+            d.update(cx, |d, cx| d.reload(cx));
         }
         cx.notify();
     }
@@ -1036,6 +1084,18 @@ impl TabsView {
         let at = (self.active + 1).min(self.tabs.len());
         self.insert_tab(at, tab);
         self.select(at, window, cx);
+    }
+
+    /// The start page: its tab if one is open here, else a new one.
+    fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_home = |t: &Tab| matches!(t.content, Content::Welcome(_));
+        if self.tabs.get(self.active).is_some_and(is_home) {
+            return self.focus_active(window, cx);
+        }
+        match self.tabs.iter().position(is_home) {
+            Some(ix) => self.select(ix, window, cx),
+            None => self.new_tab(window, cx),
+        }
     }
 
     /// The clone sheet with `url` typed in (--demo clone:URL, snapshots).
@@ -2179,6 +2239,28 @@ impl TabsView {
 }
 
 impl TabsView {
+    /// The house before the tabs: back to the start page.
+    fn home_button(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hover_fill = if p.dark { theme::white(1., 0.07) } else { theme::white(0., 0.07) };
+        div()
+            .id("home")
+            .flex_none()
+            .size(px(TAB_HEIGHT))
+            .ml(px(ROW_INSET))
+            .my_auto()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_fill))
+            .tooltip(super::help::help(git_cowork_core::shortcuts::labels(&format!("{} (Ctrl+Shift+H)", tr("Start Page"))), p.dark))
+            // A click, not a window move (frame::title_bar).
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(icon("house", 14., p.text))
+            .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx)))
+    }
+
     /// The ⋮ button at the end of the tab row (Linux, Windows).
     fn app_button(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hover_fill = if p.dark { theme::white(1., 0.07) } else { theme::white(0., 0.07) };
@@ -2325,6 +2407,7 @@ impl Render for TabsView {
         let width = f32::from(window.viewport_size().width)
             - super::frame::horizontal_inset(window)
             - super::frame::buttons_width(window, cx)
+            - HOME_BUTTON
             - if app_button_shown() { APP_BUTTON } else { 0. };
         // Each group's label takes its room before the group's first tab.
         let labels: Vec<(String, f32)> = self
@@ -2426,6 +2509,7 @@ impl Render for TabsView {
         let clone = self.clone.as_ref().map(|(v, _)| v.clone());
         let scan = self.scan.as_ref().map(|(v, _)| v.clone());
         let edit = self.edit.as_ref().map(|(v, _)| v.clone());
+        let projects = self.projects.as_ref().map(|(v, _)| v.clone());
         let strip = super::frame::title_bar(
             div()
                 .id("tab-strip")
@@ -2448,6 +2532,7 @@ impl Render for TabsView {
                 }))
                 .bg(p.toolbar)
                 .children(super::frame::window_buttons(true, &p, window, cx))
+                .child(self.home_button(&p, cx))
                 .child(
                     div()
                         .flex_1()
@@ -2485,9 +2570,16 @@ impl Render for TabsView {
                 let accent = p.accent;
                 move |s, _, _, _| s.border_2().border_color(accent)
             })
+            .on_action(cx.listener(|this, _: &ShowProjects, window, cx| this.show_projects(window, cx)))
+            .on_action(cx.listener(|this, _: &GoHome, window, cx| {
+                this.projects = None;
+                this.go_home(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
                 // Not over a workspace sheet with something typed in.
                 if this.edit.is_none() {
+                    this.projects = None;
                     this.edit_workspace(None, vec![], window, cx);
                 }
             }))
@@ -2536,6 +2628,38 @@ impl Render for TabsView {
                     .child(v)
             }))
             .children(scan)
+            .children(projects.map(|v| {
+                let card = div()
+                    .id("projects-card")
+                    .w(px(680.))
+                    .max_w(relative(0.94))
+                    .p(px(12.))
+                    .rounded(px(12.))
+                    .bg(p.content)
+                    .border_1()
+                    .border_color(p.separator)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(v);
+                div()
+                    .id("projects-backdrop")
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(relative(0.1))
+                    .bg(alpha(theme::rgb(0., 0., 0.), 0.15))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                        this.projects = None;
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }))
+                    .child(card)
+            }))
             .children(edit)
             .children(menu)
             .children(app_menu)

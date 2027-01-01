@@ -56,6 +56,8 @@ pub fn groups() -> [(&'static str, Vec<Shortcut>); 5] {
         (
             tr("Projects and Tabs"),
             vec![
+                ("ctrl-shift-h", tr("Start Page")),
+                ("ctrl-p", tr("Projects")),
                 ("ctrl-shift-n", tr("New Workspace…")),
                 ("ctrl-t", tr("New Tab")),
                 ("ctrl-w", tr("Close Tab")),

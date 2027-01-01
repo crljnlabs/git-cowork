@@ -419,6 +419,8 @@
 "%@ is reserved." = "%@ ist reserviert.";
 "%@ is already used for “%@”." = "%@ wird schon für „%@“ verwendet.";
 "%@ needs a modifier like Ctrl or ⌘, or a function key." = "%@ braucht eine Zusatztaste wie Strg oder ⌘, oder eine Funktionstaste.";
+"Projects" = "Projekte";
+"Start Page" = "Startseite";
 "Show or Hide All Panels" = "Alle Leisten ein-/ausblenden";
 "Panels and Views" = "Leisten und Ansichten";
 "Projects and Tabs" = "Projekte und Tabs";
@@ -433,12 +435,19 @@
 "Switch between light and dark" = "Zwischen hell und dunkel wechseln";
 
 /* Projects, workspaces with an identity (this app's own). */
+"Search projects" = "Projekte suchen";
+"All" = "Alle";
+"No projects found" = "Keine Projekte gefunden";
+"Without Workspace" = "Ohne Projektmappe";
 "New Workspace…" = "Neue Projektmappe …";
 "New Workspace" = "Neue Projektmappe";
 "Edit Workspace…" = "Projektmappe bearbeiten …";
 "Edit Workspace" = "Projektmappe bearbeiten";
 "Open Workspace" = "Projektmappe öffnen";
 "Workspace actions" = "Aktionen für die Projektmappe";
+"Add to %@" = "Zu %@ hinzufügen";
+"Add to New Workspace…" = "Zu neuer Projektmappe hinzufügen …";
+"Conflict" = "Konflikt";
 "Color" = "Farbe";
 "Commit as" = "Committen als";
 "As in your git config" = "Wie in deiner git-Konfiguration";
@@ -453,6 +462,8 @@
 "Change" = "Ändern";
 "Couldn't save the workspace: %@" = "Projektmappe konnte nicht gesichert werden: %@";
 "The workspace is saved, but some repositories couldn't be changed:\n%@" = "Die Projektmappe ist gesichert, aber einige Repositorys konnten nicht geändert werden:\n%@";
+"Identity not changed" = "Identität nicht geändert";
+"Kept their own name, email or account: %@. Save the workspace again under Edit Workspace… to replace them." = "Name, E-Mail oder Account blieben unverändert: %@. Zum Ersetzen unter „Projektmappe bearbeiten …“ erneut sichern.";
 
 /* Interactive rebase (this app's own). */
 "Interactive Rebase from Here…" = "Interaktiver Rebase ab hier …";

@@ -17,7 +17,7 @@ use git_cowork_core::host::{HostAccount, HostRepo};
 use git_cowork_core::new_repo::{self, Target};
 use git_cowork_core::starter::{self, GITIGNORES, LICENSES, Starter};
 
-use super::pickers::{remove_recent, visible_recents};
+use super::dashboard::{Dashboard, DashboardEvent};
 use super::sheets::{field, push_button};
 use super::{icon, text};
 use crate::theme::{self, Palette, alpha};
@@ -145,9 +145,8 @@ fn account_label(a: &HostAccount) -> String {
 
 pub struct WelcomeView {
     force_dark: Option<bool>,
-    recents: Vec<PathBuf>,
-    /// Saved workspaces, by name.
-    workspaces: Vec<git_cowork_core::workspace::Workspace>,
+    /// The project overview; None in a window's sheet only.
+    projects: Option<(Entity<Dashboard>, Subscription)>,
     clone: Option<Clone>,
     new_repo: Option<NewRepo>,
     /// Opening a folder that isn't a repository, or a load in progress.
@@ -159,8 +158,6 @@ pub struct WelcomeView {
     pending_open: Option<PathBuf>,
     /// A row's menu and where.
     menu: Option<(RowMenu, Point<Pixels>)>,
-    /// Delete Workspace… waiting for its answer: the id and the name.
-    ask_delete: Option<(String, String)>,
     /// Opened for "Clone Repository…" or "New Repository…" from a
     /// repository window: only the sheet, and cancelling closes it.
     only_sheet: bool,
@@ -171,32 +168,12 @@ pub struct WelcomeView {
 /// Whose context menu is open.
 #[derive(Clone)]
 enum RowMenu {
-    /// A recent repository: Open, Show in Files, Remove from Recents.
-    Recent(PathBuf),
-    /// A workspace: Open, Show in Files (when it was scanned from a folder), Delete Workspace….
-    Workspace { id: String, name: String, root: Option<String> },
     /// The clone sheet's account picker.
     CloneAccount,
     /// New Repository's .gitignore template.
     Gitignore,
     /// New Repository's license.
     License,
-}
-
-fn menu_item(id: &'static str, title: &'static str, p: &Palette) -> Stateful<Div> {
-    let accent = p.accent;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(px(24.))
-        .px(px(9.))
-        .rounded(px(5.))
-        .whitespace_nowrap()
-        .text_color(p.text)
-        .cursor_pointer()
-        .hover(move |s| s.bg(accent).text_color(theme::white(1., 1.)))
-        .child(div().text_size(px(13.)).child(title))
 }
 
 pub fn clone_folder_name(url: &str) -> String {
@@ -223,7 +200,7 @@ impl WelcomeView {
     pub fn new(force_dark: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { force_dark, recents: visible_recents(), workspaces: git_cowork_core::workspace::sorted(git_cowork_core::workspace::load()), clone: None, new_repo: None, note: None, note_folder: None, opening: false, pending_open: None, menu: None, ask_delete: None, only_sheet: false, focus, _task: None }
+        Self { force_dark, projects: None, clone: None, new_repo: None, note: None, note_folder: None, opening: false, pending_open: None, menu: None, only_sheet: false, focus, _task: None }
     }
 
     fn palette(&self, window: &Window) -> Palette {
@@ -231,8 +208,27 @@ impl WelcomeView {
     }
 
     pub fn reload_workspaces(&mut self, cx: &mut Context<Self>) {
-        self.workspaces = git_cowork_core::workspace::sorted(git_cowork_core::workspace::load());
-        cx.notify();
+        if let Some((d, _)) = &self.projects {
+            d.update(cx, |d, cx| d.reload(cx));
+        }
+    }
+
+    /// Projects (⌘P) on the start page: they are here already.
+    pub fn focus_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((d, _)) = &self.projects {
+            d.update(cx, |d, cx| d.focus_search(window, cx));
+        }
+    }
+
+    fn on_project(&mut self, _: &Entity<Dashboard>, e: &DashboardEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use super::tabs::TabEvent;
+        match e {
+            DashboardEvent::Open(path) => self.open(path.clone(), window, cx),
+            DashboardEvent::OpenWorkspace(id) => cx.emit(TabEvent::OpenWorkspace(id.clone())),
+            DashboardEvent::EditWorkspace(id, repos) => cx.emit(TabEvent::EditWorkspace(id.clone(), repos.clone())),
+            DashboardEvent::WorkspacesChanged => cx.emit(TabEvent::WorkspacesChanged),
+            DashboardEvent::Close => {}
+        }
     }
 
     /// Loads `path` and opens it in a window of its own, closing this one.
@@ -640,27 +636,7 @@ impl WelcomeView {
             .border_color(p.separator)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let separator = || div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(p.separator);
         let card = match menu {
-            RowMenu::Recent(path) => {
-                let (a, b, c) = (path.clone(), path.clone(), path);
-                card.child(menu_item("recent-open", tr("Open"), p).on_click(cx.listener(move |this, _, window, cx| {
-                    this.menu = None;
-                    this.open(a.clone(), window, cx);
-                })))
-                .child(menu_item("recent-reveal", tr("Show in Files"), p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    let _ = crate::external::open(&b.to_string_lossy());
-                    cx.notify();
-                })))
-                .child(separator())
-                .child(menu_item("recent-remove", tr("Remove from Recents"), p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    remove_recent(&c);
-                    this.recents = visible_recents();
-                    cx.notify();
-                })))
-            }
             RowMenu::CloneAccount => {
                 let (accounts, current) = self.clone.as_ref().and_then(|c| c.list.as_ref()).map(|l| (l.accounts.clone(), l.account)).unwrap_or_default();
                 let accent = p.accent;
@@ -734,89 +710,8 @@ impl WelcomeView {
                 }
                 card.child(list)
             }
-            RowMenu::Workspace { id, name, root } => {
-                let open_id = id.clone();
-                card.child(menu_item("workspace-open", tr("Open"), p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    cx.emit(super::tabs::TabEvent::OpenWorkspace(open_id.clone()));
-                    cx.notify();
-                })))
-                .children(root.map(|root| {
-                    menu_item("workspace-reveal", tr("Show in Files"), p).on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        let _ = crate::external::open(&root);
-                        cx.notify();
-                    }))
-                }))
-                .child(separator())
-                .child(menu_item("workspace-delete", tr("Delete Workspace…"), p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    this.ask_delete = Some((id.clone(), name.clone()));
-                    cx.notify();
-                })))
-            }
         };
         self.popup(card, at, cx)
-    }
-
-    /// WorkspaceActions.confirmDelete, asked here.
-    fn delete_alert(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (_, name) = self.ask_delete.clone()?;
-        let card = div()
-            .id("delete-workspace-card")
-            .w(px(320.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .p(px(18.))
-            .rounded(px(12.))
-            .bg(p.content)
-            .border_1()
-            .border_color(p.separator)
-            .shadow_lg()
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(text(trf("Delete the workspace %@?", &[&name]), 13., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs."), 11., p.secondary).line_height(px(15.)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .pt(px(8.))
-                    .child(super::changes::neutral_button("delete-workspace-cancel", tr("Cancel"), p).on_click(cx.listener(|this, _, _, cx| {
-                        this.ask_delete = None;
-                        cx.notify();
-                    })))
-                    .child(super::changes::primary_button("delete-workspace-ok", tr("Delete Workspace"), None, p.deleted, p).on_click(cx.listener(|this, _, _, cx| this.delete_workspace(cx)))),
-            );
-        Some(
-            div()
-                .id("delete-workspace-backdrop")
-                .occlude()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(alpha(theme::rgb(0., 0., 0.), 0.25))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.ask_delete = None;
-                    cx.notify();
-                }))
-                .child(card)
-                .into_any_element(),
-        )
-    }
-
-    fn delete_workspace(&mut self, cx: &mut Context<Self>) {
-        let Some((id, _)) = self.ask_delete.take() else { return };
-        if let Err(e) = git_cowork_core::workspace::update(|all| all.retain(|w| w.id != id)) {
-            self.note = Some(trf("Couldn't delete the workspace: %@", &[&e]));
-        }
-        self.reload_workspaces(cx);
-        cx.emit(super::tabs::TabEvent::WorkspacesChanged);
     }
 
     /// A menu card at `at`; a click anywhere else closes it.
@@ -980,37 +875,28 @@ impl WelcomeView {
         div().flex().flex_col().gap(px(8.)).child(header).child(filter).child(list).into_any_element()
     }
 
+    /// A way to start, small: the projects below are what people come for.
     fn tile(&self, id: &'static str, title: &'static str, subtitle: &'static str, ic: &'static str, shortcut: String, p: &Palette) -> Stateful<Div> {
         div()
             .id(id)
             .flex_1()
-            // Three side by side at the content's width; a narrower window
-            // (one made smaller from outside) puts them below each other.
-            .min_w(px(200.))
+            .min_w(px(165.))
+            .h(px(32.))
             .flex()
-            .items_start()
-            .gap(px(12.))
-            .p(px(12.))
-            .rounded(px(6.))
+            .items_center()
+            .justify_center()
+            .gap(px(7.))
+            .px(px(8.))
+            .rounded(px(7.))
             .bg(p.card_fill)
             .border_1()
             .border_color(p.card_border)
             .cursor_pointer()
             .hover(|s| s.bg(p.hover))
-            .child(div().w(px(24.)).flex_none().child(icon(ic, 20., p.accent)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    // German puts a space before "…": keep it with the word.
-                    .child(text(title.replace(" …", "\u{a0}…"), 13., p.text).font_weight(FontWeight::MEDIUM).line_height(px(16.)))
-                    .child(text(subtitle, 11., p.secondary).line_height(px(14.))),
-            )
-            // Theme.Font.small, tertiary; the content width makes room.
-            .child(text(shortcut, 11., p.tertiary).flex_none())
+            .tooltip(super::help::help(format!("{subtitle} ({shortcut})"), p.dark))
+            .child(icon(ic, 14., p.accent))
+            // German puts a space before "…": keep it with the word.
+            .child(text(title.replace(" …", "\u{a0}…"), 12., p.text).font_weight(FontWeight::MEDIUM).whitespace_nowrap())
     }
 
     fn clone_sheet(&self, c: &Clone, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -1297,134 +1183,32 @@ impl Render for WelcomeView {
             self.open(path, window, cx);
         }
         super::help::menu_shown(window, cx.entity_id(), self.menu.is_some());
-        super::help::sheet_shown(window, cx.entity_id(), self.clone.is_some() || self.new_repo.is_some() || self.ask_delete.is_some());
+        super::help::sheet_shown(window, cx.entity_id(), self.clone.is_some() || self.new_repo.is_some());
         let p = self.palette(window);
-        let section = |title: &'static str, n: usize| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .child(text(title, 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
-                .child(text(n.to_string(), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
-        };
-        let mut recent = div().flex().flex_col();
-        if self.recents.is_empty() {
-            recent = recent.child(div().p(px(8.)).child(text(tr("Repositories you open show up here"), 11., p.tertiary)));
+        if self.projects.is_none() && !self.only_sheet {
+            let force_dark = self.force_dark;
+            let d = cx.new(|cx| Dashboard::new(false, force_dark, window, cx));
+            let sub = cx.subscribe_in(&d, window, Self::on_project);
+            self.projects = Some((d, sub));
         }
-        for (i, path) in self.recents.iter().enumerate() {
-            let (open, forget) = (path.clone(), path.clone());
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            recent = recent.child(
-                div()
-                    .id(("recent", i))
-                    .tooltip(super::help::help(path.display().to_string(), p.dark))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(4.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .child(div().w(px(20.)).flex().justify_center().child(icon("folder", 15., p.secondary)))
-                    .child(text(name, 13., p.text).font_weight(FontWeight::MEDIUM).flex_none())
-                    .child(text(tilde(path), 11., p.secondary).min_w_0().truncate())
-                    .on_click(cx.listener(move |this, _, window, cx| this.open(open.clone(), window, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        this.menu = Some((RowMenu::Recent(forget.clone()), ev.position));
-                        cx.notify();
-                    })),
-            );
-        }
-        // WelcomeView: the saved workspaces, above the recent repositories.
-        let mut workspaces = div().flex().flex_col();
-        for (i, w) in self.workspaces.iter().enumerate() {
-            let id = w.id.clone();
-            let menu = RowMenu::Workspace { id: w.id.clone(), name: w.name.clone(), root: w.scan_root.clone() };
-            let n = w.repos.len();
-            workspaces = workspaces.child(
-                div()
-                    .id(("workspace", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(4.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .child(div().w(px(20.)).flex().justify_center().child(icon("layers", 15., p.secondary)))
-                    .child(text(w.name.clone(), 13., p.text).font_weight(FontWeight::MEDIUM).flex_none())
-                    .child(text(if n == 1 { tr("1 repository").to_string() } else { trf("%lld repositories", &[&n]) }, 11., p.secondary).flex_none())
-                    .children(w.scan_root.as_ref().map(|r| text(tilde(Path::new(r)), 11., p.tertiary).min_w_0().truncate()))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::tabs::TabEvent::OpenWorkspace(id.clone()))))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        this.menu = Some((menu.clone(), ev.position));
-                        cx.notify();
-                    })),
-            );
-        }
-        let has_workspaces = !self.workspaces.is_empty();
-        let workspace_count = self.workspaces.len();
-        // WelcomeView.Layout.contentWidth is 640 with shortcuts like ⇧⌘O
-        // (about 29 pt in the Mac's screenshot 13). Linux's are longer
-        // ("Strg+Umschalt+O"): each tile gets that much more, so the title
-        // column keeps the Mac's width instead of breaking words.
-        let longest = ["Ctrl+O", "Ctrl+Shift+O", "Ctrl+Alt+O"]
-            .map(|k| super::text_width(&git_cowork_core::shortcuts::labels(tr(k)), 11., FontWeight::NORMAL, window))
-            .into_iter()
-            .fold(0., f32::max);
-        let content_width = 640. + 3. * (longest - 29.).max(0.);
+        let projects = self.projects.as_ref().map(|(d, _)| d.clone());
+        let content_width = 760.;
         let content = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(24.))
+            .gap(px(16.))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(text("git-cowork", 26., p.text).font_weight(FontWeight::SEMIBOLD))
-                    .child(text(tr("Branches, history and worktrees. Plain git underneath."), 13., p.secondary)),
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(self.tile("welcome-open", tr("Open Repository…"), tr("A repository or worktree folder"), "folder", git_cowork_core::shortcuts::labels(tr("Ctrl+O")), &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
+                    .child(self.tile("welcome-clone", tr("Clone Repository…"), tr("From a URL into a new folder"), "circle-arrow-down", git_cowork_core::shortcuts::labels(tr("Ctrl+Shift+O")), &p).on_click(cx.listener(|this, _, window, cx| this.show_clone(window, cx))))
+                    .child(self.tile("welcome-new", tr("New Repository…"), tr("In a new folder or one with files"), "folder-plus", git_cowork_core::shortcuts::labels(tr("Ctrl+N")), &p).on_click(cx.listener(|this, _, window, cx| this.show_new_repo(None, window, cx))))
+                    .child(self.tile("welcome-scan", tr("Scan Folder…"), tr("Keeps its repositories as a workspace"), "layers", git_cowork_core::shortcuts::labels(tr("Ctrl+Alt+O")), &p).on_click(|_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)))
             )
-            .child(
-                // Linux: two rows of two, since New Repository (this app's
-                // own) made it four; the Mac has one row of three.
-                div()
-                    .flex()
-                    .flex_col()
-                    // HStack(spacing: Theme.Space.l)
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(12.))
-                            .child(self.tile("welcome-open", tr("Open Repository…"), tr("A repository or worktree folder"), "folder", git_cowork_core::shortcuts::labels(tr("Ctrl+O")), &p).on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))))
-                            .child(
-                                self.tile("welcome-clone", tr("Clone Repository…"), tr("From a URL into a new folder"), "circle-arrow-down", git_cowork_core::shortcuts::labels(tr("Ctrl+Shift+O")), &p)
-                                    .on_click(cx.listener(|this, _, window, cx| this.show_clone(window, cx))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(12.))
-                            .child(
-                                self.tile("welcome-new", tr("New Repository…"), tr("In a new folder or one with files"), "folder-plus", git_cowork_core::shortcuts::labels(tr("Ctrl+N")), &p)
-                                    .on_click(cx.listener(|this, _, window, cx| this.show_new_repo(None, window, cx))),
-                            )
-                            .child(
-                                self.tile("welcome-scan", tr("Scan Folder…"), tr("Keeps its repositories as a workspace"), "layers", git_cowork_core::shortcuts::labels(tr("Ctrl+Alt+O")), &p)
-                                    .on_click(|_, window, cx| window.dispatch_action(Box::new(super::tabs::ScanFolder), cx)),
-                            ),
-                    ),
-            )
-            .when(has_workspaces, |d| d.child(div().flex().flex_col().gap(px(4.)).child(section(tr("Workspaces"), workspace_count)).child(workspaces)))
-            .child(div().flex().flex_col().gap(px(4.)).child(section(tr("Recent"), self.recents.len())).child(recent))
+            .children(projects)
             .children(self.note.clone().map(|n| {
                 let folder = self.note_folder.clone();
                 div()
@@ -1443,7 +1227,6 @@ impl Render for WelcomeView {
         let clone = self.clone.as_ref().map(|c| self.clone_sheet(c, &p, cx));
         let new_repo = self.new_repo.as_ref().map(|n| self.new_repo_sheet(n, &p, cx));
         let menu = self.menu.clone().map(|(m, at)| self.row_menu(m, at, &p, cx));
-        let delete = self.delete_alert(&p, cx);
         div()
             .id("welcome")
             .track_focus(&self.focus)
@@ -1453,8 +1236,7 @@ impl Render for WelcomeView {
             .on_action(cx.listener(|this, _: &WelcomeNewRepository, window, cx| this.show_new_repo(None, window, cx)))
             .on_action(cx.listener(|this, _: &WelcomeSettings, _, cx| super::settings_window::open_settings(this.force_dark, cx)))
             .on_action(cx.listener(|this, _: &WelcomeCancel, window, cx| {
-                if this.ask_delete.is_some() || this.menu.is_some() {
-                    this.ask_delete = None;
+                if this.menu.is_some() {
                     this.menu = None;
                     cx.notify();
                 } else if let Some(input) = this.clone.as_ref().and_then(|c| c.list.as_ref()).map(|l| l.filter.clone()).filter(|f| f.focus_handle(cx).is_focused(window) && !f.read(cx).value().is_empty()) {
@@ -1463,6 +1245,8 @@ impl Render for WelcomeView {
                     cx.notify();
                 } else if this.clone.as_ref().is_some_and(|c| !c.running) || this.new_repo.as_ref().is_some_and(|n| !n.running) {
                     this.cancel_clone(window, cx);
+                } else if let Some(d) = this.projects.as_ref().map(|(d, _)| d.clone()) {
+                    d.update(cx, |d, cx| d.escape(window, cx));
                 }
             }))
             .relative()
@@ -1482,17 +1266,17 @@ impl Render for WelcomeView {
             }))
             // As wide as WelcomeView.Layout.contentWidth, narrower when the
             // window is: then nothing is cut off at the left.
-            .when(!self.only_sheet, |d| d.child(div().w_full().max_w(px(content_width + 64.)).pt(px(72.)).px(px(32.)).pb(px(32.)).child(content)))
+            .when(!self.only_sheet, |d| d.child(div().w_full().max_w(px(content_width + 64.)).pt(px(32.)).px(px(32.)).pb(px(32.)).child(content)))
             .children(clone)
             .children(new_repo)
             .children(menu)
-            .children(delete)
     }
 }
 
 actions!(welcome, [WelcomeOpen, WelcomeClone, WelcomeNewRepository, WelcomeCancel, WelcomeSettings]);
 
 pub fn bind_welcome_keys(cx: &mut App) {
+    super::dashboard::bind_dashboard_keys(cx);
     cx.bind_keys([
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-o"), WelcomeOpen, Some("Welcome")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-o"), WelcomeClone, Some("Welcome")),

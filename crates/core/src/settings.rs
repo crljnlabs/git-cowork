@@ -87,13 +87,16 @@ pub struct Settings {
     /// Which SSH agent git-cowork's git uses: "" (the system's),
     /// "1password", or a socket's path.
     pub ssh_agent: String,
+    /// Project groups closed in the overview: workspace ids, "" for the
+    /// repositories in none.
+    pub closed_projects: Vec<String>,
     /// Sidebar sections and groups that are closed (git::SIDEBAR_SECTIONS).
     pub sidebar_collapsed: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default(), ssh_agent: String::new(), sidebar_collapsed: ["stashes", "tags", "team"].map(String::from).into() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default(), ssh_agent: String::new(), closed_projects: vec![], sidebar_collapsed: ["stashes", "tags", "team"].map(String::from).into() }
     }
 }
 
@@ -178,6 +181,7 @@ impl Settings {
                     }
                 }
                 "ssh_agent" => s.ssh_agent = v,
+                "closed_project" => s.closed_projects.push(v),
                 _ => {
                     // An unreadable one would stop the app at launch.
                     if let Some(default) = k.strip_prefix("shortcut.")
@@ -237,6 +241,7 @@ impl Settings {
             },
             escape(&self.clone_parent)
         ) + &format!("ssh_agent = {}\nlog_all = {}\nbranch_column = {}\nsidebar_collapsed = {}\n", escape(&self.ssh_agent), self.log_all, self.branch_column, self.sidebar_collapsed.join(","))
+            + &self.closed_projects.iter().map(|id| format!("closed_project = {id}\n")).collect::<String>()
             + &self.shortcuts.iter().map(|(d, own)| format!("shortcut.{d} = {own}\n")).collect::<String>()
     }
 }
@@ -320,6 +325,7 @@ mod tests {
             history_hidden_columns: vec!["date".into()],
             clone_parent: "C:\\new\\repos".into(),
             ssh_agent: "/run/user/1/my agent.sock".into(),
+            closed_projects: vec![String::new(), "6F1C".into()],
             shortcuts: [("ctrl-,".to_string(), "f2".to_string()), ("ctrl-j".to_string(), "alt-cmd-l".to_string())].into(),
         };
         assert_eq!(Settings::parse(&s.serialize()), s);

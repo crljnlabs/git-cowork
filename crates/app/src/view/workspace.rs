@@ -143,7 +143,7 @@ impl WorkspaceState {
 /// WorkspaceBranchBadge (PR #45): the branch a repository or worktree has
 /// checked out, or the commit of a detached HEAD, tinted on the current row
 /// (Theme.Tint.chip 0.15, Radius.badge 4). Nothing while the status isn't known.
-fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> Option<Stateful<Div>> {
+pub(super) fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> Option<Stateful<Div>> {
     // A stopped rebase: the branch it rebuilds, and what is going on.
     let rebasing = info.in_progress.as_ref().and_then(|op| Some((op.operation, op.branch.clone()?)));
     let detached = info.branch.is_none() && rebasing.is_none();
@@ -173,7 +173,7 @@ fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> O
 }
 
 /// WorktreeBadges: uncommitted changes (orange), then ↑ ahead ↓ behind.
-fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>>, p: &Palette) -> Div {
+pub(super) fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>>, p: &Palette) -> Div {
     let ahead = unpushed.map(|b| b.iter().map(|(_, n)| n).sum()).unwrap_or(info.ahead);
     let mut lines: Vec<String> = vec![];
     match unpushed {
@@ -358,11 +358,29 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 let mut added = 0;
                 state.update(cx, |s, cx| s.update(|w| added = w.add(&new), cx));
+                this.give_identity(new, cx);
                 let chosen: Vec<String> = chosen.iter().map(|p| tilde(&p.to_string_lossy())).collect();
                 if found.is_empty() {
                     this.inform(tr("No git repositories found").into(), chosen.join("\n"), cx);
                 } else if added == 0 {
                     this.inform(tr("Already in this workspace").into(), found.iter().map(|f| tilde(f)).collect::<Vec<_>>().join("\n"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Repositories just added commit and sign in as the workspace says;
+    /// those set up differently by hand stay as they are, and are named.
+    fn give_identity(&mut self, added: Vec<String>, cx: &mut Context<Self>) {
+        let Some(w) = self.workspace.as_ref().and_then(|s| s.read(cx).workspace.clone()) else { return };
+        let added: Vec<String> = added.into_iter().filter(|r| w.repos.contains(r)).collect();
+        cx.spawn(async move |this, cx| {
+            let own = cx.background_executor().spawn(async move { git_cowork_core::identity::welcome(&w, &added) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(note) = super::dashboard::kept_note(&own) {
+                    this.inform(tr("Identity not changed").into(), note, cx);
                 }
             })
             .ok();
@@ -383,6 +401,7 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 let mut added = 0;
                 state.update(cx, |s, cx| s.update(|w| added = w.add_scanned(&found), cx));
+                this.give_identity(found, cx);
                 let title = match added {
                     0 => tr("No new repositories found").to_string(),
                     1 => tr("Added 1 repository").to_string(),
