@@ -58,6 +58,13 @@ impl Workspace {
         ws
     }
 
+    /// From a scan of `root` with only `picked` in it. The others count as
+    /// removed by hand, so scanning again brings only new ones.
+    pub fn from_scan(name: &str, root: &str, depth: usize, found: &[String], picked: &[String]) -> Self {
+        let removed = found.iter().filter(|r| !picked.contains(r)).cloned().collect();
+        Workspace { scan_root: Some(root.to_string()), scan_depth: Some(depth), removed, ..Self::new(name, picked) }
+    }
+
     /// Adds the repositories not already in it, keeping their order. Picked
     /// by hand, so one removed earlier is welcome again. Returns how many were new.
     pub fn add(&mut self, paths: &[String]) -> usize {
@@ -681,6 +688,14 @@ mod tests {
         assert_eq!(ws.start_repo(), Some("/a"));
         ws.last_repo = Some("/gone".into());
         assert_eq!(ws.start_repo(), Some("/a"));
+    }
+
+    #[test]
+    fn a_scan_keeps_out_what_was_not_picked() {
+        let mut ws = Workspace::from_scan("W", "/", 1, &s(&["/a", "/b"]), &s(&["/b"]));
+        assert_eq!(ws.repos, s(&["/b"]));
+        assert_eq!(ws.add_scanned(&s(&["/a", "/b", "/c"])), 1);
+        assert_eq!(ws.repos, s(&["/b", "/c"]));
     }
 
     #[test]

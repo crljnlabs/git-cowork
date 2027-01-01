@@ -754,14 +754,7 @@ impl TabsView {
         .detach();
     }
 
-    /// A folder that already has a workspace opens that one instead of making a second.
     fn start_scan(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let root = git_cowork_core::workspace::real(&folder.to_string_lossy());
-        if let Some(w) = git_cowork_core::workspace::load().into_iter().find(|w| w.scan_root.as_deref() == Some(root.as_str())) {
-            let active = self.active;
-            self.open_workspace(w.id, Some(active), window, cx);
-            return;
-        }
         let force_dark = self.force_dark;
         let sheet = cx.new(|cx| super::scan::ScanSheet::new(folder.to_string_lossy().into_owned(), force_dark, window, cx));
         let sub = cx.subscribe_in(&sheet, window, |this, _, e: &super::scan::ScanEvent, window, cx| {

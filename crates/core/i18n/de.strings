@@ -576,6 +576,7 @@
 "%@ has changed since it was merged, so it wasn't deleted." = "%@ hat sich seit dem Merge geändert und wurde deshalb nicht gelöscht.";
 "All commands" = "Alle Befehle";
 "Also show what the app runs by itself, like git status" = "Auch zeigen, was die App von selbst ausführt, zum Beispiel git status";
+"Add to" = "Hinzufügen zu";
 "%lld selected" = "%lld ausgewählt";
 "Select None" = "Auswahl aufheben";
 "The server refused the sign-in. If your SSH key is in 1Password, open and unlock it. The app tries again every minute." = "Der Server hat die Anmeldung abgelehnt. Liegt dein SSH-Key in 1Password, dann öffne und entsperre es. Die App versucht es jede Minute erneut.";
