@@ -56,6 +56,8 @@ pub(super) struct GitPage {
     setting_up: bool,
     pub(super) sheet: Option<ExceptionSheet>,
     error: Option<String>,
+    /// Repositories that keep values of their own after the last change.
+    kept: Option<String>,
 }
 
 #[derive(Default, Clone)]
@@ -117,7 +119,7 @@ impl GitPage {
         let fields = hints.map(|(key, hint)| (key, cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(config.text(key).to_string())))).to_vec();
         let ignore_file = read_ignore(&config);
         let ignore = cx.new(|cx| TextareaState::new(window, cx).placeholder(".DS_Store").rows(4).default_value(ignore_file.as_ref().map(|(_, t)| t.clone()).unwrap_or_default()));
-        Self { config, exceptions, workspaces: names(), fields, ignore, ignore_file, found: Found::default(), looking: false, menu: None, everything: false, setting_up: false, sheet: None, error }
+        Self { config, exceptions, workspaces: names(), fields, ignore, ignore_file, found: Found::default(), looking: false, menu: None, everything: false, setting_up: false, sheet: None, error, kept: None }
     }
 
     pub(super) fn subscribe(&self, window: &mut Window, cx: &mut Context<SettingsView>) -> Vec<Subscription> {
@@ -149,6 +151,12 @@ impl GitPage {
 
     pub(super) fn menu_open(&self) -> bool {
         self.menu.is_some()
+    }
+
+    /// Under an empty Name, Email or Signing key: where there is one.
+    fn hint(&self) -> Option<&'static str> {
+        let only = |key: &str| self.config.text(key).is_empty() && self.exceptions.iter().any(|e| !e.values.text(key).is_empty());
+        [NAME, EMAIL, SIGNING_KEY].into_iter().any(only).then(|| tr("What is empty here is set in the exceptions below."))
     }
 
     /// Who an exception is for, as shown.
@@ -249,7 +257,7 @@ impl SettingsView {
             .child(note(tr("Where none is set, git refuses to commit instead of making one up from this computer's name."), p))
             .child(separator(f))
             .child(row(tr("Signing key"), input(SIGNING_KEY), p));
-        let who = toggles(who, &[(COMMIT_SIGN, tr("Sign commits")), (TAG_SIGN, tr("Sign tags"))], cx);
+        let who = toggles(who, &[(COMMIT_SIGN, tr("Sign commits")), (TAG_SIGN, tr("Sign tags"))], cx).children(g.hint().map(|h| div().child(separator(f)).child(note(h, p))));
 
         let pull = picker("git-pull", &[tr("Ask"), "Merge", "Rebase"], choice(&g.config, PULL_REBASE, false), f, p, cx, |this, i, cx| this.write_git(PULL_REBASE, ["", "false", "true"][i], cx));
         let syncing = card(f)
@@ -391,7 +399,7 @@ impl SettingsView {
 
     fn exceptions_card(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
         let g = &self.git;
-        let mut card = card(f);
+        let mut card = card(f).children(g.kept.clone().map(|k| note_line(k, p.readable_tint(p.modified))));
         for (i, e) in g.exceptions.iter().enumerate().filter(|(_, e)| e.who != Who::Always) {
             let mark = match &e.who {
                 Who::Workspace(id) => div().size(px(10.)).rounded_full().bg(theme::tab_group(g.workspaces.get(id).map(|(_, c)| *c).unwrap_or_default())).into_any_element(),
@@ -639,7 +647,7 @@ impl SettingsView {
         let values = old.as_ref().map(|e| e.values.clone()).unwrap_or_default();
         let fields = [NAME, EMAIL, SIGNING_KEY].map(|key| {
             let above = self.git.config.text(key);
-            let hint = if above.is_empty() { tr("As above").to_string() } else { trf("As above: %@", &[&short(above)]) };
+            let hint = if above.is_empty() { tr("As usual").to_string() } else { trf("As usual: %@", &[&short(above)]) };
             (key, cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(values.text(key).to_string())))
         });
         let host = cx.new(|cx| InputState::new(window, cx).placeholder("git.example.com"));
@@ -691,8 +699,27 @@ impl SettingsView {
             changes.push((PULL_REBASE.into(), ["", "false", "true"][s.pull].into()));
         }
         (s.working, s.error) = (true, None);
+        let workspace = if let Who::Workspace(id) = &who { Some(id.clone()) } else { None };
         let run = cx.background_executor().spawn(async move { with_exceptions(|place, all| exceptions::save(place, &who, &changes, all)) });
-        self.close_exception_after(run, cx);
+        self.close_exception_after(run, workspace, cx);
+    }
+
+    /// Repositories with values of their own, which come first there: better
+    /// said than wondered at.
+    fn name_kept(&mut self, id: String, cx: &mut Context<Self>) {
+        let own = cx.background_executor().spawn(async move {
+            let repos = ws::load().into_iter().find(|w| w.id == id).map(|w| w.repos).unwrap_or_default();
+            git_cowork_core::identity::keep_their_own(&exceptions::Place::user(), &id, &repos)
+        });
+        cx.spawn(async move |this, cx| {
+            let own = own.await;
+            this.update(cx, |this, cx| {
+                this.git.kept = super::super::dashboard::kept_note(&own);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn remove_exception(&mut self, cx: &mut Context<Self>) {
@@ -700,16 +727,22 @@ impl SettingsView {
         let Some(e) = s.old.clone() else { return };
         (s.working, s.error) = (true, None);
         let run = cx.background_executor().spawn(async move { with_exceptions(|place, all| exceptions::remove(place, &e, all)) });
-        self.close_exception_after(run, cx);
+        self.close_exception_after(run, None, cx);
     }
 
     /// The sheet closes when it worked, else it says what went wrong.
-    fn close_exception_after(&mut self, run: Task<Result<(), String>>, cx: &mut Context<Self>) {
+    fn close_exception_after(&mut self, run: Task<Result<(), String>>, workspace: Option<String>, cx: &mut Context<Self>) {
+        self.git.kept = None;
         self.after(
             run,
-            |this, _| match (this.git.error.take(), this.git.sheet.as_mut()) {
+            |this, cx| match (this.git.error.take(), this.git.sheet.as_mut()) {
                 (Some(e), Some(s)) => (s.working, s.removing, s.error) = (false, false, Some(e)),
-                (e, _) => (this.git.error, this.git.sheet) = (e, None),
+                (e, _) => {
+                    (this.git.error, this.git.sheet) = (e, None);
+                    if let Some(id) = workspace {
+                        this.name_kept(id, cx);
+                    }
+                }
             },
             cx,
         );
@@ -793,7 +826,7 @@ impl SettingsView {
             .child(line(tr("Signing key"), field(&key.1, p).into_any_element()))
             .child(line(
                 tr("Sign commits and tags"),
-                picker("exception-sign", &[tr("As above"), tr("On"), tr("Off")], s.sign, f, p, cx, |this, i, _| {
+                picker("exception-sign", &[tr("As usual"), tr("On"), tr("Off")], s.sign, f, p, cx, |this, i, _| {
                     if let Some(s) = this.git.sheet.as_mut() {
                         s.sign = i;
                     }
@@ -802,7 +835,7 @@ impl SettingsView {
             ))
             .child(line(
                 tr("When pulling"),
-                picker("exception-pull", &[tr("As above"), "Merge", "Rebase"], s.pull, f, p, cx, |this, i, _| {
+                picker("exception-pull", &[tr("As usual"), "Merge", "Rebase"], s.pull, f, p, cx, |this, i, _| {
                     if let Some(s) = this.git.sheet.as_mut() {
                         s.pull = i;
                     }
@@ -810,8 +843,8 @@ impl SettingsView {
                 .into_any_element(),
             ))
             .child(small(match &s.old {
-                Some(e) if !e.own => trf("Empty: as above. This is yours from %@, and it is saved there.", &[&shown_path(&e.file)]),
-                _ => tr("Empty: as above.").into(),
+                Some(e) if !e.own => trf("Empty: the same as everywhere else. This is yours from %@, and it is saved there.", &[&shown_path(&e.file)]),
+                _ => tr("Empty: the same as everywhere else.").into(),
             }));
         if s.removing {
             let own = s.old.as_ref().is_none_or(|e| e.own);
