@@ -844,6 +844,17 @@ impl HistoryView {
                     c.show_details = true;
                 }
             }
+            Some("cleanup") => cleanup_window::open(&view, window, cx),
+            Some(d) if d.starts_with("delete:") => view.ask_delete_branch(d["delete:".len()..].into(), window, cx),
+            // The expanded badges of the first commit with several, and the menu of one.
+            Some("badge-menu") => {
+                if let Some((ix, i)) = view.repo.commits.iter().position(|c| c.badges.len() > 1).and_then(|i| Some((view.rows.row_of_commit(i)?, i))) {
+                    view.badge_list = Some(ix);
+                    let name = view.repo.commits[i].badges.last().map(|b| b.name.clone());
+                    let items = view.commit_menu_for(i, name.as_deref());
+                    view.open_menu(point(px(420.), px(180.)), items, cx);
+                }
+            }
             Some("sheet-branch") => view.open_sheet(sheets::SheetKind::NewBranch { from: "main".into(), label: "main".into() }, window, cx),
             Some("sheet-worktree") => view.open_sheet(sheets::SheetKind::AddWorktree { base: Some("main".into()) }, window, cx),
             Some("push-where") => view.ask_push_target("feat/analysis-authoring".into(), "origin/development".into(), "origin".into(), false, cx),
