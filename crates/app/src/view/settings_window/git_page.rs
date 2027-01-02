@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use git_cowork_core::exceptions::{self, Exception, Who};
-use git_cowork_core::git_config::{COMMIT_SIGN, DEFAULT_BRANCH, DIFF_TOOL, EDITOR, EMAIL, LINE_ENDINGS, MERGE_TOOL, NAME, PULL_REBASE, REUSE_SOLVED, REUSE_STAGES, SAME_LINE_ENDINGS, SIGNING_FORMAT, SIGNING_KEY, TAG_SIGN, USE_CONFIG_ONLY};
+use git_cowork_core::git_config::{COMMIT_SIGN, CONFLICT_STYLE, DEFAULT_BRANCH, DIFF_TOOL, EDITOR, EMAIL, LINE_ENDINGS, MERGE_TOOL, NAME, PULL_REBASE, REUSE_SOLVED, REUSE_STAGES, SAME_LINE_ENDINGS, SIGNING_FORMAT, SIGNING_KEY, TAG_SIGN, USE_CONFIG_ONLY};
 use git_cowork_core::signing::{self, Kind, SigningKey};
 use git_cowork_core::tab_groups::Color;
 use git_cowork_core::workspace as ws;
@@ -282,6 +282,7 @@ impl SettingsView {
         let who = toggles(who, &[(COMMIT_SIGN, tr("Sign commits")), (TAG_SIGN, tr("Sign tags"))], cx).children(g.hint().map(|h| div().child(separator(f)).child(note(h, p))));
 
         let solved = g.config.on(REUSE_SOLVED);
+        let before = git_config::shows_before(&g.config);
         let pull = picker("git-pull", &[tr("Ask"), "Merge", "Rebase"], choice(&g.config, PULL_REBASE, false), f, p, cx, |this, i, cx| this.write_git(PULL_REBASE, ["", "false", "true"][i], cx));
         let syncing = card(f)
             .child(row(tr("Default branch"), input(DEFAULT_BRANCH), p))
@@ -300,7 +301,15 @@ impl SettingsView {
                 })),
                 p,
             ))
-            .child(note(tr("If the same conflict comes up again, git solves it the way you did before. It still stops, so you can check the result."), p));
+            .child(note(tr("If the same conflict comes up again, git solves it the way you did before. It still stops, so you can check the result."), p))
+            .child(separator(f))
+            .child(row(
+                tr("Show the text before both changes in conflicts"),
+                switch_look(CONFLICT_STYLE, before, f, p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.write_git(CONFLICT_STYLE, if before { "merge" } else { git_config::style_with_before() }, cx))),
+                p,
+            ))
+            .child(note(tr("A conflict shows your text and the other one. With this setting, it also shows what was there before, so you can see what each side changed. It applies to new conflicts, also in your editor and the terminal."), p));
 
         let tools = card(f)
             .child(note(tr("git-cowork doesn't use these three settings itself. They apply when you run git in the terminal or in another program."), p))

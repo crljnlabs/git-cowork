@@ -680,6 +680,13 @@
 "What git does when both you and the server have new commits." = "Was Git macht, wenn es bei dir und auf dem Server neue Commits gibt.";
 "Remember how conflicts were solved" = "Gelöste Konflikte merken";
 "If the same conflict comes up again, git solves it the way you did before. It still stops, so you can check the result." = "Tritt derselbe Konflikt noch einmal auf, löst Git ihn so wie du beim letzten Mal. Es hält trotzdem an, damit du das Ergebnis prüfen kannst.";
+"Show the text before both changes in conflicts" = "In Konflikten auch den Text davor zeigen";
+"A conflict shows your text and the other one. With this setting, it also shows what was there before, so you can see what each side changed. It applies to new conflicts, also in your editor and the terminal." = "Ein Konflikt zeigt deinen Text und den anderen. Mit dieser Einstellung siehst du auch, was vorher dort stand, und damit, was jede Seite geändert hat. Das gilt für neue Konflikte, auch in deinem Editor und im Terminal.";
+"Before both changes" = "Vor beiden Änderungen";
+"Theirs" = "Ihre";
+"My Commit" = "Mein Commit";
+"Upstream" = "Upstream";
+"End of the conflict" = "Ende des Konflikts";
 "Same line endings for everyone" = "Einheitliche Zeilenenden";
 "Windows ends the lines of a file differently from macOS and Linux. A whole file can then show up as changed. With this setting, git stores all text files with the same line endings." = "Windows beendet die Zeilen einer Datei anders als macOS und Linux. Dadurch kann eine ganze Datei als geändert gelten. Mit dieser Einstellung speichert Git alle Textdateien mit den gleichen Zeilenenden.";
 "Stores large files separately, so that a repository stays small. Only repositories that use Git LFS are affected." = "Speichert große Dateien getrennt, damit ein Repository klein bleibt. Betrifft nur Repositories, die Git LFS verwenden.";

@@ -35,6 +35,8 @@ pub const USE_CONFIG_ONLY: &str = "user.useConfigOnly";
 /// same one comes up again.
 pub const REUSE_SOLVED: &str = "rerere.enabled";
 pub const REUSE_STAGES: &str = "rerere.autoUpdate";
+/// What git writes into a file with a conflict.
+pub const CONFLICT_STYLE: &str = "merge.conflictStyle";
 pub const LINE_ENDINGS: &str = "core.autocrlf";
 pub const EDITOR: &str = "core.editor";
 pub const DIFF_TOOL: &str = "diff.tool";
@@ -208,6 +210,25 @@ pub fn signing_format(key: &str) -> &'static str {
     if ssh { "ssh" } else { "openpgp" }
 }
 
+/// Whether a conflict also shows the text before both sides changed it.
+pub fn shows_before(config: &Config) -> bool {
+    matches!(config.text(CONFLICT_STYLE), "diff3" | "zdiff3")
+}
+
+/// The style for that: zdiff3 keeps lines both sides changed alike out of
+/// the conflict. git before 2.35 stops at a style it doesn't know, so there
+/// it is diff3. Starts git.
+pub fn style_with_before() -> &'static str {
+    let out = crate::run::program("git").arg("--version").stdin(Stdio::null()).output();
+    if out.is_ok_and(|o| version(&String::from_utf8_lossy(&o.stdout)) >= (2, 35)) { "zdiff3" } else { "diff3" }
+}
+
+/// "git version 2.54.0 (Apple Git-157)": 2 and 54.
+fn version(out: &str) -> (u32, u32) {
+    let mut numbers = out.split_whitespace().nth(2).unwrap_or("").split('.').map(|n| n.parse().unwrap_or(0));
+    (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0))
+}
+
 /// "The same line endings for everyone", as git has it on this system: text
 /// is stored with LF. Windows gets its own line ends in the files, and back
 /// to LF in a commit; elsewhere only a stray CRLF is turned into LF.
@@ -372,6 +393,29 @@ mod tests {
         file("old.txt", "one\r\ntwo\r\nthree\r\n");
         git(&["add", "."]);
         assert_eq!(git(&["diff", "--cached", "--numstat", "old.txt"]).split_whitespace().take(2).collect::<Vec<_>>(), ["1", "0"]);
+    }
+
+    #[test]
+    fn the_style_fits_the_git_there_is() {
+        assert_eq!(version("git version 2.54.0 (Apple Git-157)\n"), (2, 54));
+        assert_eq!(version("git version 2.34.1.windows.1\n"), (2, 34));
+        assert_eq!(version(""), (0, 0));
+        // The one here takes what it gets.
+        let (t, git) = repo("style", &[]);
+        git(&["config", CONFLICT_STYLE, style_with_before()]);
+        let commit = |text: &str| {
+            std::fs::write(t.path.join("a.txt"), text).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", text.trim()]);
+        };
+        commit("start\n");
+        git(&["checkout", "-qb", "feature"]);
+        commit("theirs\n");
+        git(&["checkout", "-q", "main"]);
+        commit("mine\n");
+        git(&["merge", "feature"]);
+        let now = std::fs::read_to_string(t.path.join("a.txt")).unwrap();
+        assert!(now.contains("\nmine\n|||||||") && now.contains("\nstart\n=======\ntheirs\n"), "{now}");
     }
 
     #[test]

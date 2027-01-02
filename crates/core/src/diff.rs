@@ -29,6 +29,26 @@ pub enum Kind {
     Meta,
 }
 
+/// The parts of a conflict, in the order git writes them into the file.
+/// `Ours` is what is checked out: during a rebase, the branch rebased onto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Ours,
+    /// How it was before both sides changed it (merge.conflictStyle).
+    Before,
+    Theirs,
+}
+
+/// A line of a conflict (this app's own: the Mac app shows git's markers).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Conflict {
+    /// The marker line above a part, with git's name for that side ("" when
+    /// it says nothing).
+    Start(Part, String),
+    Line(Part),
+    End,
+}
+
 #[derive(Debug, Clone)]
 pub struct Line {
     pub kind: Kind,
@@ -43,6 +63,8 @@ pub struct Line {
     pub source: Range<usize>,
     /// Changed span (byte range of `text`) for paired removed/added lines.
     pub change: Option<Range<usize>>,
+    /// Part of a conflict that is still to be solved.
+    pub conflict: Option<Conflict>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,10 +73,12 @@ pub enum SplitKind {
     Hunk,
     Meta,
     Note,
+    /// A conflict's marker line, over both sides.
+    Conflict,
 }
 
 /// One row of the side-by-side view. `left`/`right` index into `lines`.
-/// Hunk and file-level meta rows span both sides and use `left`; a note
+/// Hunk, conflict and file-level meta rows span both sides and use `left`; a note
 /// ("No newline at end of file") sits on the side(s) it belongs to.
 #[derive(Debug, Clone, Copy)]
 pub struct SplitRow {
@@ -80,6 +104,8 @@ pub struct DiffDocument {
     pub max_columns: usize,
     /// Highest line number, for the gutter width.
     pub max_line_number: usize,
+    /// The conflicts are a rebase's, where `Part::Ours` isn't the user's.
+    pub rebasing: bool,
 }
 
 const HIDDEN_HEADER_PREFIXES: &[&str] = &[
@@ -180,6 +206,7 @@ impl DiffDocument {
             let side = if left { row.left } else { row.right };
             match row.kind {
                 SplitKind::Code => code.extend(side.map(|i| self.source_text(i))),
+                SplitKind::Conflict => code.extend(row.left.map(|i| self.source_text(i))),
                 SplitKind::Hunk | SplitKind::Meta => other.extend(row.left.map(|l| self.lines[l].text.clone())),
                 SplitKind::Note => other.extend(side.map(|i| self.lines[i].text.clone())),
             }
@@ -225,10 +252,66 @@ impl DiffDocument {
                 hunk: None,
                 source: 0..0,
                 change: None,
+                conflict: None,
             });
         }
+        doc.mark_conflicts();
         doc.pair_lines();
         doc
+    }
+
+    /// Finds the conflicts in a combined diff by git's marker lines, and
+    /// marks what each side changed when the text before is there too.
+    fn mark_conflicts(&mut self) {
+        // The part the next lines belong to, and the lines of each so far.
+        let mut part: Option<Part> = None;
+        let mut theirs_start = 0;
+        let mut found: [Vec<usize>; 3] = Default::default();
+        for i in 0..self.lines.len() {
+            let line = &self.lines[i];
+            if !line.hunk.is_some_and(|h| self.hunks[h].header.starts_with("@@@")) {
+                part = None;
+                continue;
+            }
+            if matches!(line.kind, Kind::Hunk | Kind::Meta | Kind::Removed) {
+                continue;
+            }
+            let next = match part {
+                None => marker(&line.text, '<').map(|n| (Part::Ours, n)),
+                Some(Part::Ours) => marker(&line.text, '|').map(|_| (Part::Before, String::new())).or_else(|| marker(&line.text, '=').map(|n| (Part::Theirs, n))),
+                Some(Part::Before) => marker(&line.text, '=').map(|n| (Part::Theirs, n)),
+                Some(Part::Theirs) => {
+                    if let Some(name) = marker(&line.text, '>') {
+                        self.lines[i].conflict = Some(Conflict::End);
+                        self.lines[theirs_start].conflict = Some(Conflict::Start(Part::Theirs, name));
+                        self.mark_changes(&found);
+                        found = Default::default();
+                        part = None;
+                        continue;
+                    }
+                    None
+                }
+            };
+            if let Some((p, name)) = next {
+                if p == Part::Theirs {
+                    theirs_start = i;
+                }
+                self.lines[i].conflict = Some(Conflict::Start(p, name));
+                part = Some(p);
+            } else if let Some(p) = part {
+                self.lines[i].conflict = Some(Conflict::Line(p));
+                found[p as usize].push(i);
+            }
+        }
+    }
+
+    /// What each side changed, line by line against the text before.
+    fn mark_changes(&mut self, [ours, before, theirs]: &[Vec<usize>; 3]) {
+        for side in [ours, theirs] {
+            for (&b, &i) in before.iter().zip(side) {
+                self.lines[i].change = changed_ranges(&self.lines[b].text, &self.lines[i].text).map(|(_, now)| now);
+            }
+        }
     }
 
     /// Builds split rows and pairs each run of removed lines with the added
@@ -281,6 +364,10 @@ impl DiffDocument {
                         f!();
                     }
                     removed_run.push(i);
+                }
+                Kind::Added if matches!(self.lines[i].conflict, Some(Conflict::Start(..) | Conflict::End)) => {
+                    f!();
+                    rows.push(SplitRow { kind: SplitKind::Conflict, left: Some(i), right: None });
                 }
                 Kind::Added => added_run.push(i),
                 // "No newline at end of file" belongs to the side of the line
@@ -365,7 +452,7 @@ fn parse_into(doc: &mut DiffDocument, max_lines: usize) {
                 has_context: false,
             });
             let h = doc.hunks.len() - 1;
-            show(doc, Line { kind: Kind::Hunk, old: None, new: None, text: header, hunk: Some(h), source: 0..0, change: None });
+            show(doc, Line { kind: Kind::Hunk, old: None, new: None, text: header, hunk: Some(h), source: 0..0, change: None, conflict: None });
             start = next;
             continue;
         }
@@ -386,7 +473,7 @@ fn parse_into(doc: &mut DiffDocument, max_lines: usize) {
                 doc.hunks[h].body.end = next;
                 if first == Some(b'\\') {
                     let text = decode(&line[2.min(line.len())..]);
-                    show(doc, Line { kind: Kind::Meta, old: None, new: None, text, hunk: Some(h), source: 0..0, change: None });
+                    show(doc, Line { kind: Kind::Meta, old: None, new: None, text, hunk: Some(h), source: 0..0, change: None, conflict: None });
                     start = next;
                     continue;
                 }
@@ -402,20 +489,20 @@ fn parse_into(doc: &mut DiffDocument, max_lines: usize) {
                 let combined = sign_columns > 1;
                 if signs.contains(&b'+') {
                     doc.added += 1;
-                    show(doc, Line { kind: Kind::Added, old: None, new: Some(new_no), text: body, hunk: Some(h), source, change: None });
+                    show(doc, Line { kind: Kind::Added, old: None, new: Some(new_no), text: body, hunk: Some(h), source, change: None, conflict: None });
                     new_no += 1;
                     new_left -= 1;
                 } else if signs.contains(&b'-') {
                     doc.removed += 1;
                     let old = (!combined).then_some(old_no);
-                    show(doc, Line { kind: Kind::Removed, old, new: None, text: body, hunk: Some(h), source, change: None });
+                    show(doc, Line { kind: Kind::Removed, old, new: None, text: body, hunk: Some(h), source, change: None, conflict: None });
                     old_no += 1;
                     old_left -= 1;
                 } else {
                     // A bare empty line is a blank context line (diff.suppressBlankEmpty).
                     doc.hunks[h].has_context = true;
                     let old = (!combined).then_some(old_no);
-                    show(doc, Line { kind: Kind::Context, old, new: Some(new_no), text: body, hunk: Some(h), source, change: None });
+                    show(doc, Line { kind: Kind::Context, old, new: Some(new_no), text: body, hunk: Some(h), source, change: None, conflict: None });
                     old_no += 1;
                     new_no += 1;
                     old_left -= 1;
@@ -434,12 +521,28 @@ fn parse_into(doc: &mut DiffDocument, max_lines: usize) {
             section_start = start;
         }
         if !s.is_empty() && !HIDDEN_HEADER_PREFIXES.iter().any(|p| s.starts_with(p)) {
-            show(doc, Line { kind: Kind::Meta, old: None, new: None, text: s, hunk: None, source: 0..0, change: None });
+            show(doc, Line { kind: Kind::Meta, old: None, new: None, text: s, hunk: None, source: 0..0, change: None, conflict: None });
         }
         start = next;
     }
     doc.max_line_number = old_no.max(new_no);
     doc.raw = bytes;
+}
+
+/// What stands behind one of git's conflict markers: seven of `sign`, then
+/// the side's name. HEAD says nothing to a reader, and of a commit's ID the
+/// start is enough. (Conflicts inside the text before have longer markers.)
+fn marker(line: &str, sign: char) -> Option<String> {
+    let rest = line.strip_prefix(&*sign.to_string().repeat(7))?;
+    if !rest.is_empty() && !rest.starts_with(' ') {
+        return None;
+    }
+    let name = rest.trim();
+    Some(match name {
+        "HEAD" => String::new(),
+        id if id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) => id[..7].to_string(),
+        name => name.to_string(),
+    })
 }
 
 /// Text for display: UTF-8 when valid, otherwise Latin-1 (every byte maps to
@@ -627,6 +730,62 @@ mod tests {
         assert_eq!(code[1].old, Some(11));
         assert_eq!(code[3].new, Some(12));
         assert!(code[4].old == Some(12) && code[4].new == Some(13));
+    }
+
+    /// A conflict in f.txt, as git writes it with this merge.conflictStyle.
+    fn conflict(style: &str) -> DiffDocument {
+        let r = repo("Offer\n\nPrice: 10 €\n\nEnd\n".as_bytes(), "Offer\n\nPrice: 10 € incl. VAT\n\nEnd\n".as_bytes());
+        git(&["branch", "-M", "main"], &r.0, None);
+        git(&["checkout", "-qb", "server"], &r.0, None);
+        git(&["commit", "-qam", "server"], &r.0, None);
+        git(&["checkout", "-q", "main"], &r.0, None);
+        std::fs::write(r.0.join("f.txt"), "Offer\n\nPrice: 12 €\n\nEnd\n").unwrap();
+        git(&["commit", "-qam", "here"], &r.0, None);
+        // Fails by design, like the diff the helper lets pass.
+        let style = format!("merge.conflictStyle={style}");
+        let _ = Command::new("git").args(["-c", &style, "-c", "user.name=T", "-c", "user.email=t@x", "merge", "-q", "server"]).current_dir(&r.0).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        DiffDocument::parse(working_diff(&r.0, false))
+    }
+
+    #[test]
+    fn a_conflict_has_its_parts() {
+        use Conflict::{End, Start};
+        let parts = |d: &DiffDocument| d.lines.iter().filter_map(|l| l.conflict.clone().map(|c| (c, l.text.clone()))).collect::<Vec<_>>();
+        let line = |p, t: &str| (Conflict::Line(p), t.to_string());
+
+        let d = conflict("merge");
+        let got = parts(&d);
+        assert_eq!(got.iter().map(|g| &g.0).collect::<Vec<_>>(), [&Start(Part::Ours, String::new()), &Conflict::Line(Part::Ours), &Start(Part::Theirs, "server".into()), &Conflict::Line(Part::Theirs), &End]);
+        assert!(d.lines.iter().all(|l| l.change.is_none()));
+
+        for style in ["diff3", "zdiff3"] {
+            let d = conflict(style);
+            let got = parts(&d);
+            assert_eq!(got.len(), 7, "{style}: {got:?}");
+            assert_eq!(got[1], line(Part::Ours, "Price: 12 €"));
+            assert_eq!(got[2].0, Start(Part::Before, String::new()));
+            assert_eq!(got[3], line(Part::Before, "Price: 10 €"));
+            assert_eq!(got[5], line(Part::Theirs, "Price: 10 € incl. VAT"));
+            // What each side changed.
+            let changed = |p| d.lines.iter().find(|l| l.conflict == Some(Conflict::Line(p))).map(|l| &l.text[l.change.clone().unwrap_or(0..0)]).unwrap();
+            assert_eq!((changed(Part::Ours), changed(Part::Before), changed(Part::Theirs)), ("2", "", " incl. VAT"));
+            // Side by side, the markers go over both; a copy keeps them.
+            assert_eq!(d.split_rows.iter().filter(|r| r.kind == SplitKind::Conflict).count(), 4);
+            let all = |split| d.selection_text(split, 0..=d.row_count(split) - 1, false);
+            assert_eq!(all(true), all(false));
+            assert!(all(false).contains("\n=======\nPrice: 10 € incl. VAT\n>>>>>>> server\n"));
+        }
+    }
+
+    #[test]
+    fn only_markers_in_a_conflict_count() {
+        assert_eq!(marker("<<<<<<< HEAD", '<').as_deref(), Some(""));
+        assert_eq!(marker(">>>>>>> 0123456789abcdef0123456789abcdef01234567", '>').as_deref(), Some("0123456"));
+        assert_eq!(marker(">>>>>>> 0123456 (Fix é)", '>').as_deref(), Some("0123456 (Fix é)"));
+        assert_eq!(marker("<<<<<<<<< Temporary merge branch 1", '<'), None);
+        // A heading underlined with = in a plain diff.
+        let d = DiffDocument::parse("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1,3 @@\n+<<<<<<< a\n+Heading\n+=======\n".into());
+        assert!(d.lines.iter().all(|l| l.conflict.is_none()));
     }
 
     #[test]
