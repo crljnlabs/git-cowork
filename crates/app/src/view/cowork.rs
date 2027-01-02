@@ -297,9 +297,10 @@ impl HistoryView {
                 this.cowork.sync_error = match result {
                     Ok(true) => None,
                     Ok(false) => Some(tr("Couldn't push cowork changes: the remote kept moving. Will retry.").into()),
-                    // ssh's own text is a screenful that doesn't name the cause.
                     Err(e) if git_cowork_core::host::credentials::is_auth_failure(&e.0) => {
-                        Some(tr("The server refused the sign-in. If your SSH key is in 1Password, open and unlock it. The app tries again every minute.").into())
+                        let agent = git_cowork_core::settings::current().ssh_agent;
+                        let one_password = git_cowork_core::dirs::home().is_some_and(|h| git_cowork_core::host::ssh_key::uses_one_password(&agent, &h));
+                        Some(git_cowork_core::failure::sign_in_message(&e.0, one_password))
                     }
                     Err(e) => Some(e.0),
                 };

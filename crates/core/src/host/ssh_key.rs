@@ -92,6 +92,16 @@ pub fn agent_socket(setting: &str, home: &std::path::Path) -> Option<String> {
     }
 }
 
+/// Whether ssh gets its keys from 1Password: by the setting here, or with
+/// that left to the system, by the socket it uses or ssh's own config.
+pub fn uses_one_password(setting: &str, home: &std::path::Path) -> bool {
+    let named = |s: &str| s.to_lowercase().contains("1password");
+    match setting.trim() {
+        "" => std::env::var("SSH_AUTH_SOCK").is_ok_and(|s| named(&s)) || std::fs::read_to_string(home.join(".ssh/config")).is_ok_and(|s| named(&s)),
+        s => named(s),
+    }
+}
+
 /// A public key as `ssh-add -L` and `.pub` files have it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicKey {

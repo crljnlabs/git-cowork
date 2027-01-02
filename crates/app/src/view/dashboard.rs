@@ -14,7 +14,7 @@ use git_cowork_core::tab_groups::Color;
 use git_cowork_core::workspace::{self as ws, WorktreeInfo};
 use git_cowork_core::{dirs, identity, settings};
 
-use super::pickers::{remove_recent, visible_recents};
+use super::pickers::{remember_repo, remove_recent, visible_recents};
 use super::sheets::{field, push_button};
 use super::{icon, text};
 use crate::theme::{self, Palette, alpha};
@@ -44,6 +44,38 @@ struct Group {
 enum Row {
     Group(usize),
     Repo(usize, usize),
+}
+
+/// A repository lifted off its row, to drop on another workspace.
+#[derive(Clone)]
+struct DraggedProject {
+    path: String,
+    /// The workspace it is in ("": none).
+    from: String,
+    dark: bool,
+    /// Where on the row it was taken: the card hangs at the pointer.
+    at: Point<Pixels>,
+}
+
+impl Render for DraggedProject {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = if self.dark { Palette::dark() } else { Palette::light() };
+        div().pl((self.at.x - px(14.)).max(px(0.))).pt((self.at.y - px(14.)).max(px(0.))).font_family(theme::FONT).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .bg(p.content)
+                .border_1()
+                .border_color(p.separator)
+                .shadow_lg()
+                .child(icon("book", 14., p.secondary))
+                .child(text(name_of(&self.path).to_string(), 13., p.text).font_weight(FontWeight::MEDIUM)),
+        )
+    }
 }
 
 actions!(dashboard, [NextGroup, PreviousGroup]);
@@ -123,6 +155,8 @@ pub struct Dashboard {
     /// Delete Workspace… waiting for its answer: the id and the name.
     ask_delete: Option<(String, String)>,
     note: Option<String>,
+    /// While a repository is dragged: its path, and the group it is over.
+    drag: Option<(String, usize)>,
     scroll: ScrollHandle,
     _task: Option<Task<()>>,
     _sub: Subscription,
@@ -154,6 +188,7 @@ impl Dashboard {
             menu: None,
             ask_delete: None,
             note: None,
+            drag: None,
             scroll: ScrollHandle::new(),
             _task: None,
             _sub: sub,
@@ -240,7 +275,7 @@ impl Dashboard {
                 None if on => p.content,
                 _ => p.text,
             };
-            div()
+            let tab = div()
                 .id(("project-tab", i))
                 .flex()
                 .items_center()
@@ -267,7 +302,8 @@ impl Dashboard {
                         this.menu = Some((Row::Group(i - 1), ev.position));
                         cx.notify();
                     }))
-                })
+                });
+            if i == 0 { tab } else { self.takes_projects(tab, i - 1, p, cx) }
         }));
         // The picked one has no header below: its email and menu are here.
         div().flex().items_center().gap(px(8.)).pr(px(8.)).child(tabs).children(picked.filter(|g| !self.groups[*g].id.is_empty()).map(|g| {
@@ -340,10 +376,11 @@ impl Dashboard {
 
     /// Changes the saved workspaces and shows them everywhere.
     fn change<T>(&mut self, f: impl FnOnce(&mut Vec<ws::Workspace>) -> T, cx: &mut Context<Self>) -> Option<T> {
-        match ws::update(f) {
-            Ok(v) => {
+        match super::workspace::save_workspaces(f, cx) {
+            Ok((v, follow)) => {
                 self.reload(cx);
                 cx.emit(DashboardEvent::WorkspacesChanged);
+                self.note_kept(follow, cx);
                 Some(v)
             }
             Err(e) => {
@@ -366,17 +403,65 @@ impl Dashboard {
             cx,
         );
         let Some(Some(w)) = added else { return };
+        let own = cx.background_executor().spawn(async move { identity::welcome(&w, &[repo]) });
+        self.note_kept(own, cx);
+    }
+
+    /// Says which repositories kept a name, email or account of their own.
+    fn note_kept(&mut self, own: Task<Vec<String>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let own = cx.background_executor().spawn(async move { identity::welcome(&w, &[repo]) }).await;
+            let text = kept_note(&own.await)?;
             this.update(cx, |this, cx| {
-                if let Some(text) = kept_note(&own) {
-                    this.note = Some(text);
-                    cx.notify();
-                }
+                this.note = Some(text);
+                cx.notify();
             })
-            .ok();
+            .ok()
         })
         .detach();
+    }
+
+    /// Dropped on a group: into that workspace and out of the one it was
+    /// in; on those without one, only out of it.
+    fn move_to(&mut self, g: usize, d: &DraggedProject, cx: &mut Context<Self>) {
+        self.drag = None;
+        cx.notify();
+        let Some(to) = self.groups.get(g).map(|g| g.id.clone()).filter(|to| *to != d.from) else { return };
+        let (from, path) = (d.from.clone(), d.path.clone());
+        if from.is_empty() {
+            return self.add_to(to, path, cx);
+        }
+        if to.is_empty() {
+            // Or it would be nowhere on this page.
+            remember_repo(Path::new(&path));
+        }
+        self.change(
+            |all| {
+                for w in all.iter_mut() {
+                    if w.id == from {
+                        w.remove(&path);
+                    } else if w.id == to {
+                        w.add(std::slice::from_ref(&path));
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Takes a repository dragged onto this element into group `g`, and
+    /// marks the group while it is over it.
+    fn takes_projects(&self, el: Stateful<Div>, g: usize, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let over = cx.has_active_drag() && self.drag.as_ref().is_some_and(|(_, over)| *over == g);
+        let tint = if self.groups[g].id.is_empty() { p.hover } else { alpha(theme::tab_group(self.groups[g].color), 0.22) };
+        el.when(over, |d| d.bg(tint))
+            .on_drag_move::<DraggedProject>(cx.listener(move |this, e: &DragMoveEvent<DraggedProject>, _, cx| {
+                let now = (e.drag(cx).path.clone(), g);
+                if e.bounds.contains(&e.event.position) && this.drag.as_ref() != Some(&now) {
+                    this.drag = Some(now);
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(move |this, d: &DraggedProject, _, cx| this.move_to(g, d, cx)))
     }
 
     fn menu_card(&self, row: Row, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -452,7 +537,7 @@ impl Dashboard {
     }
 
     /// WorkspaceActions.confirmDelete, asked here.
-    fn delete_card(&self, name: &str, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn delete_card(&self, id: &str, name: &str, p: &Palette, cx: &mut Context<Self>) -> Div {
         div()
             .w(px(320.))
             .flex()
@@ -466,7 +551,7 @@ impl Dashboard {
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(text(trf("Delete the workspace %@?", &[&name]), 13., p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(text(tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs."), 11., p.secondary).line_height(px(15.)))
+            .child(text(super::workspace::deletes_what(id), 11., p.secondary).line_height(px(15.)))
             .child(
                 div()
                     .flex()
@@ -504,8 +589,8 @@ impl Dashboard {
         let base = if let Some((row, at)) = self.menu {
             base.child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(self.menu_card(row, p, cx)))
         } else {
-            let (_, name) = self.ask_delete.clone()?;
-            base.flex().items_center().justify_center().bg(alpha(theme::rgb(0., 0., 0.), 0.25)).child(self.delete_card(&name, p, cx))
+            let (id, name) = self.ask_delete.clone()?;
+            base.flex().items_center().justify_center().bg(alpha(theme::rgb(0., 0., 0.), 0.25)).child(self.delete_card(&id, &name, p, cx))
         };
         Some(deferred(anchored().position(point(px(0.), px(0.))).child(base)).with_priority(3).into_any_element())
     }
@@ -513,7 +598,7 @@ impl Dashboard {
     fn header(&self, ix: usize, g: usize, open: bool, selected: bool, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let group = &self.groups[g];
         let is_workspace = !group.id.is_empty();
-        div()
+        let header = div()
             .id(("project-group", ix))
             .flex()
             .flex_none()
@@ -539,7 +624,8 @@ impl Dashboard {
                     cx.notify();
                 }))
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(g, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(g, cx)));
+        self.takes_projects(header, g, p, cx)
     }
 
     fn repo(&self, ix: usize, g: usize, r: usize, selected: bool, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -548,7 +634,9 @@ impl Dashboard {
         let info = self.status.get(&path);
         let folder = Path::new(&path).parent().map(|d| dirs::tilde(&d.to_string_lossy())).unwrap_or_default();
         let open = path.clone();
-        div()
+        let lifted = cx.has_active_drag() && self.drag.as_ref().is_some_and(|(d, _)| *d == path);
+        let drag = DraggedProject { path: path.clone(), from: self.groups[g].id.clone(), dark: p.dark, at: Point::default() };
+        let row = div()
             .id(("project", ix))
             .flex()
             .flex_none()
@@ -574,11 +662,14 @@ impl Dashboard {
             .children(info.filter(|i| i.conflicts > 0 && i.in_progress.is_none()).map(|i| super::in_progress_chip(SharedString::from(format!("project-conflict-{ix}")), tr("Conflict").into(), if i.conflicts == 1 { tr("1 file with a conflict").into() } else { trf("%lld files with conflicts", &[&i.conflicts]) }, i.conflicts, p)))
             .children(info.and_then(|i| super::workspace::branch_badge(ix, i, false, p)).map(|b| b.max_w(px(180.))))
             .children(info.map(|i| super::workspace::badges(ix, i, None, p)))
+            .when(lifted, |d| d.opacity(0.4))
             .on_click(cx.listener(move |this, _, _, cx| this.open(open.clone(), cx)))
+            .on_drag(drag, |d: &DraggedProject, at, _, cx| cx.new(|_| DraggedProject { at, ..d.clone() }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 this.menu = Some((Row::Repo(g, r), ev.position));
                 cx.notify();
-            }))
+            }));
+        self.takes_projects(row, g, p, cx)
     }
 }
 

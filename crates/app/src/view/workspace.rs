@@ -104,10 +104,17 @@ impl WorkspaceState {
     /// Changes the saved workspace (read again first) and shows the result.
     pub fn update(&mut self, change: impl FnOnce(&mut Workspace), cx: &mut Context<Self>) {
         let id = self.id.clone();
-        let saved = ws::update(|all| {
-            let w = all.iter_mut().find(|w| w.id == id)?;
-            change(w);
-            Some(w.clone())
+        let saved = save_workspaces(
+            |all| {
+                let w = all.iter_mut().find(|w| w.id == id)?;
+                change(w);
+                Some(w.clone())
+            },
+            cx,
+        )
+        .map(|(w, follow)| {
+            follow.detach();
+            w
         });
         let before = self.workspace.as_ref().map(|w| w.repos.clone());
         match saved {
@@ -252,6 +259,27 @@ fn symbol(kind: Kind) -> &'static str {
 
 fn tilde(path: &str) -> String {
     git_cowork_core::dirs::tilde(path)
+}
+
+/// Saves a change to the workspaces. Repositories that leave one by it stop
+/// committing and signing in as it says (`identity::follow`), in the
+/// background: the task has those that kept something of their own.
+pub(super) fn save_workspaces<T>(change: impl FnOnce(&mut Vec<Workspace>) -> T, cx: &mut App) -> std::io::Result<(T, Task<Vec<String>>)> {
+    let (value, old, new) = ws::update(|all| {
+        let old = all.clone();
+        let value = change(all);
+        (value, old, all.clone())
+    })?;
+    let left = git_cowork_core::identity::left(&old, &new);
+    let follow = if left.is_empty() { Task::ready(vec![]) } else { cx.background_executor().spawn(async move { git_cowork_core::identity::follow(&left, &old, &new) }) };
+    Ok((value, follow))
+}
+
+/// What deleting a workspace does, for the question before it.
+pub(super) fn deletes_what(id: &str) -> String {
+    let list = tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.");
+    let gives = ws::load().iter().any(|w| w.id == id && !git_cowork_core::identity::wanted(w).is_empty());
+    if gives { format!("{list} {}", tr("The name, email and accounts it gave them go too.")) } else { list.into() }
 }
 
 impl HistoryView {
@@ -441,11 +469,12 @@ impl HistoryView {
     pub(super) fn confirm_delete_workspace(&mut self, id: String, name: String, cx: &mut Context<Self>) {
         self.ask(
             trf("Delete the workspace %@?", &[&name]),
-            tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.").into(),
+            deletes_what(&id),
             tr("Delete Workspace"),
             move |this, _, cx| {
-                if let Err(e) = ws::update(|all| all.retain(|w| w.id != id)) {
-                    this.inform(tr("Couldn't delete the workspace").into(), e.to_string(), cx);
+                match save_workspaces(|all| all.retain(|w| w.id != id), cx) {
+                    Ok(((), follow)) => follow.detach(),
+                    Err(e) => this.inform(tr("Couldn't delete the workspace").into(), e.to_string(), cx),
                 }
                 if let Some(state) = &this.workspace {
                     state.update(cx, |s, cx| s.reload(cx));

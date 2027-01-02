@@ -80,6 +80,40 @@ pub fn welcome(w: &Workspace, repos: &[String]) -> Vec<String> {
     repos.iter().filter(|r| clashes(r)).cloned().collect()
 }
 
+/// What the workspaces `all` give this repository, the first of them first.
+fn given(repo: &str, all: &[Workspace]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for (key, value) in all.iter().filter(|w| w.repos.iter().any(|r| r == repo)).flat_map(wanted) {
+        if !out.iter().any(|(k, _)| *k == key) {
+            out.push((key, value));
+        }
+    }
+    out
+}
+
+/// The repositories that left a workspace between `old` and `new`: taken
+/// out, moved to another one, or the workspace is deleted.
+pub fn left(old: &[Workspace], new: &[Workspace]) -> Vec<String> {
+    let still = |w: &Workspace, r: &String| new.iter().any(|n| n.id == w.id && n.repos.contains(r));
+    let mut out: Vec<String> = old.iter().flat_map(|w| w.repos.iter().filter(move |r| !still(w, r))).cloned().collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Takes back what a workspace gave those that `left` it, or replaces it
+/// with what the one they are in now gives. Otherwise they would go on
+/// committing under a customer's name. Returns the ones that keep something
+/// of their own, or couldn't be written.
+pub fn follow(repos: &[String], old: &[Workspace], new: &[Workspace]) -> Vec<String> {
+    let clashes = |r: &String| {
+        let (before, after) = (given(r, old), given(r, new));
+        let clash = !conflicts(r, &after, &before).is_empty();
+        apply(r, &after, &before, false).is_err() || clash
+    };
+    repos.iter().filter(|r| clashes(r)).cloned().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +167,26 @@ mod tests {
         assert_eq!(local(&r, EMAIL).as_deref(), Some("new@work.example"));
         assert_eq!(local(&r, NAME).as_deref(), Some("By Hand"));
         assert_eq!(local(&r, "cowork.git.example.com.account"), None);
+    }
+
+    /// A customer's email must not stay behind when its workspace goes.
+    #[test]
+    fn leaving_a_workspace_takes_its_identity_back() {
+        let t = TempDir::new("identity");
+        let (a, b, c) = (repo(&t, "a"), repo(&t, "b"), repo(&t, "c"));
+        let customer = Workspace { id: "1".into(), repos: vec![a.clone(), b.clone(), c.clone()], ..work() };
+        let other = Workspace { id: "2".into(), user_email: "me@other.example".into(), ..Default::default() };
+        welcome(&customer, &customer.repos);
+        run::execute(Path::new(&c), &["config", EMAIL, "by@hand.example"], None);
+        let old = [customer.clone(), other.clone()];
+        // a goes, b moves, and then the workspace is deleted.
+        let new = [Workspace { repos: vec![c.clone()], ..customer }, Workspace { repos: vec![b.clone()], ..other }];
+        assert_eq!(left(&old, &new), [a.clone(), b.clone()]);
+        assert!(follow(&left(&old, &new), &old, &new).is_empty());
+        assert_eq!((local(&a, NAME), local(&a, EMAIL), local(&a, "cowork.git.example.com.account")), (None, None, None));
+        assert_eq!((local(&b, NAME), local(&b, EMAIL).as_deref()), (None, Some("me@other.example")));
+        assert_eq!(left(&new, &new[1..]), [c.clone()]);
+        follow(std::slice::from_ref(&c), &new, &new[1..]);
+        assert_eq!((local(&c, NAME), local(&c, EMAIL).as_deref()), (None, Some("by@hand.example")));
     }
 }
