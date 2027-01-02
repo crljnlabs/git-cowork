@@ -93,11 +93,13 @@ impl WorktreeRemoval {
             if seen.contains(&canonical(&repo)) {
                 continue;
             }
-            // --bare: its core.worktree may name a folder that is gone (the
-            // branch no longer has the submodule), and git would stop at it
-            // ("cannot chdir"); counting commits needs no files.
-            let git_dir_arg = format!("--git-dir={}", repo.display());
-            let args: Vec<&str> = [git_dir_arg.as_str(), "--bare"].into_iter().chain(ONLY_HERE).collect();
+            // --work-tree: its core.worktree may name a folder that is gone
+            // (the branch no longer has the submodule), and git would stop at
+            // it ("cannot chdir"). --bare doesn't keep older gits (2.54, the
+            // one of Xcode) from going there. Counting commits needs no
+            // files, so any folder will do.
+            let (git_dir_arg, work_tree_arg) = (format!("--git-dir={}", repo.display()), format!("--work-tree={}", repo.display()));
+            let args: Vec<&str> = [git_dir_arg.as_str(), work_tree_arg.as_str()].into_iter().chain(ONLY_HERE).collect();
             let n: usize = line(path, &args)?.parse().ok()?;
             if n > 0 {
                 let name = repo.strip_prefix(&modules).unwrap_or(&repo);
