@@ -253,7 +253,7 @@ impl WorkspaceSheet {
             }
             body = body.child(div().flex().flex_col().gap(px(5.)).child(text(trf("Account on %@", &[&host]), 11., p.secondary).font_weight(FontWeight::MEDIUM)).child(pills));
         }
-        body.child(text(tr("Goes into your git config as an exception for these repositories, also for those you add later. Empty: as everywhere else. More under Settings > Git."), 11., p.secondary).line_height(px(14.)))
+        body.child(text(tr("Saved in your git config as an exception for these repositories and for those you add later. Fields left empty use the general settings. More under Settings > Git."), 11., p.secondary).line_height(px(14.)))
     }
 
     fn question(&self, own: &[String], p: &Palette) -> Div {

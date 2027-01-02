@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use git_cowork_core::exceptions::{self, Exception, Who};
-use git_cowork_core::git_config::{AUTO_STASH, COMMIT_SIGN, DEFAULT_BRANCH, DIFF_TOOL, EDITOR, EMAIL, FETCH_PRUNE, MERGE_TOOL, NAME, PULL_REBASE, PUSH_AUTO_SETUP_REMOTE, SIGNING_FORMAT, SIGNING_KEY, TAG_SIGN, USE_CONFIG_ONLY};
+use git_cowork_core::git_config::{COMMIT_SIGN, DEFAULT_BRANCH, DIFF_TOOL, EDITOR, EMAIL, LINE_ENDINGS, MERGE_TOOL, NAME, PULL_REBASE, REUSE_SOLVED, REUSE_STAGES, SAME_LINE_ENDINGS, SIGNING_FORMAT, SIGNING_KEY, TAG_SIGN, USE_CONFIG_ONLY};
+use git_cowork_core::signing::{self, Kind, SigningKey};
 use git_cowork_core::tab_groups::Color;
 use git_cowork_core::workspace as ws;
 
@@ -17,6 +18,10 @@ use super::super::{icon, task_panel};
 use super::*;
 
 const LFS: &str = "filter.lfs.clean";
+
+/// The key picker in the exception sheet, as `GitPage::menu` and `typing`
+/// name it; the page's own is SIGNING_KEY.
+const SHEET_KEY: &str = "exception-key";
 
 /// Editors that can wait for a commit message, and how git starts them.
 const GIT_EDITORS: &[(&str, &str)] = &[
@@ -49,9 +54,14 @@ pub(super) struct GitPage {
     /// git asks every tool whether it is there, which takes seconds.
     found: Found,
     looking: bool,
+    /// The keys to sign with here; None until they were looked up.
+    keys: Option<Vec<SigningKey>>,
+    asking_keys: bool,
     /// The field whose suggestions are open.
     menu: Option<&'static str>,
-    /// "Everything in it" is open.
+    /// The key picker where "Other…" was chosen: a text field for now.
+    typing: Option<&'static str>,
+    /// "Everything in your git config" is open.
     everything: bool,
     setting_up: bool,
     pub(super) sheet: Option<ExceptionSheet>,
@@ -66,6 +76,8 @@ struct Found {
     diff: Vec<String>,
     merge: Vec<String>,
     lfs: bool,
+    /// Set for the whole computer, as Git for Windows does.
+    line_endings: bool,
 }
 
 /// Add Exception, or one being edited.
@@ -115,11 +127,11 @@ impl GitPage {
             error = Some(e);
             vec![]
         });
-        let hints = [(NAME, ""), (EMAIL, ""), (SIGNING_KEY, tr("GPG key ID, or an SSH key")), (DEFAULT_BRANCH, "master"), (EDITOR, "vi"), (DIFF_TOOL, ""), (MERGE_TOOL, "")];
+        let hints = [(NAME, ""), (EMAIL, ""), (SIGNING_KEY, tr("GPG key ID, or an SSH key")), (DEFAULT_BRANCH, "main"), (EDITOR, "vi"), (DIFF_TOOL, ""), (MERGE_TOOL, "")];
         let fields = hints.map(|(key, hint)| (key, cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(config.text(key).to_string())))).to_vec();
         let ignore_file = read_ignore(&config);
         let ignore = cx.new(|cx| TextareaState::new(window, cx).placeholder(".DS_Store").rows(4).default_value(ignore_file.as_ref().map(|(_, t)| t.clone()).unwrap_or_default()));
-        Self { config, exceptions, workspaces: names(), fields, ignore, ignore_file, found: Found::default(), looking: false, menu: None, everything: false, setting_up: false, sheet: None, error, kept: None }
+        Self { config, exceptions, workspaces: names(), fields, ignore, ignore_file, found: Found::default(), looking: false, keys: None, asking_keys: false, menu: None, typing: None, everything: false, setting_up: false, sheet: None, error, kept: None }
     }
 
     pub(super) fn subscribe(&self, window: &mut Window, cx: &mut Context<SettingsView>) -> Vec<Subscription> {
@@ -132,6 +144,10 @@ impl GitPage {
                     if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let v = st.read(cx).value().trim().to_string();
                         this.save_git_text(key, v, cx);
+                        if this.git.typing == Some(key) {
+                            this.git.typing = None;
+                            cx.notify();
+                        }
                     }
                 })
             })
@@ -156,7 +172,7 @@ impl GitPage {
     /// Under an empty Name, Email or Signing key: where there is one.
     fn hint(&self) -> Option<&'static str> {
         let only = |key: &str| self.config.text(key).is_empty() && self.exceptions.iter().any(|e| !e.values.text(key).is_empty());
-        [NAME, EMAIL, SIGNING_KEY].into_iter().any(only).then(|| tr("What is empty here is set in the exceptions below."))
+        [NAME, EMAIL, SIGNING_KEY].into_iter().any(only).then(|| tr("Fields left empty here are set by the exceptions below."))
     }
 
     /// Who an exception is for, as shown.
@@ -184,7 +200,7 @@ fn summary(values: &git_config::Config) -> String {
         _ => out.push(format!("{name}{email}")),
     }
     if values.get(SIGNING_KEY).is_some() {
-        out.push(trf("Key %@", &[&short(values.text(SIGNING_KEY))]));
+        out.push(tr("Own signing key").into());
     }
     match choice(values, COMMIT_SIGN, true) {
         1 => out.push(tr("Signed").into()),
@@ -242,8 +258,11 @@ impl SettingsView {
     /// The page's cards.
     pub(super) fn git_page(&mut self, f: &Form, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         self.look_for_tools(cx);
+        if self.git.keys.is_none() {
+            self.look_for_keys(cx);
+        }
         let g = &self.git;
-        let intro = div().px(px(10.)).pb(px(12.)).child(text(tr("For every repository on this computer, unless one sets its own. git-cowork saves it with git config --global, as the terminal would."), 11., p.secondary).line_height(px(14.)));
+        let intro = div().px(px(10.)).pb(px(12.)).child(text(tr("These settings apply to every repository on this computer, also in the terminal. A repository with a setting of its own keeps it."), 11., p.secondary).line_height(px(14.)));
         let error = g.error.clone().map(|e| div().px(px(10.)).pb(px(10.)).child(text(e, 11., p.deleted).line_height(px(14.))));
         let input = |key: &str| div().w(px(260.)).children(g.fields.iter().find(|(k, _)| *k == key).map(|(_, st)| field(st, p)));
         let toggles = |card: Div, list: &[(&'static str, &'static str)], cx: &mut Context<Self>| {
@@ -254,36 +273,56 @@ impl SettingsView {
         };
         let who = card(f).child(row(tr("Name"), input(NAME), p)).child(separator(f)).child(row(tr("Email"), input(EMAIL), p));
         let who = toggles(who, &[(USE_CONFIG_ONLY, tr("Don't commit without an email"))], cx)
-            .child(note(tr("Where none is set, git refuses to commit instead of making one up from this computer's name."), p))
+            .child(note(tr("If no email is set, git refuses to commit. Otherwise it would make one up from the name of this computer."), p))
             .child(separator(f))
-            .child(row(tr("Signing key"), input(SIGNING_KEY), p));
+            .child(row(tr("Signing key"), self.key_choice(false, p, cx), p))
+            .children(self.key_problem(g.config.text(SIGNING_KEY)).map(|t| note_line(t.into(), p.readable_tint(p.modified)).pt(px(0.))))
+            .child(note(tr("A signature shows that a commit really comes from you. GitHub and GitLab mark it as Verified once you have added the key to your account there."), p));
         let who = toggles(who, &[(COMMIT_SIGN, tr("Sign commits")), (TAG_SIGN, tr("Sign tags"))], cx).children(g.hint().map(|h| div().child(separator(f)).child(note(h, p))));
 
+        let solved = g.config.on(REUSE_SOLVED);
         let pull = picker("git-pull", &[tr("Ask"), "Merge", "Rebase"], choice(&g.config, PULL_REBASE, false), f, p, cx, |this, i, cx| this.write_git(PULL_REBASE, ["", "false", "true"][i], cx));
         let syncing = card(f)
             .child(row(tr("Default branch"), input(DEFAULT_BRANCH), p))
-            .child(note(tr("What the first branch of a new repository is called."), p))
+            .child(note(tr("The first branch of a new repository gets this name. If the field is empty, git-cowork uses main."), p))
             .child(separator(f))
             .child(row(tr("When pulling"), pull, p))
-            .child(note(tr("When you and the server both have new commits."), p));
-        let syncing = toggles(
-            syncing,
-            &[(PUSH_AUTO_SETUP_REMOTE, tr("Link the branch on the first push")), (FETCH_PRUNE, tr("Remove deleted remote branches on fetch")), (AUTO_STASH, tr("Stash changes during a rebase"))],
-            cx,
-        )
-        .child(note(tr("git-cowork always does these three. The switches make git in the terminal and other programs do them too."), p));
+            .child(note(tr("What git does when both you and the server have new commits."), p))
+            .child(separator(f))
+            .child(row(
+                tr("Remember how conflicts were solved"),
+                switch_look(REUSE_SOLVED, solved, f, p).on_click(cx.listener(move |this, _, _, cx| {
+                    // Staged as well: else a file without a conflict in it
+                    // would still be listed as conflicted.
+                    this.write_git(REUSE_STAGES, if solved { "" } else { "true" }, cx);
+                    this.write_git(REUSE_SOLVED, if solved { "false" } else { "true" }, cx);
+                })),
+                p,
+            ))
+            .child(note(tr("If the same conflict comes up again, git solves it the way you did before. It still stops, so you can check the result."), p));
 
         let tools = card(f)
+            .child(note(tr("git-cowork doesn't use these three settings itself. They apply when you run git in the terminal or in another program."), p))
+            .child(separator(f))
             .child(row(tr("Editor"), self.git_choice(EDITOR, &g.found.editors, p, cx), p))
-            .child(note(tr("Opens in the terminal when git needs a text, such as a commit message."), p))
+            .child(note(tr("Opens when git needs a text from you, such as a commit message."), p))
             .child(separator(f))
             .child(row(tr("Diff tool"), self.git_choice(DIFF_TOOL, &g.found.diff, p, cx), p))
+            .child(note(tr("Shows the differences between two versions when you run git difftool."), p))
             .child(separator(f))
             .child(row(tr("Merge tool"), self.git_choice(MERGE_TOOL, &g.found.merge, p, cx), p))
-            .child(note(if g.looking { tr("Looking for the tools installed here…") } else { tr("For git difftool and git mergetool. The arrows list those installed here.") }, p));
+            .child(note(tr("Helps you solve conflicts when you run git mergetool."), p))
+            .when(g.looking, |d| d.child(separator(f)).child(note(tr("Looking for installed programs…"), p)));
 
         let focused = g.ignore.focus_handle(cx).is_focused(window);
-        let files = card(f).child(row("Git LFS", self.lfs(p, cx), p)).child(note(tr("Keeps large files outside the history, in repositories that use it."), p)).children(g.ignore_file.as_ref().map(|(path, _)| {
+        let same = if g.config.get(LINE_ENDINGS).is_some() { g.config.on(LINE_ENDINGS) } else { g.found.line_endings };
+        let endings = switch_look(LINE_ENDINGS, same, f, p).on_click(cx.listener(move |this, _, _, cx| this.write_git(LINE_ENDINGS, if same { "false" } else { SAME_LINE_ENDINGS }, cx)));
+        let files = card(f)
+            .child(row(tr("Same line endings for everyone"), endings, p))
+            .child(note(tr("Windows ends the lines of a file differently from macOS and Linux. A whole file can then show up as changed. With this setting, git stores all text files with the same line endings."), p))
+            .child(separator(f))
+            .child(row("Git LFS", self.lfs(p, cx), p))
+            .child(note(tr("Stores large files separately, so that a repository stays small. Only repositories that use Git LFS are affected."), p)).children(g.ignore_file.as_ref().map(|(path, _)| {
             div()
                 .flex()
                 .flex_col()
@@ -294,10 +333,10 @@ impl SettingsView {
         }));
 
         let mut page = vec![div().child(intro).children(error).child(section(tr("Name and signing"), who, p).pt(px(0.)))];
-        page.push(section(tr("Branches and syncing"), syncing, p));
-        page.push(section(tr("Editor and tools"), tools, p));
+        page.push(section(tr("Branches and conflicts"), syncing, p));
         page.push(section(tr("Files"), files, p));
         page.push(section(tr("Exceptions"), self.exceptions_card(f, p, cx), p));
+        page.push(section(tr("Only for the terminal"), tools, p));
         page.push(self.everything(f, p, cx));
         page
     }
@@ -362,6 +401,121 @@ impl SettingsView {
         })
     }
 
+    /// Why git can't sign with this key, if so.
+    fn key_problem(&self, value: &str) -> Option<&'static str> {
+        let keys = self.git.keys.as_ref().filter(|_| !value.trim().is_empty())?;
+        match signing::find(keys, value) {
+            None => Some(tr("This key isn't on this computer, so git can't sign with it.")),
+            Some(k) if !k.usable => Some(tr("This key has expired or can't sign. Choose another one.")),
+            Some(_) => None,
+        }
+    }
+
+    /// The signing key, picked by whose it is: on the page, or in the
+    /// exception sheet, where it is saved with the rest.
+    fn key_choice(&self, sheet: bool, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let g = &self.git;
+        let id = if sheet { SHEET_KEY } else { SIGNING_KEY };
+        let state = if sheet { g.sheet.as_ref().map(|s| &s.fields[2].1) } else { g.fields.iter().find(|(k, _)| *k == SIGNING_KEY).map(|(_, st)| st) };
+        let Some(state) = state.cloned() else { return div() };
+        let current = state.read(cx).value().trim().to_string();
+        let keys = g.keys.as_deref().unwrap_or_default();
+        let none = if sheet { tr("As usual") } else { tr("Automatic") };
+        let (open, typing) = (g.menu == Some(id), g.typing == Some(id));
+        let shown = match signing::find(keys, &current) {
+            _ if current.is_empty() => none.to_string(),
+            Some(k) => k.name.clone(),
+            None => short(&current),
+        };
+        let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.git.menu = if this.git.menu == Some(id) { None } else { Some(id) };
+            cx.notify();
+        });
+        let arrows = div().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).when(open, |d| d.bg(p.hover)).child(icon("chevrons-up-down", 12., p.secondary));
+        let frame = field_frame(p).h(px(24.)).pl(px(7.)).pr(px(2.)).text_size(px(13.)).text_color(p.text);
+        let frame = if typing {
+            frame.child(div().flex_1().min_w_0().child(Input::new(&state))).child(arrows.id(id).cursor_pointer().hover(|s| s.bg(p.hover)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(toggle)).into_any_element()
+        } else {
+            frame
+                .id(id)
+                .cursor_pointer()
+                .child(div().flex_1().min_w_0().child(text(shown, 13., if current.is_empty() { p.secondary } else { p.text }).truncate()))
+                .child(arrows)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(toggle)
+                .into_any_element()
+        };
+        let whole = div().w(px(260.)).relative().child(frame);
+        if !open {
+            return whole;
+        }
+        let mut list = div().flex().flex_col().w(px(340.)).p(px(5.)).rounded(px(8.)).bg(p.menu).border_1().border_color(p.separator).shadow_lg().font_family(theme::FONT).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let item = |i: usize, name: String, sub: Option<String>, on: bool| {
+            let bright = |s: StyleRefinement| s.text_color(white(1., 1.));
+            div()
+                .id(("key-pick", i))
+                .group("key-pick")
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .py(px(3.))
+                .pl(px(4.))
+                .pr(px(10.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(p.accent))
+                .child(div().flex_none().w(px(14.)).flex().justify_center().when(on, |d| d.child(icon("check", 11., p.text).group_hover("key-pick", bright))))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(text(name, 13., p.text).truncate().group_hover("key-pick", bright))
+                        .children(sub.map(|s| text(s, 11., p.secondary).truncate().group_hover("key-pick", bright))),
+                )
+        };
+        let picks = |row: Stateful<Div>, value: String, cx: &mut Context<Self>| {
+            let state = state.clone();
+            row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                (this.git.menu, this.git.typing) = (None, None);
+                state.update(cx, |s, cx| s.set_value(&value, window, cx));
+                if !sheet {
+                    this.save_git_text(SIGNING_KEY, value.clone(), cx);
+                }
+                cx.notify();
+            }))
+        };
+        let first = (!sheet).then(|| tr("The GPG key with your email").to_string());
+        list = list.child(picks(item(0, none.to_string(), first, current.is_empty()), String::new(), cx));
+        let chosen = signing::find(keys, &current).map(|k| k.value.clone());
+        for (i, k) in keys.iter().enumerate().filter(|(_, k)| k.usable || chosen.as_ref() == Some(&k.value)) {
+            let on = chosen.as_ref() == Some(&k.value);
+            let sub = match (k.kind, k.expires) {
+                (Kind::Gpg, Some(t)) => trf("GPG key %@, valid until %@", &[&k.detail, &task_panel::day_unix(t)]),
+                (Kind::Gpg, None) => trf("GPG key %@", &[&k.detail]),
+                (Kind::Ssh, _) if k.detail.is_empty() => tr("SSH key").to_string(),
+                (Kind::Ssh, _) => trf("SSH key %@", &[&k.detail]),
+            };
+            // The one chosen stays written as it is.
+            let value = if on { current.clone() } else { k.value.clone() };
+            list = list.child(picks(item(i + 1, k.name.clone(), Some(sub), on), value, cx));
+        }
+        if !keys.iter().any(|k| k.usable) {
+            let none = if g.keys.is_none() { tr("Looking for keys…") } else { tr("No key for signing was found on this computer.") };
+            list = list.child(div().pl(px(22.)).pr(px(10.)).py(px(4.)).child(text(none, 11., p.secondary)));
+        }
+        list = list.child(div().mx(px(10.)).my(px(4.)).h(px(1.)).bg(p.separator)).child(item(keys.len() + 1, tr("Other…").into(), None, false).on_click({
+            let state = state.clone();
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                (this.git.menu, this.git.typing) = (None, Some(id));
+                state.update(cx, |s, cx| s.focus(window, cx));
+                cx.notify();
+            })
+        }));
+        whole.child(deferred(div().absolute().top(px(28.)).right_0().child(list)).with_priority(2))
+    }
+
     /// Git LFS: set up, or a button for the next step.
     fn lfs(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let g = &self.git;
@@ -408,7 +562,7 @@ impl SettingsView {
             };
             let sub = match &e.error {
                 Some(e) => e.clone(),
-                None if !e.editable() => trf("Yours, in %@. git-cowork leaves it alone.", &[&shown_path(&e.file)]),
+                None if !e.editable() => trf("Your own rule in %@. git-cowork doesn't change it.", &[&shown_path(&e.file)]),
                 None => summary(&e.values),
             };
             let button = if e.editable() {
@@ -441,7 +595,7 @@ impl SettingsView {
                 .gap(px(12.))
                 .px(px(10.))
                 .py(px(8.))
-                .child(div().flex_1().min_w_0().child(text(tr("For one server or one workspace. Where an exception applies, it comes before the settings above."), 11., p.secondary).line_height(px(14.))))
+                .child(div().flex_1().min_w_0().child(text(tr("Different settings for one server or one workspace. They replace the general settings there."), 11., p.secondary).line_height(px(14.))))
                 .child(push_button("exception-add", tr("Add Exception…"), false, true, p).flex_none().on_click(cx.listener(|this, _, window, cx| this.open_exception(None, window, cx)))),
         )
     }
@@ -458,7 +612,7 @@ impl SettingsView {
             .px(px(10.))
             .cursor_pointer()
             .child(icon(if open { "chevron-down" } else { "chevron-right" }, 11., p.secondary))
-            .child(text(tr("Everything in it"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(text(tr("Everything in your git config"), 13., p.text).font_weight(FontWeight::SEMIBOLD))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.git.everything = !this.git.everything;
                 cx.notify();
@@ -528,10 +682,29 @@ impl SettingsView {
             let (diff, merge) = (run.spawn(async { git_config::tools("difftool") }), run.spawn(async { git_config::tools("mergetool") }));
             let lfs = run.spawn(async { git_cowork_core::run::program("git").args(["lfs", "version"]).output().is_ok_and(|o| o.status.success()) });
             let editors = GIT_EDITORS.iter().filter(|(program, _)| which(program).is_some()).map(|(_, command)| command.to_string()).collect();
-            let found = Found { editors, lfs: lfs.await, diff: diff.await, merge: merge.await };
+            let line_endings = run.spawn(async { git_config::same_line_endings(&Default::default()) });
+            let found = Found { editors, lfs: lfs.await, diff: diff.await, merge: merge.await, line_endings: line_endings.await };
             *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
             this.update(cx, |this, cx| {
                 (this.git.found, this.git.looking) = (found, false);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The keys on this computer, anew whenever the page is shown: one may
+    /// have been made meanwhile.
+    fn look_for_keys(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.git.asking_keys, true) {
+            return;
+        }
+        let config = self.git.config.clone();
+        cx.spawn(async move |this, cx| {
+            let keys = cx.background_executor().spawn(async move { [signing::gpg_keys(&config), crate::ssh_keys::for_signing()].concat() }).await;
+            this.update(cx, |this, cx| {
+                (this.git.keys, this.git.asking_keys) = (Some(keys), false);
                 cx.notify();
             })
             .ok();
@@ -631,6 +804,8 @@ impl SettingsView {
                 st.update(cx, |s, cx| s.set_value(&v, window, cx));
             }
         }
+        self.git.typing = None;
+        self.look_for_keys(cx);
         self.git.ignore_file = read_ignore(&self.git.config);
         let text = self.git.ignore_file.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
         if self.git.ignore.read(cx).value() != text {
@@ -643,6 +818,7 @@ impl SettingsView {
     /// Opens one of the page's exceptions, or an empty one.
     pub(super) fn open_exception(&mut self, which: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.save_git_fields(window, cx);
+        self.git.typing = None;
         let old = which.and_then(|i| self.git.exceptions.get(i).cloned());
         let values = old.as_ref().map(|e| e.values.clone()).unwrap_or_default();
         let fields = [NAME, EMAIL, SIGNING_KEY].map(|key| {
@@ -823,7 +999,8 @@ impl SettingsView {
         body = body
             .child(line(tr("Name"), field(&name.1, p).into_any_element()))
             .child(line(tr("Email"), field(&email.1, p).into_any_element()))
-            .child(line(tr("Signing key"), field(&key.1, p).into_any_element()))
+            .child(line(tr("Signing key"), self.key_choice(true, p, cx).into_any_element()))
+            .children(self.key_problem(&key.1.read(cx).value()).map(|t| text(t, 11., p.readable_tint(p.modified)).line_height(px(14.))))
             .child(line(
                 tr("Sign commits and tags"),
                 picker("exception-sign", &[tr("As usual"), tr("On"), tr("Off")], s.sign, f, p, cx, |this, i, _| {
@@ -843,13 +1020,13 @@ impl SettingsView {
                 .into_any_element(),
             ))
             .child(small(match &s.old {
-                Some(e) if !e.own => trf("Empty: the same as everywhere else. This is yours from %@, and it is saved there.", &[&shown_path(&e.file)]),
-                _ => tr("Empty: the same as everywhere else.").into(),
+                Some(e) if !e.own => trf("Fields left empty use the general settings. This is your own rule from %@, and changes are saved there.", &[&shown_path(&e.file)]),
+                _ => tr("Fields left empty use the general settings.").into(),
             }));
         if s.removing {
             let own = s.old.as_ref().is_none_or(|e| e.own);
             let file = s.old.as_ref().map(|e| shown_path(&e.file)).unwrap_or_default();
-            body = div().child(text(if own { tr("The general settings count there again.").to_string() } else { trf("The general settings count there again. The file %@ stays, git just doesn't read it any more.", &[&file]) }, 13., p.text).line_height(px(17.)));
+            body = div().child(text(if own { tr("The general settings apply there again.").to_string() } else { trf("The general settings apply there again. The file %@ is kept, but git no longer reads it.", &[&file]) }, 13., p.text).line_height(px(17.)));
         }
         let (ready, free) = (who.is_some() && !s.working, !s.working);
         let buttons = div()
@@ -903,6 +1080,12 @@ impl SettingsView {
                 .justify_center()
                 .items_center()
                 .bg(theme::alpha(theme::rgb(0., 0., 0.), 0.15))
+                // A click beside the list of keys closes it.
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    if this.git.close_menu() {
+                        cx.notify();
+                    }
+                }))
                 .child(card)
                 .into_any_element(),
         )

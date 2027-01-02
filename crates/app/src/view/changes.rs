@@ -511,7 +511,7 @@ impl HistoryView {
         let limit = self.commit_limit;
         let started = std::time::Instant::now();
         self.watch.pass_start = Some(started);
-        let had_conflicts = !self.repo.status.conflicted.is_empty();
+        let had_conflicts = (!self.repo.status.conflicted.is_empty(), self.repo.status.operation.is_some());
         let started_for = root.clone();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             match what {

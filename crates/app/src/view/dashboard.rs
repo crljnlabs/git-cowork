@@ -681,7 +681,7 @@ impl Dashboard {
 
 /// What to say when added repositories kept their own identity.
 pub fn kept_note(own: &[String]) -> Option<String> {
-    (!own.is_empty()).then(|| trf("Kept their own name, email or account: %@. Save the workspace again under Edit Workspace… to replace them.", &[&own.iter().map(|r| name_of(r)).collect::<Vec<_>>().join(", ")]))
+    (!own.is_empty()).then(|| trf("These repositories have a name, email or account of their own, which still applies there: %@. To replace it, open Edit Workspace… and click Save.", &[&own.iter().map(|r| name_of(r)).collect::<Vec<_>>().join(", ")]))
 }
 
 impl Render for Dashboard {

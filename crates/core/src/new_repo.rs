@@ -77,8 +77,9 @@ pub fn target(dir: &Path) -> Target {
 }
 
 /// Makes `dir` (and the folders above it) if needed and runs `git init` in
-/// it, so the branch is git's default (`init.defaultBranch`). Checks
-/// `target` again first: the folder may have changed since the sheet looked.
+/// it. Its branch is the one set as `init.defaultBranch`, else "main" (the
+/// user asked for it; git still says "master"). Checks `target` again
+/// first: the folder may have changed since the sheet looked.
 pub fn create(dir: &Path) -> Result<(), String> {
     match target(dir) {
         Target::New | Target::Existing => {}
@@ -86,7 +87,10 @@ pub fn create(dir: &Path) -> Result<(), String> {
         Target::Refused(why) => return Err(why),
     }
     std::fs::create_dir_all(dir).map_err(|e| trf("Couldn't make the folder: %@", &[&e]))?;
-    crate::log::run(dir, &["init"], None).map(|_| ()).map_err(|e| e.message.trim().to_string())
+    let set = !crate::run::text(dir, &["config", "--get", crate::git_config::DEFAULT_BRANCH]).trim().is_empty();
+    // Not init -b: git has that only since 2.28.
+    let args: &[&str] = if set { &["init"] } else { &["-c", "init.defaultBranch=main", "init"] };
+    crate::log::run(dir, args, None).map(|_| ()).map_err(|e| e.message.trim().to_string())
 }
 
 #[cfg(test)]
@@ -113,6 +117,10 @@ mod tests {
         assert_eq!(target(&new), Target::New);
         create(&new).unwrap();
         assert!(new.join(".git").is_dir());
+        // "main", unless this computer's git config says something else.
+        let set = crate::run::text(&t.path, &["config", "--get", crate::git_config::DEFAULT_BRANCH]);
+        let set = if set.trim().is_empty() { "main" } else { set.trim() };
+        assert_eq!(crate::run::text(&new, &["symbolic-ref", "--short", "HEAD"]).trim(), set);
         assert_eq!(target(&new), Target::Repository);
         // Creating it again changes nothing.
         create(&new).unwrap();

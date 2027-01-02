@@ -9,6 +9,7 @@
 //! Mac, which uses Apple's `UseKeychain`: ssh in the terminal can't use the
 //! key, so there is no "SSH Host Entry…".
 
+use git_cowork_core::signing::{Kind, SigningKey};
 use git_cowork_core::i18n::{tr, trf};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -277,18 +278,48 @@ pub fn existing() -> Vec<ExistingKey> {
         let file = if private.is_file() { private } else { f };
         keys.push(ExistingKey { public, file: Some(file.to_string_lossy().into_owned()) });
     }
-    let mut add = git_cowork_core::run::program("ssh-add");
-    add.arg("-L").stdin(Stdio::null());
-    if let Some(socket) = agent() {
-        add.env("SSH_AUTH_SOCK", socket);
-    }
-    let out = add.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    for public in ssh_key::public_keys(&out) {
+    for public in in_agent(agent()) {
         if !keys.iter().any(|k| k.public.key == public.key) {
             keys.push(ExistingKey { public, file: None });
         }
     }
     keys
+}
+
+/// What an agent has; without a socket the system's.
+fn in_agent(socket: Option<String>) -> Vec<ssh_key::PublicKey> {
+    let mut add = git_cowork_core::run::program("ssh-add");
+    add.arg("-L").stdin(Stdio::null());
+    if let Some(socket) = socket {
+        add.env("SSH_AUTH_SOCK", socket);
+    }
+    ssh_key::public_keys(&add.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+}
+
+/// The SSH keys git can sign with, by itself and in the terminal too: in the
+/// system's agent, or a file without a passphrase (those git-cowork made have
+/// one only it knows). Blocking.
+pub fn for_signing() -> Vec<SigningKey> {
+    let agent = in_agent(None);
+    let opens = |file: &str| git_cowork_core::run::program("ssh-keygen").args(["-y", "-P", "", "-f", file]).stdin(Stdio::null()).output().is_ok_and(|o| o.status.success());
+    existing()
+        .into_iter()
+        .filter(|k| agent.iter().any(|a| a.key == k.public.key) || k.file.as_ref().is_some_and(|f| !f.ends_with(".pub") && opens(f)))
+        .map(|k| {
+            let file = k.file.as_deref().and_then(|f| Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut known_as = vec![k.public.key.clone()];
+            known_as.extend(k.file.iter().flat_map(|f| [f.clone(), format!("{f}.pub")]));
+            SigningKey {
+                kind: Kind::Ssh,
+                value: k.file.unwrap_or_else(|| format!("key::{}", k.public.key)),
+                name: if k.public.name.is_empty() { file.clone() } else { k.public.name },
+                detail: file,
+                known_as,
+                expires: None,
+                usable: true,
+            }
+        })
+        .collect()
 }
 
 /// The account uses this key from now on. Of a key that is only in the

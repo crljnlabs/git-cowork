@@ -31,7 +31,11 @@ pub const SIGNING_FORMAT: &str = "gpg.format";
 /// No commit without an email set here, instead of one made up from the
 /// computer's name.
 pub const USE_CONFIG_ONLY: &str = "user.useConfigOnly";
-pub const AUTO_STASH: &str = "rebase.autoStash";
+/// How a conflict was solved is remembered, and the result staged when the
+/// same one comes up again.
+pub const REUSE_SOLVED: &str = "rerere.enabled";
+pub const REUSE_STAGES: &str = "rerere.autoUpdate";
+pub const LINE_ENDINGS: &str = "core.autocrlf";
 pub const EDITOR: &str = "core.editor";
 pub const DIFF_TOOL: &str = "diff.tool";
 pub const MERGE_TOOL: &str = "merge.tool";
@@ -200,8 +204,24 @@ fn done(mut c: Command, fine: &[i32]) -> Result<(), String> {
 /// What a signing key is, for gpg.format: an SSH key (itself, or the path
 /// of its file) or one of GPG's.
 pub fn signing_format(key: &str) -> &'static str {
-    let ssh = ["ssh-", "key::", "ecdsa-", "sk-"].iter().any(|p| key.starts_with(p)) || key.ends_with(".pub") || key.contains(".ssh/");
+    let ssh = ["ssh-", "key::", "ecdsa-", "sk-"].iter().any(|p| key.starts_with(p)) || key.ends_with(".pub") || key.contains(".ssh/") || key.contains(".ssh\\");
     if ssh { "ssh" } else { "openpgp" }
+}
+
+/// "The same line endings for everyone", as git has it on this system: text
+/// is stored with LF. Windows gets its own line ends in the files, and back
+/// to LF in a commit; elsewhere only a stray CRLF is turned into LF.
+pub const SAME_LINE_ENDINGS: &str = if cfg!(windows) { "true" } else { "input" };
+
+/// Whether that is on. Git for Windows sets it for the whole computer.
+/// Asks git when the user's config doesn't say: not for the UI's thread.
+pub fn same_line_endings(config: &Config) -> bool {
+    if config.get(LINE_ENDINGS).is_some() {
+        return config.on(LINE_ENDINGS);
+    }
+    let mut c = crate::run::program("git");
+    c.args(["config", "--system", "--get", LINE_ENDINGS]).stdin(Stdio::null());
+    c.output().is_ok_and(|o| o.status.success() && !is_false(&String::from_utf8_lossy(&o.stdout)))
 }
 
 /// The ignore file for every repository: the one set, else git's default.
@@ -313,9 +333,82 @@ mod tests {
 
     #[test]
     fn signing_keys_say_what_they_are() {
-        for (key, format) in [("ssh-ed25519 AAAA", "ssh"), ("~/.ssh/id_ed25519.pub", "ssh"), ("~/.ssh/work", "ssh"), ("key::sk-ssh AAAA", "ssh"), ("0A1B2C3D4E5F", "openpgp"), ("", "openpgp")] {
+        for (key, format) in [("ssh-ed25519 AAAA", "ssh"), ("~/.ssh/id_ed25519.pub", "ssh"), ("~/.ssh/work", "ssh"), (r"C:\Users\Sam\.ssh\id", "ssh"), ("key::sk-ssh AAAA", "ssh"), ("0A1B2C3D4E5F", "openpgp"), ("", "openpgp")] {
             assert_eq!(signing_format(key), format, "{key}");
         }
+    }
+
+    /// A throwaway repository with these settings of its own.
+    fn repo(name: &str, config: &[(&str, &str)]) -> (TempDir, impl Fn(&[&str]) -> String) {
+        let t = TempDir::new(name);
+        let dir = t.path.clone();
+        let git = move |args: &[&str]| {
+            let o = crate::run::program("git").arg("-C").arg(&dir).args(args).env("GIT_EDITOR", "true").output().unwrap();
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        for (k, v) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null"), ("core.autocrlf", "false")].iter().chain(config) {
+            git(&["config", k, v]);
+        }
+        (t, git)
+    }
+
+    #[test]
+    fn windows_line_ends_are_stored_like_everyones() {
+        let (t, git) = repo("lineends", &[]);
+        let file = |name: &str, text: &str| std::fs::write(t.path.join(name), text).unwrap();
+        file("old.txt", "one\r\ntwo\r\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "before"]);
+        git(&["config", LINE_ENDINGS, SAME_LINE_ENDINGS]);
+
+        file("new.txt", "one\r\ntwo\r\n");
+        file("picture.bin", "\0\r\n\0");
+        git(&["add", "."]);
+        assert_eq!(git(&["cat-file", "blob", ":new.txt"]), "one\ntwo\n");
+        assert_eq!(git(&["cat-file", "blob", ":picture.bin"]), "\0\r\n\0");
+        // One stored with them before doesn't turn up as changed.
+        file("old.txt", "one\r\ntwo\r\nthree\r\n");
+        git(&["add", "."]);
+        assert_eq!(git(&["diff", "--cached", "--numstat", "old.txt"]).split_whitespace().take(2).collect::<Vec<_>>(), ["1", "0"]);
+    }
+
+    #[test]
+    fn a_conflict_solved_once_is_solved_again() {
+        let (t, git) = repo("rerere", &[(REUSE_SOLVED, "true"), (REUSE_STAGES, "true")]);
+        let file = t.path.join("a.txt");
+        let commit = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", text.trim()]);
+        };
+        commit("start\n");
+        git(&["checkout", "-qb", "feature"]);
+        commit("theirs\n");
+        git(&["checkout", "-q", "main"]);
+        commit("mine\n");
+
+        git(&["merge", "feature"]);
+        assert!(!git(&["ls-files", "-u"]).is_empty());
+        commit("both\n");
+
+        // The same merge again: it stops, with nothing left to solve.
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        git(&["merge", "feature"]);
+        assert!(git(&["ls-files", "-u"]).is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "both\n");
+        assert!(t.path.join(".git/MERGE_HEAD").exists());
+        git(&["merge", "--abort"]);
+
+        // And in a rebase.
+        git(&["checkout", "-q", "feature"]);
+        git(&["rebase", "main"]);
+        assert!(git(&["ls-files", "-u"]).is_empty());
+        assert!(t.path.join(".git/rebase-merge").exists());
+        git(&["rebase", "--continue"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "both\n");
+        assert_eq!(git(&["rev-list", "--count", "main..feature"]).trim(), "1");
     }
 
     #[test]

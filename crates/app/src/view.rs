@@ -1078,8 +1078,12 @@ impl HistoryView {
     /// conflicted files are in front at once. `had`: conflicts before the
     /// refresh, `path`: the worktree it was started for. This app's own (the
     /// user asked for it); the Swift app left the selection where it was.
-    fn reveal_new_conflicts(&mut self, had: bool, path: &std::path::Path, cx: &mut Context<Self>) {
-        if had || self.repo.path != path || self.repo.status.conflicted.is_empty() {
+    /// Also when git solved them all like last time: it stopped to be checked.
+    fn reveal_new_conflicts(&mut self, had: (bool, bool), path: &std::path::Path, cx: &mut Context<Self>) {
+        let (conflicts, operation) = had;
+        let st = &self.repo.status;
+        let new = (!conflicts && !st.conflicted.is_empty()) || (!operation && st.operation.is_some());
+        if !new || self.repo.path != path {
             return;
         }
         if let Some(ix) = self.rows.rows.iter().position(|r| matches!(r, HistoryRow::Wip)) {

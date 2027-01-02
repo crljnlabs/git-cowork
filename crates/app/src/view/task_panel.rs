@@ -61,6 +61,13 @@ pub fn full_date_unix(t: i64) -> String {
     }
 }
 
+/// The day alone, for seconds since 1970.
+pub fn day_unix(t: i64) -> String {
+    use chrono::{Local, TimeZone};
+    let format = if git_cowork_core::i18n::german() { "%d.%m.%Y" } else { "%-d. %b %Y" };
+    Local.timestamp_opt(t, 0).single().map(|t| t.format(format).to_string()).unwrap_or_default()
+}
+
 /// "now", "7m ago", … (Formatters.relative).
 pub fn relative_date(d: Date) -> String {
     use chrono::{Local, TimeZone};
