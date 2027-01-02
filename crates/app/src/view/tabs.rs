@@ -2885,19 +2885,20 @@ impl Render for TabsView {
     }
 }
 
-/// The new window's place: centered, at most the screen's size. On
+/// The new window's place: centered on the monitor of the window in front
+/// (at launch the main one), at most the screen's size. On
 /// Windows the size is the content's and the title bar comes on top, so a
 /// window that wouldn't fit with it starts maximized (GNOME does that on
 /// its own).
-fn initial_bounds(window_size: (f32, f32), cx: &App) -> WindowBounds {
+fn initial_bounds(window_size: (f32, f32), display: Option<DisplayId>, cx: &App) -> WindowBounds {
     // Never below the minimum: AppKit and the Linux desktops keep a window
     // from being dragged smaller, not from opening smaller (--window 600x400
     // opened at 600×400, the welcome page cut off on the left).
     let min = super::window_min_size();
     let wanted = size(px(window_size.0).max(min.width), px(window_size.1).max(min.height));
-    let bounds = Bounds::centered(None, wanted, cx);
+    let bounds = Bounds::centered(display, wanted, cx);
     if cfg!(windows)
-        && let Some(screen) = cx.primary_display().map(|d| d.visible_bounds())
+        && let Some(screen) = display.and_then(|d| cx.find_display(d)).or_else(|| cx.primary_display()).map(|d| d.visible_bounds())
         && (wanted.width > screen.size.width || wanted.height + px(40.) > screen.size.height)
     {
         return WindowBounds::Maximized(bounds);
@@ -2914,10 +2915,12 @@ fn initial_bounds(window_size: (f32, f32), cx: &App) -> WindowBounds {
 fn window_options(
     title: impl Into<SharedString>,
     window_size: (f32, f32),
-    cx: &App,
+    cx: &mut App,
 ) -> WindowOptions {
+    let display_id = super::frame::front(cx).and_then(|(_, d)| d).map(|d| d.id());
     WindowOptions {
-        window_bounds: Some(initial_bounds(window_size, cx)),
+        window_bounds: Some(initial_bounds(window_size, display_id, cx)),
+        display_id,
         titlebar: Some(super::frame::titlebar(title)),
         app_owns_titlebar_drag: true,
         window_decorations: super::frame::decorations(),

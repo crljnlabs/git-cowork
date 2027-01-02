@@ -1964,6 +1964,11 @@ pub fn open_settings(force_dark: Option<bool>, cx: &mut App) {
 /// Opens Settings at `tab` (None: the page it shows), or brings the open
 /// window to the front there.
 pub fn open_settings_at(force_dark: Option<bool>, tab: Option<SettingsTab>, cx: &mut App) {
+    // Once the window it was opened from can be asked where it is.
+    cx.defer(move |cx| open_settings_now(force_dark, tab, cx));
+}
+
+fn open_settings_now(force_dark: Option<bool>, tab: Option<SettingsTab>, cx: &mut App) {
     if let Some(h) = cx.try_global::<OpenSettings>().and_then(|o| o.0)
         && h
             .update(cx, |view, window, cx| {
@@ -1980,9 +1985,11 @@ pub fn open_settings_at(force_dark: Option<bool>, tab: Option<SettingsTab>, cx: 
     }
     // On Windows the title bar comes on top of this height: leave room for it.
     let room = cx.primary_display().map(|d| d.visible_bounds().size.height - px(48.)).filter(|_| cfg!(windows)).unwrap_or(px(720.));
-    let bounds = Bounds::centered(None, size(px(520.), px(640.).min(room)), cx);
+    let under = super::frame::front(cx);
+    let (bounds, display_id) = super::frame::over(under, size(px(520.), px(640.).min(room)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         // macOS keeps AppKit's title bar here, as the Mac's Settings window.
         titlebar: Some(TitlebarOptions { title: Some(tr("git-cowork Settings").into()), ..Default::default() }),
         window_decorations: super::frame::decorations(),

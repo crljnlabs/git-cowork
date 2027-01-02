@@ -368,15 +368,22 @@ pub fn onboarding_open(cx: &App) -> bool {
 
 /// Opens the setup at `step` (from 0), or brings its open window to the front.
 pub fn open_onboarding(force_dark: Option<bool>, step: usize, cx: &mut App) {
+    // Once the window it was opened from can be asked where it is.
+    cx.defer(move |cx| open_onboarding_now(force_dark, step, cx));
+}
+
+fn open_onboarding_now(force_dark: Option<bool>, step: usize, cx: &mut App) {
     if let Some(h) = cx.try_global::<OpenOnboarding>().and_then(|o| o.0)
         && h.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
         return;
     }
     let height = HEIGHT + if cfg!(target_os = "linux") { LINUX_TITLE_BAR } else { 0. };
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(height)), cx);
+    let under = crate::view::frame::front(cx);
+    let (bounds, display_id) = crate::view::frame::over(under, size(px(WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         titlebar: Some(TitlebarOptions { title: Some(tr("Welcome to git-cowork").into()), ..Default::default() }),
         window_decorations: crate::view::frame::decorations(),
         app_id: Some("git-cowork".into()),

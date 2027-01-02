@@ -82,6 +82,35 @@ fn traffic_lights(window: &Window) -> Option<f32> {
     (cfg!(target_os = "macos") && !window.is_fullscreen()).then_some(TRAFFIC_LIGHTS_END + AFTER_TRAFFIC_LIGHTS - super::tabs::ROW_INSET)
 }
 
+/// A window and its monitor: what another one opens over.
+pub type Under = (Bounds<Pixels>, Option<std::rc::Rc<dyn PlatformDisplay>>);
+
+/// The window in front. Not while a window handles a click or a key: it
+/// can't be asked then (`cx.defer` first).
+pub fn front(cx: &mut App) -> Option<Under> {
+    let front = cx.active_window().or_else(|| cx.window_stack().and_then(|w| w.first().copied())).or_else(|| cx.windows().first().copied())?;
+    front.update(cx, |_, window, cx| (window.bounds(), window.display(cx))).ok()
+}
+
+/// Where a window of this size opens: over the middle of the one it was
+/// opened from. The monitor has to be named too: AppKit counts from the
+/// corner of the one given, and takes the main one without.
+pub fn over(under: Option<Under>, size: Size<Pixels>, cx: &App) -> (Bounds<Pixels>, Option<DisplayId>) {
+    match under {
+        Some((window, Some(display))) => (centered_over(window, size, display.visible_bounds()), Some(display.id())),
+        _ => (Bounds::centered(None, size, cx), None),
+    }
+}
+
+fn centered_over(window: Bounds<Pixels>, size: Size<Pixels>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = size.min(&screen.size);
+    let b = Bounds::centered_at(window.center(), size);
+    // All of it on the monitor, also over a window halfway off it.
+    let x = b.origin.x.min(screen.right() - size.width).max(screen.left());
+    let y = b.origin.y.min(screen.bottom() - size.height).max(screen.top());
+    Bounds { origin: point(x, y), size }
+}
+
 /// The tiling of a window whose frame is ours to draw, None when the
 /// desktop draws it.
 pub fn client(window: &Window) -> Option<Tiling> {
@@ -403,4 +432,26 @@ pub fn title_bar<E: InteractiveElement + StatefulInteractiveElement + IntoElemen
             window.show_window_menu(ev.position);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::centered_over;
+    use gpui_kit::{Bounds, Pixels, point, px, size};
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
+    }
+
+    #[test]
+    fn a_window_opens_over_the_middle_of_the_one_before_it() {
+        let screen = rect(0., 30., 1920., 1050.);
+        let small = size(px(500.), px(400.));
+        assert_eq!(centered_over(rect(200., 100., 1000., 800.), small, screen), rect(450., 300., 500., 400.));
+        // Halfway off the monitor: back onto it.
+        assert_eq!(centered_over(rect(1700., 900., 1000., 800.), small, screen), rect(1420., 680., 500., 400.));
+        assert_eq!(centered_over(rect(-900., -300., 1000., 400.), small, screen), rect(0., 30., 500., 400.));
+        // Larger than the monitor: as large as it.
+        assert_eq!(centered_over(rect(0., 30., 900., 900.), size(px(3000.), px(400.)), screen), rect(0., 280., 1920., 400.));
+    }
 }

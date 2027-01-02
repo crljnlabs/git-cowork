@@ -58,8 +58,7 @@ pub(super) fn open(this: &HistoryView, window: &Window, cx: &mut Context<History
     let me = cx.entity();
     let open = cx.try_global::<Open>().and_then(|o| o.0.get(&me.entity_id()).copied());
     let (home, force_dark, name, remote) = (window.window_handle(), this.force_dark, this.repo.name.clone(), this.default_remote());
-    // Beside the middle of the window it came from, not over its graph's start.
-    let from = window.bounds();
+    let under = (window.bounds(), window.display(cx));
     cx.defer(move |cx| {
         if let Some(h) = open
             && h.update(cx, |view, window, cx| {
@@ -70,12 +69,12 @@ pub(super) fn open(this: &HistoryView, window: &Window, cx: &mut Context<History
         {
             return;
         }
-        let size = size(px(540.), px(480.));
-        let origin = point(from.origin.x + (from.size.width - size.width).max(px(0.)) - px(32.).min(from.size.width / 20.), from.origin.y + px(96.));
+        let (bounds, display_id) = super::frame::over(Some(under), size(px(540.), px(480.)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size })),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
             titlebar: Some(TitlebarOptions { title: Some(trf("Clean Up Branches – %@", &[&name]).into()), ..Default::default() }),
-            window_min_size: Some(gpui_kit::size(px(420.), px(320.))),
+            window_min_size: Some(size(px(420.), px(320.))),
             window_decorations: super::frame::decorations(),
             // Stays above the window it is about while that one is used.
             kind: WindowKind::Floating,
@@ -345,7 +344,8 @@ impl CleanupView {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
-                    .child(icon("locate", 12., p.secondary))
+                    // The History button's own icon.
+                    .child(icon("git-fork", 12., p.secondary))
                     .tooltip(help::help(tr("Show in History"), p.dark))
                     .on_click(cx.listener(move |this, _, _, cx| this.show(sha.clone(), cx))),
             )
