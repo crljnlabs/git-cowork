@@ -194,12 +194,15 @@ impl CleanupView {
                         move |root| Ok(job(root)),
                         move |_, done, _, cx| {
                             let Ok(done) = done else { return };
-                            back.update(cx, |this, cx| {
-                                this.running = false;
-                                after(this, done, cx);
-                                cx.notify();
-                            })
-                            .ok();
+                            // Not before the history is let go: the window reads it again.
+                            cx.defer(move |cx| {
+                                back.update(cx, |this, cx| {
+                                    this.running = false;
+                                    after(this, done, cx);
+                                    cx.notify();
+                                })
+                                .ok();
+                            });
                         },
                         window,
                         cx,
