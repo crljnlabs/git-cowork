@@ -167,6 +167,7 @@ fn main() {
         view::bind_keys(cx);
         view::welcome::bind_welcome_keys(cx);
         view::settings_window::bind_settings_keys(cx);
+        view::cleanup_window::bind_cleanup_keys(cx);
         view::tabs::bind_tab_keys(cx);
         view::rebase_sheet::bind_rebase_keys(cx);
         // From the menu bar or the ⋮ menu with no repository in front (a

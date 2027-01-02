@@ -17,6 +17,7 @@ mod task_start;
 mod watch;
 pub mod frame;
 pub mod auto_fetch;
+pub mod cleanup_window;
 mod dashboard;
 pub mod rebase_sheet;
 mod workspace_sheet;
@@ -2138,7 +2139,7 @@ impl Render for HistoryView {
             }))
             .on_action(cx.listener(|this, _: &CollapseSidebar, window, cx| this.shortcut(window, cx, |this, _, cx| this.collapse_sidebar(cx))))
             .on_action(cx.listener(|this, _: &CleanUpBranches, window, cx| {
-                this.shortcut(window, cx, |this, window, cx| this.open_sheet(sheets::SheetKind::CleanUp, window, cx))
+                this.shortcut(window, cx, |this, window, cx| cleanup_window::open(this, window, cx))
             }))
             .on_action(cx.listener(|this, _: &AddWorktree, window, cx| {
                 this.shortcut(window, cx, |this, window, cx| this.open_sheet(sheets::SheetKind::AddWorktree { base: None }, window, cx))
@@ -2769,7 +2770,7 @@ impl HistoryView {
                                     .tooltip(help::help(git_cowork_core::shortcuts::labels(&format!("{} (Ctrl+Alt+K)", tr("Clean Up Branches…"))), p.dark))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.open_sheet(sheets::SheetKind::CleanUp, window, cx);
+                                        cleanup_window::open(this, window, cx);
                                     })),
                             )
                         })
@@ -2894,7 +2895,7 @@ impl HistoryView {
                 }
                 SidebarRow::Branch { name, full, depth, current, remote, ahead: _ } => {
                     let ci = ci_icon(ci_of.get(&full).copied());
-                    let main = git_cowork_core::cleanup::long_lived(if remote { full.split_once('/').map_or("", |f| f.1) } else { &full }).is_some();
+                    let main = git_cowork_core::cleanup::main_position(if remote { full.split_once('/').map_or("", |f| f.1) } else { &full }, &self.repo.main_branches).is_some();
                     // SidebarRefRow: ahead/behind and a deleted upstream from
                     // for-each-ref; the help names the upstream.
                     let local = (!remote).then(|| self.repo.branches.get(&full)).flatten();

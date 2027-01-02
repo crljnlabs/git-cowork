@@ -25,7 +25,7 @@ use crate::theme::{self, Palette, alpha};
 
 pub(super) mod merge;
 mod publish;
-mod cleanup;
+mod delete_branch;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SheetKind {
@@ -55,8 +55,8 @@ pub enum SheetKind {
     MergePull { number: i64 },
     /// It is merged: what is left of it and can be deleted.
     PullMerged { number: i64 },
-    /// Clean Up Branches (this app's own): merged ones, here and on the server.
-    CleanUp,
+    /// Delete a branch: here, on the server, with its worktree.
+    DeleteBranch { name: String },
     /// CreateReleaseSheet: a release for `tag`, or for a new tag at `sha`.
     /// The tag is pushed first; the release's page opens afterwards.
     CreateRelease { tag: Option<String>, sha: String },
@@ -101,7 +101,8 @@ pub struct Sheet {
     publish: Option<publish::PublishState>,
     /// Merge Pull Request: what GitHub says about it, later what is left.
     merge: Option<merge::MergeSheet>,
-    cleanup: Option<cleanup::CleanUp>,
+    /// Delete a branch: how it stands, and what is ticked.
+    delete: Option<delete_branch::DeleteBranch>,
     _subs: Vec<Subscription>,
 }
 
@@ -190,7 +191,7 @@ impl HistoryView {
             SheetKind::NewBranch { .. } => vec![field(tr("Branch name"), "", window, cx)],
             SheetKind::NewTag { .. } => vec![field(tr("Tag name, e.g. v1.2.0"), "", window, cx), field(tr("Message (optional, makes an annotated tag)"), "", window, cx)],
             SheetKind::RenameBranch(old) => vec![field(tr("New name"), old, window, cx)],
-            SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } | SheetKind::CleanUp => vec![],
+            SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } | SheetKind::DeleteBranch { .. } => vec![],
             SheetKind::Stash => vec![field(tr("Message (optional)"), "", window, cx)],
             // "Use for all repositories" starts on.
             SheetKind::Identity => vec![field(tr("Name"), &full_user_name(), window, cx), field(tr("Email"), "", window, cx)],
@@ -329,12 +330,11 @@ impl HistoryView {
             start: Vec::new(),
             publish: None,
             merge: None,
-            cleanup: None,
+            delete: None,
             _subs: subs,
         });
         publish::opened(self, cx);
         merge::opened(self, window, cx);
-        cleanup::opened(self, window, cx);
         if let Some(SheetKind::StartTask { id, .. }) = self.sheet.as_ref().map(|s| s.kind.clone()) {
             let targets = self.start_targets(&id, cx);
             if let Some(s) = self.sheet.as_mut() {
@@ -447,7 +447,7 @@ impl HistoryView {
             }
             SheetKind::Stash => (true, None),
             SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => (merge::state(s), None),
-            SheetKind::CleanUp => (!busy && cleanup::state(s), None),
+            SheetKind::DeleteBranch { .. } => (!busy && delete_branch::state(s), None),
             SheetKind::Identity => (!v0.trim().is_empty() && s.value(1, cx).contains('@'), None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::StartTask { id, .. } => {
@@ -738,7 +738,7 @@ impl HistoryView {
             }
             SheetKind::Publish { .. } => publish::submit(self, window, cx),
             SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => merge::submit(self, window, cx),
-            SheetKind::CleanUp => cleanup::submit(self, window, cx),
+            SheetKind::DeleteBranch { name } => delete_branch::submit(self, name, window, cx),
             SheetKind::AddRemote { then_push } => {
                 let url = v1.trim().to_string();
                 let name = v0.clone();
@@ -1338,8 +1338,8 @@ impl HistoryView {
                 body = body.child(content);
                 (title, confirm)
             }
-            SheetKind::CleanUp => {
-                let (title, content, confirm) = cleanup::body(s, p, cx);
+            SheetKind::DeleteBranch { name } => {
+                let (title, content, confirm) = delete_branch::body(s, name, p, cx);
                 body = body.child(content);
                 (title, confirm)
             }
@@ -1604,7 +1604,7 @@ impl HistoryView {
         };
         // Merged and nothing left to delete: just the one button.
         let merged = matches!(s.kind, SheetKind::PullMerged { .. });
-        let only_done = (merged || s.kind == SheetKind::CleanUp) && confirm == "OK";
+        let only_done = merged && confirm == "OK";
         let buttons = div()
             .flex()
             .items_center()
@@ -1631,7 +1631,7 @@ impl HistoryView {
             .child(push_button("sheet-confirm", confirm, true, ok, p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.submit_sheet(window, cx)))));
         let card = div()
             .id("sheet-card")
-            .w(px(if matches!(s.kind, SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } | SheetKind::Publish { .. } | SheetKind::CleanUp) { 520. } else { 440. }))
+            .w(px(if matches!(s.kind, SheetKind::CreatePull { .. } | SheetKind::CreateRelease { .. } | SheetKind::Publish { .. }) { 520. } else { 440. }))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -1985,6 +1985,29 @@ pub(super) fn check_box(on: bool, p: &Palette) -> Div {
         .when(on, |d| d.bg(p.accent))
         .when(!on, |d| d.border_1().border_color(p.tertiary))
         .when(on, |d| d.child(icon("check", 11., theme::white(1., 1.))))
+}
+
+/// One thing that can go, in the sheets that delete several: the tick, what
+/// it is, and under it what to know about it.
+fn tick_row(id: &'static str, title: impl Into<SharedString>, on: bool, enabled: bool, details: Vec<(String, Rgba)>, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .when(!enabled, |d| d.opacity(0.45))
+        .when(enabled, |d| d.cursor_pointer())
+        .child(div().pt(px(1.)).child(check_box(on, p)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(text(title, 13., p.text).line_height(px(16.)))
+                .children(details.into_iter().map(|(t, c)| text(t, 11., c).line_height(px(14.)))),
+        )
 }
 
 /// NSFullUserName: the full name from the password database (the GECOS

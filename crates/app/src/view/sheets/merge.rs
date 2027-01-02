@@ -12,7 +12,7 @@ use gpui_kit::*;
 use git_cowork_core::host::{HostPull, Leftover, Leftovers, MergeMethod, MergeRules, MergeState, MergeStatus, MergedPull};
 use git_cowork_core::host as api;
 
-use super::{Sheet, SheetKind, check_box, popup};
+use super::{Sheet, SheetKind, popup};
 use crate::theme::{self, Palette, alpha};
 use crate::view::changes::Refresh;
 use crate::view::host::{self, HostStatus, MergeProblem};
@@ -434,24 +434,15 @@ pub(super) fn merged_body(this: &HistoryView, s: &Sheet, number: i64, p: &Palett
         return (title, body.children(stays), "OK");
     };
 
-    // One row: the tick, what goes, and under it what to know about it.
     let row = |id: &'static str, title: String, on: bool, enabled: bool, details: Vec<(String, Rgba)>, toggle: fn(&mut MergeSheet), cx: &mut Context<HistoryView>| {
-        div()
-            .id(id)
-            .flex()
-            .items_start()
-            .gap(px(8.))
-            .when(!enabled, |d| d.opacity(0.45))
-            .child(div().pt(px(1.)).child(check_box(on, p)))
-            .child(div().flex().flex_col().flex_1().min_w_0().gap(px(2.)).child(text(title, 13., p.text).line_height(px(16.))).children(details.into_iter().map(|(t, c)| small(t, c))))
-            .when(enabled, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(m) = this.sheet.as_mut().and_then(|s| s.merge.as_mut()) {
-                        toggle(m);
-                    }
-                    cx.notify();
-                }))
-            })
+        super::tick_row(id, title, on, enabled, details, p).when(enabled, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(m) = this.sheet.as_mut().and_then(|s| s.merge.as_mut()) {
+                    toggle(m);
+                }
+                cx.notify();
+            }))
+        })
     };
     let warning = p.readable_tint(p.modified);
     let note = |l: &Leftover| l.note.clone().map(|n| (n, warning));

@@ -334,6 +334,30 @@ pub fn window_buttons(left: bool, p: &Palette, window: &Window, cx: &App) -> Opt
     )
 }
 
+/// Where the window draws its own frame ([`decorations`]): a title bar with
+/// its title and buttons, for windows that only have a page below it.
+pub fn plain_title_bar(title: impl Into<SharedString>, bg: Rgba, p: &Palette, window: &Window, cx: &App) -> Option<AnyElement> {
+    client(window)?;
+    Some(
+        title_bar(
+            div()
+                .id("plain-title")
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(38.))
+                .bg(bg)
+                .border_b_1()
+                .border_color(p.separator)
+                .children(window_buttons(true, p, window, cx))
+                .child(div().flex_1().min_w_0().flex().justify_center().child(super::text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD).truncate()))
+                .children(window_buttons(false, p, window, cx)),
+            window,
+        )
+        .into_any_element(),
+    )
+}
+
 /// Pressing a title bar and moving the mouse moves the window, a double
 /// click maximizes it (on macOS: what System Settings › Desktop & Dock asks,
 /// as WindowDragArea in RepoTabBar.swift), the right button opens the window

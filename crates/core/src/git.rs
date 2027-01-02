@@ -166,6 +166,8 @@ pub struct Repo {
     pub submodules: Vec<crate::submodule::Submodule>,
     /// The repository this one is a submodule of.
     pub superproject: Option<PathBuf>,
+    /// Branches the user marked as main branches (cleanup::mark).
+    pub main_branches: Vec<String>,
 }
 
 /// One entry of `git worktree list --porcelain` (Parsers.parseWorktrees),
@@ -309,7 +311,7 @@ impl Repo {
         // must not empty the whole history.
         let detached = crate::status::detached_heads(&path);
         let (p, la) = (path.as_path(), limit_arg.as_str());
-        let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out, (sub_read, superproject)) =
+        let (remote_v, status, log, on_head_out, refs_out, stashes, worktree_out, (sub_read, superproject), main_branches) =
             std::thread::scope(|s| {
                 // Nothing to run without a .gitmodules file or a .git file.
                 let subs = s.spawn(|| (crate::submodule::read(p), crate::submodule::superproject(p)));
@@ -337,6 +339,7 @@ impl Repo {
                     )
                 });
                 let stashes = s.spawn(|| crate::stash::load(p));
+                let main_branches = s.spawn(|| crate::cleanup::marked(p));
                 let worktrees = s.spawn(|| git(p, &["worktree", "list", "--porcelain"]));
                 let j = |h: std::thread::ScopedJoinHandle<'_, String>| h.join().expect("git reader");
                 (
@@ -348,6 +351,7 @@ impl Repo {
                     stashes.join().expect("stash reader"),
                     j(worktrees),
                     subs.join().expect("submodule reader"),
+                    main_branches.join().expect("config reader"),
                 )
             });
         // What `rev-parse --abbrev-ref HEAD` and `rev-parse HEAD` said: the
@@ -480,6 +484,7 @@ impl Repo {
             branches,
             submodules,
             superproject,
+            main_branches,
         }
     }
 
@@ -539,7 +544,7 @@ impl Repo {
 
         if group(&mut out, "group:branches", tr("Branches")) {
             if section(&mut out, "local", tr("Local"), "laptop", self.locals.len()) {
-                tree(&mut out, &self.locals, 0, "local", folders, |name| SidebarRow::Branch {
+                tree(&mut out, &self.locals, &self.main_branches, 0, "local", folders, |name| SidebarRow::Branch {
                     name: name.leaf.clone(),
                     full: name.full.clone(),
                     depth: name.depth,
@@ -559,7 +564,7 @@ impl Repo {
                     let prefix = format!("{remote}/");
                     let names: Vec<String> =
                         self.remotes.iter().filter_map(|r| r.strip_prefix(&prefix).map(str::to_string)).collect();
-                    tree(&mut out, &names, 1, &id, folders, |name| SidebarRow::Branch {
+                    tree(&mut out, &names, &self.main_branches, 1, &id, folders, |name| SidebarRow::Branch {
                         name: name.leaf.clone(),
                         full: format!("{prefix}{}", name.full),
                         depth: name.depth,
@@ -771,9 +776,10 @@ pub struct TreeName {
 
 /// Groups `a/b/c` names into folders, one level per path segment. A folder's
 /// id is "folder:" + `id_prefix` + its path (SidebarNode.build); the rows of
-/// one in `collapsed` are left out. Long-lived branches (main, develop) come
-/// first (this app's own): the others start from them and end in them.
-fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, id_prefix: &str, collapsed: &HashSet<String>, leaf: impl Fn(&TreeName) -> SidebarRow) {
+/// one in `collapsed` are left out. Long-lived branches (main, develop, the
+/// ones `marked` so) come first (this app's own): the others start from them
+/// and end in them.
+fn tree(out: &mut Vec<SidebarRow>, names: &[String], marked: &[String], base: usize, id_prefix: &str, collapsed: &HashSet<String>, leaf: impl Fn(&TreeName) -> SidebarRow) {
     // Folders first (sorted), then plain names, like the Mac sidebar.
     let mut folders: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut plain: Vec<String> = Vec::new();
@@ -783,8 +789,8 @@ fn tree(out: &mut Vec<SidebarRow>, names: &[String], base: usize, id_prefix: &st
             None => plain.push(n.clone()),
         }
     }
-    let (mut main, plain): (Vec<String>, Vec<String>) = plain.into_iter().partition(|n| crate::cleanup::long_lived(n).is_some());
-    main.sort_by_key(|n| crate::cleanup::long_lived(n));
+    let (mut main, plain): (Vec<String>, Vec<String>) = plain.into_iter().partition(|n| crate::cleanup::main_position(n, marked).is_some());
+    main.sort_by_key(|n| crate::cleanup::main_position(n, marked));
     for n in main {
         out.push(leaf(&TreeName { full: n.clone(), leaf: n, depth: base }));
     }
@@ -1091,7 +1097,7 @@ mod sidebar_tree_tests {
         let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
         let collapsed: HashSet<String> = collapsed.iter().map(|s| s.to_string()).collect();
         let mut out = Vec::new();
-        tree(&mut out, &names, 0, "local", &collapsed, |n| SidebarRow::Note(if n.depth == 0 { "top" } else { "nested" }));
+        tree(&mut out, &names, &[], 0, "local", &collapsed, |n| SidebarRow::Note(if n.depth == 0 { "top" } else { "nested" }));
         out.iter()
             .map(|r| match r {
                 SidebarRow::Folder { id, collapsed, .. } => format!("{id}{}", if *collapsed { " (closed)" } else { "" }),
@@ -1109,12 +1115,12 @@ mod sidebar_tree_tests {
 
     #[test]
     fn main_branches_come_first() {
-        let names: Vec<String> = ["abc", "dev", "develop", "feature/main", "main"].iter().map(|s| s.to_string()).collect();
+        let names: Vec<String> = ["abc", "dev", "develop", "feature/main", "main", "work"].iter().map(|s| s.to_string()).collect();
         let mut out = Vec::new();
         let leaf = |n: &super::TreeName| SidebarRow::Tag { name: n.full.clone() };
-        tree(&mut out, &names, 0, "local", &HashSet::from(["folder:local/feature".to_string()]), leaf);
+        tree(&mut out, &names, &["work".to_string()], 0, "local", &HashSet::from(["folder:local/feature".to_string()]), leaf);
         let shown: Vec<&str> = out.iter().map(|r| match r { SidebarRow::Tag { name } | SidebarRow::Folder { name, .. } => name.as_str(), _ => "?" }).collect();
-        assert_eq!(shown, ["main", "develop", "dev", "feature", "abc"]);
+        assert_eq!(shown, ["main", "develop", "dev", "work", "feature", "abc"]);
     }
 
     /// SidebarBuilder.flatten: a collapsed folder keeps its row, not its children.

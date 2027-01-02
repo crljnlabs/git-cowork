@@ -1921,30 +1921,7 @@ impl SettingsView {
         let sheet = self.token_sheet_view(f, p, cx).or_else(|| self.browser_sheet_view(p, cx)).or_else(|| self.key_sheet_view(p, cx)).or_else(|| if self.onboarding.is_none() { self.gh_sheet_view(p, cx) } else { None });
         // Where the window draws its own frame (Linux, frame::decorations):
         // its own title bar, with its title and buttons.
-        let title_bar = super::frame::client(window).map(|_| {
-            super::frame::title_bar(
-                div()
-                    .id("settings-title")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(38.))
-                    .bg(f.window)
-                    .border_b_1()
-                    .border_color(p.separator)
-                    .children(super::frame::window_buttons(true, p, window, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .justify_center()
-                            .child(text(title, 13., p.text).font_weight(FontWeight::SEMIBOLD).truncate()),
-                    )
-                    .children(super::frame::window_buttons(false, p, window, cx)),
-                window,
-            )
-        });
+        let title_bar = super::frame::plain_title_bar(title, f.window, p, window, cx);
         let root = div()
             .size_full()
             .relative()
