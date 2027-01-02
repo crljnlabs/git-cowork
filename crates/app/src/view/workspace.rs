@@ -3,6 +3,7 @@
 //! Clicking a repository or worktree shows it in this tab; the column (and
 //! its state) belongs to the tab and stays while the next repository loads.
 
+use git_cowork_core::exceptions::{self, Place};
 use git_cowork_core::i18n::{tr, trf};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -38,6 +39,8 @@ pub struct WorkspaceState {
     pub current: Option<String>,
     /// Picked in the tree and loading: marked in the tree already.
     pub pending: Option<String>,
+    /// The folder shown when the user closed the repository around it.
+    closed_around: Option<String>,
     worktrees: BTreeMap<String, Vec<String>>,
     missing: HashSet<String>,
     /// Changes and commits to push/pull of every checkout, as of the last reload.
@@ -48,11 +51,16 @@ pub struct WorkspaceState {
 }
 
 impl WorkspaceState {
-    pub fn new(id: String, current: Option<String>, cx: &mut Context<Self>) -> Self {
+    /// Its worktrees and badges are read once its tab is selected (`reload`).
+    pub fn new(id: String, current: Option<String>) -> Self {
         let workspace = ws::load().into_iter().find(|w| w.id == id);
-        let mut s = Self { id, workspace, current, pending: None, worktrees: BTreeMap::new(), missing: HashSet::new(), status: HashMap::new(), unpushed: HashMap::new(), _task: None };
-        s.reload(cx);
-        s
+        Self { id, workspace, current, pending: None, closed_around: None, worktrees: BTreeMap::new(), missing: HashSet::new(), status: HashMap::new(), unpushed: HashMap::new(), _task: None }
+    }
+
+    /// Only the workspace as saved, for a tab in the background.
+    pub fn reread(&mut self, cx: &mut Context<Self>) {
+        self.workspace = ws::load().into_iter().find(|w| w.id == self.id);
+        cx.notify();
     }
 
     pub fn name(&self) -> Option<&str> {
@@ -97,10 +105,17 @@ impl WorkspaceState {
     /// Changes the saved workspace (read again first) and shows the result.
     pub fn update(&mut self, change: impl FnOnce(&mut Workspace), cx: &mut Context<Self>) {
         let id = self.id.clone();
-        let saved = ws::update(|all| {
-            let w = all.iter_mut().find(|w| w.id == id)?;
-            change(w);
-            Some(w.clone())
+        let saved = save_workspaces(
+            |all| {
+                let w = all.iter_mut().find(|w| w.id == id)?;
+                change(w);
+                Some(w.clone())
+            },
+            cx,
+        )
+        .map(|(w, follow)| {
+            report(follow, cx);
+            w
         });
         let before = self.workspace.as_ref().map(|w| w.repos.clone());
         match saved {
@@ -120,10 +135,27 @@ impl WorkspaceState {
         ws::build(repos, &self.worktrees)
     }
 
-    fn is_open(&self, node: &ws::Node) -> bool {
-        // The repository of the worktree shown here stays open, so the current row shows.
+    /// Whether the folder shown here (or being opened) is a worktree below `node`.
+    fn holds_current(&self, id: &str) -> bool {
         let current = self.pending.as_ref().or(self.current.as_ref());
-        if node.kind == Kind::Repo && current.is_some_and(|c| node.children.iter().any(|ch| ch.id == *c)) {
+        current.is_some_and(|c| c != id && self.worktrees.get(id).is_some_and(|w| w.contains(c)))
+    }
+
+    /// Opens or closes a node. A repository opened only because its worktree
+    /// is shown closes too, until another worktree is picked.
+    fn toggle(&mut self, id: String, cx: &mut Context<Self>) {
+        let current = self.pending.clone().or(self.current.clone());
+        if self.holds_current(&id) && self.closed_around != current {
+            self.closed_around = current;
+            self.update(|w| w.toggled.retain(|t| *t != id), cx);
+        } else {
+            self.update(|w| w.toggle(&id), cx);
+        }
+    }
+
+    fn is_open(&self, node: &ws::Node) -> bool {
+        // The repository of the worktree shown here opens by itself, so the current row shows.
+        if self.holds_current(&node.id) && self.closed_around.as_ref() != self.pending.as_ref().or(self.current.as_ref()) {
             return true;
         }
         let toggled = self.workspace.as_ref().is_some_and(|w| w.toggled.contains(&node.id));
@@ -143,7 +175,7 @@ impl WorkspaceState {
 /// WorkspaceBranchBadge (PR #45): the branch a repository or worktree has
 /// checked out, or the commit of a detached HEAD, tinted on the current row
 /// (Theme.Tint.chip 0.15, Radius.badge 4). Nothing while the status isn't known.
-fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> Option<Stateful<Div>> {
+pub(super) fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> Option<Stateful<Div>> {
     // A stopped rebase: the branch it rebuilds, and what is going on.
     let rebasing = info.in_progress.as_ref().and_then(|op| Some((op.operation, op.branch.clone()?)));
     let detached = info.branch.is_none() && rebasing.is_none();
@@ -173,7 +205,7 @@ fn branch_badge(ix: usize, info: &WorktreeInfo, current: bool, p: &Palette) -> O
 }
 
 /// WorktreeBadges: uncommitted changes (orange), then ↑ ahead ↓ behind.
-fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>>, p: &Palette) -> Div {
+pub(super) fn badges(ix: usize, info: &WorktreeInfo, unpushed: Option<&Vec<(String, usize)>>, p: &Palette) -> Div {
     let ahead = unpushed.map(|b| b.iter().map(|(_, n)| n).sum()).unwrap_or(info.ahead);
     let mut lines: Vec<String> = vec![];
     match unpushed {
@@ -230,6 +262,63 @@ fn tilde(path: &str) -> String {
     git_cowork_core::dirs::tilde(path)
 }
 
+/// Changes the exceptions in the user's git config, one change at a time,
+/// with the workspaces as they are saved then. Runs git: not for the UI's
+/// thread, apart from single clicks.
+pub(super) fn with_exceptions<T>(f: impl FnOnce(&Place, &[Workspace]) -> Result<T, String>) -> Result<T, String> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    f(&Place::user(), &ws::load())
+}
+
+/// Saves a change to the workspaces. What one sets for its repositories (an
+/// exception in the git config) follows those that came or went, in the
+/// background: the task says what went wrong.
+pub(super) fn save_workspaces<T>(change: impl FnOnce(&mut Vec<Workspace>) -> T, cx: &mut App) -> std::io::Result<(T, Task<Option<String>>)> {
+    let (value, moved) = ws::update(|all| {
+        let who = |all: &[Workspace]| all.iter().map(|w| (w.id.clone(), w.repos.clone())).collect::<Vec<_>>();
+        let old = who(all);
+        let value = change(all);
+        (value, old != who(all))
+    })?;
+    let follow = if moved { cx.background_executor().spawn(async { with_exceptions(exceptions::apply).err() }) } else { Task::ready(None) };
+    Ok((value, follow))
+}
+
+/// At the start: the name, email and accounts of workspaces saved by an
+/// older version move into the git config.
+pub fn move_identities(cx: &mut App) {
+    let old = |w: &Workspace| !(w.user_name.is_empty() && w.user_email.is_empty() && w.accounts.is_empty());
+    if !ws::load().iter().any(old) {
+        return;
+    }
+    let move_all = || with_exceptions(|place, _| ws::update(|all| git_cowork_core::identity::move_into_exceptions(place, all)).map_err(|e| e.to_string())?);
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(e) = move_all() {
+                eprintln!("could not move the workspaces' identity: {e}");
+            }
+        })
+        .detach();
+}
+
+/// For changes with no place to show what went wrong afterwards.
+pub(super) fn report(follow: Task<Option<String>>, cx: &mut App) {
+    cx.background_executor()
+        .spawn(async move {
+            if let Some(e) = follow.await {
+                eprintln!("could not update the exceptions in the git config: {e}");
+            }
+        })
+        .detach();
+}
+
+/// What deleting a workspace does, for the question before it.
+pub(super) fn deletes_what(id: &str) -> String {
+    let list = tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.");
+    if !exceptions::of_workspace(&Place::user(), id).entries.is_empty() { format!("{list} {}", tr("The name, email and accounts it gave them go too.")) } else { list.into() }
+}
+
 impl HistoryView {
     /// The column is drawn: a workspace tab with the workspace still saved and shown.
     pub(super) fn workspace_shown(&self, cx: &App) -> bool {
@@ -256,7 +345,7 @@ impl HistoryView {
 
     fn toggle_workspace_node(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(state) = &self.workspace {
-            state.update(cx, |s, cx| s.update(|w| w.toggle(&id), cx));
+            state.update(cx, |s, cx| s.toggle(id, cx));
         }
     }
 
@@ -270,7 +359,7 @@ impl HistoryView {
         if node.kind != Kind::Folder {
             let (a, b, c, d) = (path.clone(), path.clone(), path.clone(), path.clone());
             open.push(item(tr("Open"), !gone && !current, Box::new(move |this, _, cx| this.show_in_workspace(a, cx))));
-            open.push(item(tr("Open in New Tab"), !gone, Box::new(move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenInTab(PathBuf::from(b))))));
+            open.push(item(tr("Open in New Tab"), !gone && !current, Box::new(move |_, _, cx| cx.emit(super::tabs::TabEvent::OpenInTab(PathBuf::from(b))))));
             outside.push(item(
                 tr("Open in Terminal"),
                 !gone,
@@ -317,8 +406,8 @@ impl HistoryView {
         if w.scan_root.is_some() {
             first.push(MenuItem::new(tr("Scan Folder Again"), |this, _, cx| this.rescan_workspace(cx)));
         }
-        let old = w.name.clone();
-        first.push(MenuItem::new(tr("Rename…"), move |this, window, cx| this.open_sheet(super::sheets::SheetKind::RenameWorkspace { old }, window, cx)));
+        let id = w.id.clone();
+        first.push(MenuItem::new(tr("Edit Workspace…"), move |_, _, cx| cx.emit(super::tabs::TabEvent::EditWorkspace(Some(id), vec![]))));
         if let Some(root) = w.scan_root.clone() {
             first.push(MenuItem::new(tr("Show in Files"), move |_, _, _| {
                 let _ = external::open(&root);
@@ -358,11 +447,29 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 let mut added = 0;
                 state.update(cx, |s, cx| s.update(|w| added = w.add(&new), cx));
+                this.name_exceptions(new, cx);
                 let chosen: Vec<String> = chosen.iter().map(|p| tilde(&p.to_string_lossy())).collect();
                 if found.is_empty() {
                     this.inform(tr("No git repositories found").into(), chosen.join("\n"), cx);
                 } else if added == 0 {
                     this.inform(tr("Already in this workspace").into(), found.iter().map(|f| tilde(f)).collect::<Vec<_>>().join("\n"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Names those just added that are set up differently by hand: what the
+    /// workspace sets doesn't count there.
+    fn name_exceptions(&mut self, added: Vec<String>, cx: &mut Context<Self>) {
+        let Some(w) = self.workspace.as_ref().and_then(|s| s.read(cx).workspace.clone()) else { return };
+        let added: Vec<String> = added.into_iter().filter(|r| w.repos.contains(r)).collect();
+        cx.spawn(async move |this, cx| {
+            let own = cx.background_executor().spawn(async move { git_cowork_core::identity::keep_their_own(&Place::user(), &w.id, &added) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(note) = super::dashboard::kept_note(&own) {
+                    this.inform(tr("Identity not changed").into(), note, cx);
                 }
             })
             .ok();
@@ -383,6 +490,7 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 let mut added = 0;
                 state.update(cx, |s, cx| s.update(|w| added = w.add_scanned(&found), cx));
+                this.name_exceptions(found, cx);
                 let title = match added {
                     0 => tr("No new repositories found").to_string(),
                     1 => tr("Added 1 repository").to_string(),
@@ -398,11 +506,12 @@ impl HistoryView {
     pub(super) fn confirm_delete_workspace(&mut self, id: String, name: String, cx: &mut Context<Self>) {
         self.ask(
             trf("Delete the workspace %@?", &[&name]),
-            tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.").into(),
+            deletes_what(&id),
             tr("Delete Workspace"),
             move |this, _, cx| {
-                if let Err(e) = ws::update(|all| all.retain(|w| w.id != id)) {
-                    this.inform(tr("Couldn't delete the workspace").into(), e.to_string(), cx);
+                match save_workspaces(|all| all.retain(|w| w.id != id), cx) {
+                    Ok(((), follow)) => report(follow, cx),
+                    Err(e) => this.inform(tr("Couldn't delete the workspace").into(), e.to_string(), cx),
                 }
                 if let Some(state) = &this.workspace {
                     state.update(cx, |s, cx| s.reload(cx));
@@ -413,7 +522,7 @@ impl HistoryView {
         );
     }
 
-    pub(super) fn workspace_column(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn workspace_column(&self, width: f32, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.workspace.clone() else { return div().into_any_element() };
         let s = state.read(cx);
         let Some(w) = s.workspace.clone() else { return div().into_any_element() };
@@ -504,6 +613,17 @@ impl HistoryView {
                 });
             let tip = if gone { trf("%@ is gone", &[&node.id]) } else { tilde(&node.id) };
             let color = if is_current { p.accent } else { p.secondary };
+            // The branch beside the name only where a readable part of it
+            // fits; else the row's help says it.
+            let info = status.get(&node.id).filter(|_| show_branch && !is_folder && !gone);
+            let inner = width - 16. - 12. - 16. * row.depth as f32;
+            let name_w = super::text_width(&node.name, 13., FontWeight::SEMIBOLD, window).min(inner * 0.7);
+            let counts = info.map_or(0., |i| if i.changes > 0 { 24. } else { 0. } + if i.ahead + i.behind > 0 { 28. } else { 0. });
+            let badge = info.filter(|_| inner - 28. - 30. - name_w - counts >= 52.).and_then(|i| branch_badge(ix, i, is_current, p));
+            let tip = match info.and_then(|i| i.branch.as_ref()) {
+                Some(b) if badge.is_none() => format!("{tip}\n{}", trf("On branch %@", &[b])),
+                _ => tip,
+            };
             list = list.child(
                 div()
                     .id(("ws-row", ix))
@@ -540,9 +660,7 @@ impl HistoryView {
                             .min_w_0()
                             .truncate(),
                     )
-                    .when(show_branch && node.kind != Kind::Folder && !gone, |d| {
-                        d.children(status.get(&node.id).and_then(|info| branch_badge(ix, info, is_current, p)))
-                    })
+                    .children(badge)
                     .child(div().flex_1())
                     .when(node.kind != Kind::Folder && !gone, |d| {
                         // A repository's ↑ counts every branch with commits to push.

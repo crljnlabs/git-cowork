@@ -90,6 +90,8 @@ impl HistoryView {
     pub(super) fn push(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let st = self.repo.status.clone();
         let Some(branch) = st.branch.clone() else {
+            // Nothing has run yet.
+            self.last_action = (0, 0);
             self.problem(
                 tr("Not on a branch").into(),
                 tr("You're on a commit, not a branch, so there's nothing to push. Create a branch here first.").into(),
@@ -550,8 +552,10 @@ impl HistoryView {
                 actions.push(self.stash_run_restore(label_owned.clone(), args.clone()));
             }
             GitFailure::Conflicts => {
-                title = tr("There are conflicts to resolve").into();
-                message = tr("Resolve the conflicted files in Changes, then continue.").into();
+                // None left: git solved them like last time (rerere, Settings › Git).
+                let solved = git_cowork_core::run::text(&self.repo.path, &["ls-files", "-u"]).is_empty();
+                title = if solved { tr("Git solved the conflicts the way you did before") } else { tr("There are conflicts to resolve") }.into();
+                message = if solved { tr("Check the files in Changes, then continue.") } else { tr("Resolve the conflicted files in Changes, then continue.") }.into();
             }
             GitFailure::IdentityUnknown => {
                 title = tr("Git doesn't know who you are yet").into();

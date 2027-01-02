@@ -12,7 +12,7 @@ use gpui_kit::base::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::diff::{DiffDocument, Kind, SplitKind};
+use git_cowork_core::diff::{Conflict, DiffDocument, Kind, Part, SplitKind};
 use git_cowork_core::run::GitError;
 use git_cowork_core::status::{self, Area, FileChange, HunkAction, WorkingStatus};
 use git_cowork_core::undo;
@@ -28,6 +28,8 @@ const BUTTON_HEIGHT: f32 = 22.;
 pub(super) mod diff_style {
     pub const LINE: f32 = 18.;
     pub const HUNK: f32 = 30.;
+    /// A conflict's heading (this app's own).
+    pub const CONFLICT: f32 = 24.;
     pub const NUMBER_PADDING: f32 = 8.;
     pub const SIGN: f32 = 18.;
     pub const TEXT_INSET: f32 = 4.;
@@ -124,6 +126,12 @@ fn message(cx: &App, c: &Composer) -> String {
     status::message(&c.summary.read(cx).value(), &c.description.read(cx).value())
 }
 
+/// Continue and Skip: the messages given in an interactive rebase still
+/// reach their commits.
+fn go_on(root: &std::path::Path, args: &[&str]) -> Result<(), GitError> {
+    git_cowork_core::log::run_env(root, args, None, &git_cowork_core::rebase::editor_env()).map(|_| ())
+}
+
 impl HistoryView {
     // ------------------------------------------------------------ actions
 
@@ -216,10 +224,18 @@ impl HistoryView {
         let root = self.repo.path.clone();
         cx.notify();
         self.action_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let r = cx.background_executor().spawn(async move { job(&root) }).await;
+            let (r, logged) = cx
+                .background_executor()
+                .spawn(async move {
+                    let before = git_cowork_core::log::version();
+                    let r = job(&root);
+                    (r, (before, git_cowork_core::log::version()))
+                })
+                .await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 this.busy_label = None;
+                this.last_action = logged;
                 this.note_remote_action(&label, r.is_ok());
                 // RepoModel: a fetch, pull or push that worked brings pull requests and CI up to date.
                 let l = label.to_lowercase();
@@ -242,11 +258,11 @@ impl HistoryView {
         self.run_git(tr("Unstage"), Refresh::Status, move |root| status::unstage(root, &files, has_head), |_, _, _, _| {}, window, cx);
     }
 
-    fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_git(tr("Stage"), Refresh::Status, status::stage_all, |_, _, _, _| {}, window, cx);
     }
 
-    fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_head = self.repo.status.head_oid.is_some();
         self.run_git(tr("Unstage"), Refresh::Status, move |root| status::unstage_all(root, has_head), |_, _, _, _| {}, window, cx);
     }
@@ -497,7 +513,7 @@ impl HistoryView {
         let limit = self.commit_limit;
         let started = std::time::Instant::now();
         self.watch.pass_start = Some(started);
-        let had_conflicts = !self.repo.status.conflicted.is_empty();
+        let had_conflicts = (!self.repo.status.conflicted.is_empty(), self.repo.status.operation.is_some());
         let started_for = root.clone();
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             match what {
@@ -842,7 +858,7 @@ impl HistoryView {
             (None, 0) => String::new(),
             (None, _) => "detached HEAD".to_string(),
         };
-        let short_prefix = if n == 0 { String::new() } else { format!("{n} on ") };
+        let short_prefix = if n == 0 { String::new() } else { format!("{n} {}", trf("on %@", &[&""])) };
         let short_name = branch.clone().unwrap_or_else(|| "detached".to_string());
         if task.is_some() && w(&long_prefix) + w(&long_name) > room && w(&short_prefix) + w(&short_name) > room {
             compact = true;
@@ -1533,7 +1549,7 @@ impl HistoryView {
                 buttons.push(
                     neutral_button("op-skip", tr("Skip"), p)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.run_git("Skip commit", Refresh::All, |root| git_cowork_core::remote::perform(root, &["rebase", "--skip"]), |_, _, _, _| {}, window, cx);
+                            this.run_git("Skip commit", Refresh::All, |root| go_on(root, &["rebase", "--skip"]), |_, _, _, _| {}, window, cx);
                         }))
                         .into_any_element(),
                 );
@@ -1544,7 +1560,7 @@ impl HistoryView {
                 primary_button("op-continue", tr("Continue"), None, p.accent, p)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let (label, args) = op.continue_args();
-                        this.run_git(label, Refresh::All, move |root| git_cowork_core::remote::perform(root, args), |_, _, _, _| {}, window, cx);
+                        this.run_git(label, Refresh::All, move |root| go_on(root, args), |_, _, _, _| {}, window, cx);
                     }))
                     .into_any_element()
             });
@@ -1748,6 +1764,42 @@ fn worktree_files(st: &WorkingStatus) -> Vec<FileChange> {
 
 // ---------------------------------------------------------------- diff rows
 
+/// A part's name, in the words of the menu that takes one side (Use Mine,
+/// Use Theirs; during a rebase Use My Commit, Use Upstream), and its color:
+/// the user's own is always the green one.
+fn conflict_part(part: Part, rebasing: bool, p: &Palette) -> (&'static str, Rgba) {
+    match (part, rebasing) {
+        (Part::Before, _) => (tr("Before both changes"), p.secondary),
+        (Part::Ours, false) => (tr("Mine"), p.added),
+        (Part::Theirs, false) => (tr("Theirs"), p.renamed),
+        (Part::Ours, true) => (tr("Upstream"), p.renamed),
+        (Part::Theirs, true) => (tr("My Commit"), p.added),
+    }
+}
+
+/// The background, number column and changed words of a conflict's lines.
+fn conflict_fill(tint: Rgba) -> (Option<Rgba>, Rgba, Option<Rgba>) {
+    (Some(alpha(tint, 0.12)), alpha(tint, 0.20), Some(alpha(tint, 0.34)))
+}
+
+/// A heading instead of git's marker line: whose lines follow.
+fn conflict_bar(at: &Conflict, rebasing: bool, p: &Palette) -> AnyElement {
+    use diff_style as ds;
+    let bar = div().flex().w_full().items_center().gap(px(6.)).px(px(ds::HUNK_INSET)).font_family(theme::FONT).whitespace_nowrap().overflow_hidden();
+    match at {
+        Conflict::Start(part, name) => {
+            let (title, tint) = conflict_part(*part, rebasing, p);
+            bar.h(px(ds::CONFLICT))
+                .bg(alpha(tint, 0.20))
+                .when(*part == Part::Ours, |d| d.border_t_1().border_color(p.separator))
+                .child(text(title, 11., p.text).font_weight(FontWeight::SEMIBOLD).flex_none())
+                .when(!name.is_empty(), |d| d.child(text(name.clone(), 11., p.secondary).min_w_0().truncate()))
+                .into_any_element()
+        }
+        _ => bar.h(px(ds::LINE)).border_b_1().border_color(p.separator).child(text(tr("End of the conflict"), 11., p.tertiary)).into_any_element(),
+    }
+}
+
 fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p: &Palette, cx: &mut Context<HistoryView>) -> AnyElement {
     use diff_style as ds;
     let line = &doc.lines[ix];
@@ -1755,6 +1807,9 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
     let number_w = digits * ds::DIGIT + ds::NUMBER_PADDING * 2.;
     let gutter_w = number_w * 2.;
     let gutter_bg = alpha(p.text, 0.035);
+    if let Some(at @ (Conflict::Start(..) | Conflict::End)) = &line.conflict {
+        return conflict_bar(at, doc.rebasing, p);
+    }
 
     match line.kind {
         Kind::Hunk => {
@@ -1841,6 +1896,13 @@ fn diff_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, p
                     (Some(alpha(p.deleted, 0.14)), alpha(p.deleted, 0.22), Some(alpha(p.deleted, 0.34)), Some(("−", p.deleted)))
                 }
                 _ => (None, gutter_bg, None, None),
+            };
+            let (bg, gutter, hl, sign) = match line.conflict {
+                Some(Conflict::Line(part)) => {
+                    let (bg, gutter, hl) = conflict_fill(conflict_part(part, doc.rebasing, p).1);
+                    (bg, gutter, hl, None)
+                }
+                _ => (bg, gutter, hl, sign),
             };
             let number = |n: Option<usize>| {
                 div()
@@ -2083,7 +2145,7 @@ fn split_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, 
     use diff_style as ds;
     let row = &doc.split_rows[ix];
     match row.kind {
-        SplitKind::Hunk | SplitKind::Meta => return row.left.map(|l| diff_row(doc, l, actions, busy, p, cx)).unwrap_or_else(|| div().into_any_element()),
+        SplitKind::Hunk | SplitKind::Meta | SplitKind::Conflict => return row.left.map(|l| diff_row(doc, l, actions, busy, p, cx)).unwrap_or_else(|| div().into_any_element()),
         SplitKind::Code | SplitKind::Note => {}
     }
     let digits = doc.max_line_number.to_string().len().max(3) as f32;
@@ -2114,6 +2176,13 @@ fn split_row(doc: &DiffDocument, ix: usize, actions: &[HunkAction], busy: bool, 
             Kind::Added => (Some(alpha(p.added, 0.14)), alpha(p.added, 0.22), Some(alpha(p.added, 0.34)), Some(("+", p.added))),
             Kind::Removed => (Some(alpha(p.deleted, 0.14)), alpha(p.deleted, 0.22), Some(alpha(p.deleted, 0.34)), Some(("−", p.deleted))),
             _ => (None, gutter_bg, None, None),
+        };
+        let (bg, gutter, hl, sign) = match line.conflict {
+            Some(Conflict::Line(part)) => {
+                let (bg, gutter, hl) = conflict_fill(conflict_part(part, doc.rebasing, p).1);
+                (bg, gutter, hl, None)
+            }
+            _ => (bg, gutter, hl, sign),
         };
         let number = if left { line.old } else { line.new };
         let mut styled = StyledText::new(SharedString::from(line.text.clone()));

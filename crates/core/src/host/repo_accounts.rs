@@ -27,12 +27,27 @@ impl Choice {
     pub fn shows_picker(&self) -> bool {
         self.has_remote && self.accounts.len() > 1
     }
+
+    /// The accounts to try when the current one can't see the repository.
+    /// None once the user picked one: then only that one counts.
+    pub fn untried(&self, config: &str) -> Vec<HostAccount> {
+        if picked(config, &self.host).is_some_and(|name| self.accounts.iter().any(|a| a.username.eq_ignore_ascii_case(name))) {
+            return Vec::new();
+        }
+        self.accounts.iter().filter(|a| a.id() != self.current.id()).cloned().collect()
+    }
 }
 
 /// Where a repository remembers its pick. Git ignores the key, so git in the
 /// terminal is unaffected.
 pub fn config_key(host: &str) -> String {
     format!("cowork.{host}.account")
+}
+
+/// The name picked for `host` in what CONFIG_PATTERN printed.
+pub fn picked<'a>(config: &'a str, host: &str) -> Option<&'a str> {
+    let key = config_key(host);
+    config.lines().rev().filter_map(|l| l.split_once(' ')).find(|(k, _)| *k == key).map(|(_, name)| name)
 }
 
 /// For `git config --get-regexp`: everything `choices` needs, in one call.
@@ -116,6 +131,16 @@ mod tests {
         assert_eq!(current("remote.origin.url https://gitlab.com/work/app").as_deref(), Some("Alice"));
         // Odd keys don't trip it up.
         assert_eq!(current("cowork.account x\ncowork.github.com.account work").as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn other_accounts_are_tried_until_one_is_picked() {
+        let accounts = [account("alice", "github.com"), account("work", "github.com"), account("lab", "gitlab.com")];
+        let others = |config: &str| choices(&accounts, config)[0].untried(config).into_iter().map(|a| a.username).collect::<Vec<_>>();
+        assert_eq!(others("remote.origin.url git@github.com:acme/app.git"), ["work"]);
+        assert!(others("remote.origin.url git@github.com:acme/app.git\ncowork.github.com.account Alice").is_empty());
+        // A pick of an account that's gone doesn't count.
+        assert_eq!(others("cowork.github.com.account gone"), ["work"]);
     }
 
     #[test]

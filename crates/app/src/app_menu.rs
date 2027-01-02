@@ -10,11 +10,11 @@ use git_cowork_core::workspace::Workspace;
 use gpui_kit::*;
 
 use crate::Quit;
-use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder};
+use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NewWorkspace, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder, ShowProjects};
 use crate::view::{
-    CheckForUpdates, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenRepository, OpenSettings, OpenTerminal, PopStash,
-    PullAction, PushAction, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
-    StashAction, ToggleLog, ToggleSidebar, ToggleWorkspace,
+    AddWorktree, BranchPull, CheckForUpdates, CleanUpBranches, CollapseSidebar, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenOnHost, OpenRepository, OpenSettings, OpenTerminal, PopStash,
+    PullAction, PushAction, RebaseFromHere, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
+    StageAll, StashAction, ToggleInspector, ToggleLog, TogglePanels, UnstageAll, ToggleSidebar, ToggleWorkspace,
 };
 use gpui_kit::base::input;
 
@@ -34,6 +34,9 @@ pub fn init(cx: &mut App) {
         ]);
     }
     refresh(cx);
+    if cfg!(target_os = "macos") {
+        cx.set_dock_menu(vec![item(tr("Projects"), ShowProjects), item(tr("New Tab"), NewTab)]);
+    }
 }
 
 /// Sets the menu bar again: Open Workspace lists the workspaces as they are now.
@@ -74,6 +77,8 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("Clone Repository…"), CloneRepository),
             item(tr("New Repository…"), NewRepository),
             MenuItem::separator(),
+            item(tr("Projects"), ShowProjects),
+            item(tr("New Workspace…"), NewWorkspace),
             item(tr("Scan Folder…"), ScanFolder),
             MenuItem::submenu(open_workspace),
             MenuItem::separator(),
@@ -94,8 +99,11 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("Filter Commits"), FocusSearch),
         ]),
         Menu::new(tr("View")).items([
+            item(tr("Show or Hide All Panels"), TogglePanels),
             item(tr("Show or Hide Workspace"), ToggleWorkspace),
             item(tr("Show or Hide Sidebar"), ToggleSidebar),
+            item(tr("Show or Hide Details"), ToggleInspector),
+            item(tr("Collapse or Expand the Sidebar"), CollapseSidebar),
             MenuItem::separator(),
             item(tr("History"), ShowHistory),
             item(tr("Board"), ShowBoard),
@@ -110,9 +118,18 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("Pull"), PullAction),
             item(tr("Push"), PushAction),
             MenuItem::separator(),
+            item(tr("Stage All"), StageAll),
+            item(tr("Unstage All"), UnstageAll),
+            MenuItem::separator(),
             item(tr("New Branch…"), NewBranch),
+            item(tr("Add worktree"), AddWorktree),
+            item(tr("Clean Up Branches…"), CleanUpBranches),
+            item(tr("Interactive Rebase from Here…"), RebaseFromHere),
             item(tr("Stash Changes…"), StashAction),
             item(tr("Pop Stash"), PopStash),
+            MenuItem::separator(),
+            item(tr("Pull Request for This Branch"), BranchPull),
+            item(tr("Open Repository in Browser"), OpenOnHost),
             MenuItem::separator(),
             item(tr("New Task…"), NewTask),
             item(tr("Request Review…"), RequestReview),

@@ -5,8 +5,17 @@
 # The bundle id stays com.crljnlabs.git-cowork-linux from before the rename
 # (the app was git-cowork-linux.app): macOS keeps its keychain access and
 # permissions, and it stays apart from the former Swift app (ai.smao.git-cowork).
+# --install puts it into /Applications as well, in place of the one there.
+# That copy doesn't offer updates: a release would replace your own build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+INSTALL=""
+case "${1:-}" in
+  "") ;;
+  --install) INSTALL="/Applications/git-cowork.app"; export GIT_COWORK_OWN_BUILD=1 ;;
+  *) echo "usage: $0 [--install]"; exit 2 ;;
+esac
 
 [ "$(uname -s)" = Darwin ] || { echo "macOS only"; exit 1; }
 # Homebrew's rustup leaves cargo out of PATH (keg-only); rustup.rs puts it
@@ -73,3 +82,15 @@ iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 echo "→ Signing (ad-hoc)"
 codesign --force --sign - --timestamp=none "$APP"
 echo "✓ Built $APP ($VERSION, $BUILD)"
+
+if [ -n "$INSTALL" ]; then
+  if pgrep -qf "^$INSTALL/Contents/MacOS/git-cowork"; then
+    echo "git-cowork is running: quit it (⌘Q), then run this again"; exit 1
+  fi
+  # Copied beside it first: a copy that fails leaves the installed app alone.
+  rm -rf "$INSTALL.new"
+  ditto "$APP" "$INSTALL.new"
+  rm -rf "$INSTALL"
+  mv "$INSTALL.new" "$INSTALL"
+  echo "✓ Installed $INSTALL"
+fi

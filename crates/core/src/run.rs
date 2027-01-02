@@ -119,6 +119,14 @@ pub fn execute(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Output {
 /// `execute` with extra environment variables (the cowork writes need a
 /// temporary GIT_INDEX_FILE and the commit identity).
 pub fn execute_env(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
+    let (start, t) = (std::time::SystemTime::now(), std::time::Instant::now());
+    let o = execute_unlogged(dir, args, input, env);
+    crate::log::record_background(dir, args, start, t.elapsed(), &o);
+    o
+}
+
+/// `execute_env` for log::run_env, which makes its own entry.
+pub(crate) fn execute_unlogged(dir: &Path, args: &[&str], input: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
     let mut c = command(dir, args);
     let own_askpass = c.get_envs().any(|(k, v)| k == crate::host::ssh_key::ASKPASS_ENV && v.is_some());
     c.envs(env.iter().copied());

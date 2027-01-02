@@ -2,6 +2,8 @@
 //! from its output (git runs with English messages), and how a branch
 //! catches up with its remote branch.
 
+use crate::i18n::{tr, trf};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitFailure {
     /// Push refused: the remote branch has commits this one doesn't.
@@ -50,6 +52,19 @@ pub fn is_auth_failure(stderr: &str) -> bool {
     ]
     .iter()
     .any(|n| s.contains(n))
+}
+
+/// Why the server didn't let the task sync in: git's own line about it
+/// (ssh prints a screenful), and the hint about 1Password only to those
+/// whose SSH key comes from there.
+pub fn sign_in_message(stderr: &str, one_password: bool) -> String {
+    let lines = || stderr.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = lines().rev().find(|l| is_auth_failure(l)).or_else(|| lines().next_back()).unwrap_or_default();
+    let said = trf("The server refused the sign-in: %@", &[&line]);
+    if one_password && stderr.to_lowercase().contains("permission denied (publickey") {
+        return format!("{said}\n{}", tr("Your SSH key is in 1Password: open and unlock it. The app tries again every minute."));
+    }
+    said
 }
 
 /// AutoFetch.Failure
@@ -233,6 +248,16 @@ impl CatchUp {
 mod tests {
     use super::*;
     use GitFailure as F;
+
+    #[test]
+    fn the_sign_in_message_names_the_cause() {
+        let ssh = "Warning: Permanently added 'github.com'\ngit@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.";
+        assert_eq!(sign_in_message(ssh, false), "The server refused the sign-in: git@github.com: Permission denied (publickey).");
+        assert!(sign_in_message(ssh, true).ends_with("The app tries again every minute."));
+        // Over https 1Password has nothing to do with it.
+        let https = "remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/a/b.git/'";
+        assert_eq!(sign_in_message(https, true), "The server refused the sign-in: fatal: Authentication failed for 'https://github.com/a/b.git/'");
+    }
 
     #[test]
     fn push() {

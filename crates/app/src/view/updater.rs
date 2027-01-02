@@ -218,6 +218,10 @@ fn fetch(current: &SemanticVersion) -> Result<(Option<GitHubRelease>, Option<Ins
 /// How this copy updates, from where it runs. GIT_COWORK_DEBUG_UPDATE_WAY
 /// (homebrew, terminal, powershell, download) shows another way's panel.
 fn way() -> UpdateWay {
+    // build-mac-app.sh --install: a release would replace the user's own build.
+    if option_env!("GIT_COWORK_OWN_BUILD").is_some() {
+        return UpdateWay::Development;
+    }
     with_install(update_check::update_way)
 }
 

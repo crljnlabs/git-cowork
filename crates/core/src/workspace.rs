@@ -42,6 +42,15 @@ pub struct Workspace {
     /// Tree nodes whose open/closed state differs from the default (folders
     /// open, repositories closed); the Mac's workspaceCollapsed(id) key.
     pub toggled: Vec<String>,
+    /// This app's own: its color.
+    pub color: crate::tab_groups::Color,
+    /// Only in files of before 2027: what its repositories commit as and
+    /// sign in with. It is in the git config now
+    /// (`identity::move_into_exceptions`).
+    pub user_name: String,
+    pub user_email: String,
+    /// Accounts as "user@host", one per server.
+    pub accounts: Vec<String>,
 }
 
 impl Workspace {
@@ -49,6 +58,13 @@ impl Workspace {
         let mut ws = Workspace { id: new_id(), name: name.to_string(), ..Default::default() };
         ws.append(repos);
         ws
+    }
+
+    /// From a scan of `root` with only `picked` in it. The others count as
+    /// removed by hand, so scanning again brings only new ones.
+    pub fn from_scan(name: &str, root: &str, depth: usize, found: &[String], picked: &[String]) -> Self {
+        let removed = found.iter().filter(|r| !picked.contains(r)).cloned().collect();
+        Workspace { scan_root: Some(root.to_string()), scan_depth: Some(depth), removed, ..Self::new(name, picked) }
     }
 
     /// Adds the repositories not already in it, keeping their order. Picked
@@ -161,6 +177,10 @@ pub fn parse(text: &str) -> Vec<Workspace> {
             }
             "removed" => ws.removed.push(v),
             "toggled" => ws.toggled.push(v),
+            "color" => ws.color = crate::tab_groups::Color::parse(&v),
+            "user_name" => ws.user_name = v,
+            "user_email" => ws.user_email = v,
+            "account" => ws.accounts.push(v),
             _ => {}
         }
     }
@@ -172,6 +192,14 @@ pub fn serialize(all: &[Workspace]) -> String {
     let mut out = String::new();
     for ws in all {
         out.push_str(&format!("[workspace {}]\nname = {}\n", ws.id, escape(&ws.name)));
+        if ws.color != Default::default() {
+            out.push_str(&format!("color = {}\n", ws.color.name()));
+        }
+        for (key, value) in [("user_name", &ws.user_name), ("user_email", &ws.user_email)] {
+            if !value.is_empty() {
+                out.push_str(&format!("{key} = {}\n", escape(value)));
+            }
+        }
         if let Some(r) = &ws.scan_root {
             out.push_str(&format!("scan_root = {}\n", escape(r)));
         }
@@ -181,7 +209,7 @@ pub fn serialize(all: &[Workspace]) -> String {
         if let Some(l) = &ws.last_repo {
             out.push_str(&format!("last_repo = {}\n", escape(l)));
         }
-        for (key, list) in [("repo", &ws.repos), ("removed", &ws.removed), ("toggled", &ws.toggled)] {
+        for (key, list) in [("repo", &ws.repos), ("removed", &ws.removed), ("toggled", &ws.toggled), ("account", &ws.accounts)] {
             for p in list {
                 out.push_str(&format!("{key} = {}\n", escape(p)));
             }
@@ -622,6 +650,25 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
+    #[test]
+    fn color_and_identity_are_kept_and_older_files_still_read() {
+        let ws = Workspace {
+            id: "1".into(),
+            name: "Work".into(),
+            repos: s(&["/a"]),
+            color: crate::tab_groups::Color::Red,
+            user_name: "Sam = Doe".into(),
+            user_email: "sam@work.example".into(),
+            accounts: s(&["sam@github.com"]),
+            ..Default::default()
+        };
+        assert_eq!(parse(&serialize(std::slice::from_ref(&ws))), [ws]);
+        let old = parse("[workspace 1]\nname = Work\nrepo = /a\n");
+        assert_eq!(old, [Workspace { id: "1".into(), name: "Work".into(), repos: s(&["/a"]), ..Default::default() }]);
+        // Nothing set: the file reads as before.
+        assert!(!serialize(&old).contains("color"));
+    }
+
     // WorkspaceTests
 
     #[test]
@@ -643,6 +690,14 @@ mod tests {
         assert_eq!(ws.start_repo(), Some("/a"));
         ws.last_repo = Some("/gone".into());
         assert_eq!(ws.start_repo(), Some("/a"));
+    }
+
+    #[test]
+    fn a_scan_keeps_out_what_was_not_picked() {
+        let mut ws = Workspace::from_scan("W", "/", 1, &s(&["/a", "/b"]), &s(&["/b"]));
+        assert_eq!(ws.repos, s(&["/b"]));
+        assert_eq!(ws.add_scanned(&s(&["/a", "/b", "/c"])), 1);
+        assert_eq!(ws.repos, s(&["/b", "/c"]));
     }
 
     #[test]

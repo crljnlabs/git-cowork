@@ -64,8 +64,9 @@ impl HistoryView {
     /// within CommandLogHeight.range; the height is saved once the line rests.
     /// `column` holds the panels, the log and the status bar.
     pub(super) fn drag_log_divider(&mut self, column: Bounds<Pixels>, y: f32, cx: &mut Context<Self>) {
-        let available = f32::from(column.size.height) - m::STATUSBAR;
-        let bottom = f32::from(column.bottom()) - m::STATUSBAR;
+        // The column ends above the status bar.
+        let available = f32::from(column.size.height);
+        let bottom = f32::from(column.bottom());
         let (lo, hi) = command_log_height::range(available);
         let height = (bottom - y).clamp(lo, hi).round();
         if height == settings::current().command_log_height {
@@ -84,8 +85,22 @@ impl HistoryView {
     }
 
     fn log_entries(&self) -> Vec<Entry> {
-        let all = log::entries();
+        let all = if settings::current().log_all { log::all_entries() } else { log::entries() };
         if self.log_this_worktree_only { all.into_iter().filter(|e| e.directory == self.repo.path).collect() } else { all }
+    }
+
+    /// Copies `s`; the button says so for a moment.
+    pub(super) fn copy_log(&mut self, s: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(s));
+        self.log_copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            this.update(cx, |this, cx| {
+                this.log_copied = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// StatusBar.activity: a spinner with what's running, else the last
@@ -103,6 +118,9 @@ impl HistoryView {
         let Some(last) = log::entries().into_iter().rev().find(|e| e.directory == self.repo.path) else {
             return div().into_any_element();
         };
+        // One line: a commit's message may have more.
+        let line = last.command_line();
+        let line = line.split_once('\n').map_or(line.clone(), |(first, _)| format!("{first}…"));
         let help = if last.succeeded { last.command_line() } else { last.output.clone() };
         div()
             .id("last-command")
@@ -112,7 +130,7 @@ impl HistoryView {
             .min_w_0()
             .tooltip(super::help::help(help, p.dark))
             .child(icon(if last.succeeded { "circle-check" } else { "octagon-x" }, 11., if last.succeeded { p.secondary } else { p.deleted }))
-            .child(text(last.command_line(), 11., p.secondary).font_family(theme::MONO).whitespace_nowrap().overflow_hidden().text_ellipsis().max_w(px(380.)))
+            .child(text(line, 11., p.secondary).font_family(theme::MONO).whitespace_nowrap().overflow_hidden().text_ellipsis().max_w(px(380.)))
             .child(text(format!("{:.1}s", last.duration.as_secs_f32()), 11., p.tertiary))
             .into_any_element()
     }
@@ -120,6 +138,15 @@ impl HistoryView {
     pub(super) fn log_panel(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.log_entries();
         let only = self.log_this_worktree_only;
+        let all = settings::current().log_all;
+        // Like a terminal: new lines scroll it down, unless the user is
+        // reading further up.
+        let newest = entries.last().map_or(0, |e| e.id);
+        let seen = self.log_seen.replace(newest);
+        let at_end = self.log_scroll.offset().y <= px(20.) - self.log_scroll.max_offset().y;
+        if newest != seen && (seen == 0 || at_end) {
+            self.log_scroll.scroll_to_bottom();
+        }
         let header = div()
             .flex()
             .flex_none()
@@ -132,30 +159,29 @@ impl HistoryView {
             .child(text(tr("Command log"), 11., p.secondary).font_weight(FontWeight::SEMIBOLD))
             .child(text(entries.len().to_string(), 11., p.tertiary))
             .child(div().flex_1())
-            .child(
-                div()
-                    .id("log-only-here")
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .size(px(13.))
-                            .rounded(px(3.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(only, |d| d.bg(p.accent))
-                            .when(!only, |d| d.border_1().border_color(p.tertiary))
-                            .when(only, |d| d.child(icon("check", 10., theme::white(1., 1.)))),
-                    )
-                    .child(text(tr("This worktree only"), 11., p.text))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.log_this_worktree_only = !this.log_this_worktree_only;
-                        cx.notify();
-                    })),
-            )
+            .child(checkbox("log-all", tr("All commands"), all, p).mr(px(8.)).tooltip(super::help::help(tr("Also show what the app runs by itself, like git status"), p.dark)).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.log_seen.set(0);
+                    super::change_panels(|s| s.log_all = !s.log_all, cx);
+                },
+            )))
+            .child(checkbox("log-only-here", tr("This worktree only"), only, p).on_click(cx.listener(|this, _, _, cx| {
+                this.log_this_worktree_only = !this.log_this_worktree_only;
+                this.log_seen.set(0);
+                cx.notify();
+            })))
+            .when(!entries.is_empty(), |d| {
+                let shown = log::transcript(&entries);
+                d.child(
+                    div()
+                        .id("log-copy-all")
+                        .ml(px(8.))
+                        .cursor_pointer()
+                        .tooltip(super::help::help(tr("Copy the commands shown here, with git's output"), p.dark))
+                        .child(text(if self.log_copied.is_some() { tr("Copied") } else { tr("Copy All") }, 11., p.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy_log(shown.clone(), cx))),
+                )
+            })
             .child(
                 div()
                     .id("log-clear")
@@ -170,7 +196,7 @@ impl HistoryView {
         let body: AnyElement = if entries.is_empty() {
             empty_state("square-terminal", tr("No commands yet"), Some(tr("Fetch, push, commit and other actions show up here with git's output.")), p).into_any_element()
         } else {
-            let mut list = div().id("log-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(m::PANEL_PADDING)).py(px(4.));
+            let mut list = div().id("log-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.log_scroll).px(px(m::PANEL_PADDING)).py(px(4.));
             for e in entries.iter() {
                 list = list.child(log_row(e, p));
             }
@@ -193,8 +219,22 @@ impl HistoryView {
     }
 }
 
+fn checkbox(id: &'static str, title: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .cursor_pointer()
+        .child(super::sheets::check_box(on, p))
+        .child(text(title, 11., p.text))
+}
+
 /// LogRow: ✓/✕, "$ command", folder, duration, time; output below.
 fn log_row(e: &Entry, p: &Palette) -> AnyElement {
+    let line = e.command_line();
+    // Grey for what the app ran by itself.
+    let (ok, failed) = if e.background { (p.secondary, p.secondary) } else { (p.added, p.deleted) };
     let folder = e.directory.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     div()
         .flex()
@@ -204,17 +244,31 @@ fn log_row(e: &Entry, p: &Palette) -> AnyElement {
         .child(
             div()
                 .flex()
-                .items_center()
+                // A command of several lines starts beside its icon.
+                .when(!line.contains('\n'), |d| d.items_center())
+                .when(line.contains('\n'), |d| d.items_start())
                 .gap(px(8.))
-                .child(icon(if e.succeeded { "circle-check" } else { "octagon-x" }, 13., if e.succeeded { p.added } else { p.deleted }))
-                .child(text(format!("$ {}", e.command_line()), 12., p.text).font_family(theme::MONO).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap())
+                .child(icon(if e.succeeded { "circle-check" } else { "octagon-x" }, 13., if e.succeeded { ok } else { failed }))
+                .child(text(format!("$ {line}"), 12., p.text).font_family(theme::MONO).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap())
                 .child(text(folder, 11., p.tertiary))
                 .child(text(format!("{:.2}s", e.duration.as_secs_f32()), 11., p.tertiary))
-                .child(text(clock(e), 11., p.tertiary)),
+                .child(text(clock(e), 11., p.tertiary))
+                .child(
+                    div()
+                        .id(("log-copy", e.id))
+                        .flex_none()
+                        .p(px(2.))
+                        .rounded(px(3.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.card_fill))
+                        .tooltip(super::help::help(tr("Copy Command"), p.dark))
+                        .child(icon("copy", 11., p.secondary))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.clone()))),
+                ),
         )
         .when(!e.output.is_empty(), |d| {
             d.child(
-                text(e.output.clone(), 11., if e.succeeded { p.secondary } else { p.deleted })
+                text(e.output.clone(), 11., if e.succeeded { p.secondary } else { failed })
                     .font_family(theme::MONO)
                     .line_height(px(15.))
                     .pl(px(21.)),

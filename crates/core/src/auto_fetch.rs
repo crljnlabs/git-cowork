@@ -3,8 +3,9 @@
 
 use std::time::{Duration, SystemTime};
 
-/// Time between fetches while the app is in front.
-pub const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Minutes between fetches while the app is in front, as Settings offers
+/// them (this app's own; the Mac has 5).
+pub const MINUTES: [u64; 4] = [1, 5, 15, 30];
 /// First fetch after a window opens.
 pub const FIRST_DELAY: Duration = Duration::from_secs(10);
 /// How often the timer wakes up to check. Same tick as the task sync.
@@ -23,6 +24,7 @@ pub struct Conditions {
     /// The last automatic fetch failed to sign in: retrying with the same
     /// wrong credentials can lock the account, so wait for one of the user's.
     pub paused_for_sign_in: bool,
+    pub interval: Duration,
     pub opened_at: SystemTime,
     /// Last fetch of this repository, automatic or not.
     pub last_fetch: Option<SystemTime>,
@@ -36,7 +38,7 @@ pub fn is_due(c: &Conditions, now: SystemTime) -> bool {
     // A recent fetch from anywhere (toolbar, another window, the terminal)
     // counts, even if it came before this window opened.
     match c.last_fetch {
-        Some(last) => since(last) >= INTERVAL,
+        Some(last) => since(last) >= c.interval,
         None => since(c.opened_at) >= FIRST_DELAY,
     }
 }
@@ -45,6 +47,8 @@ pub fn is_due(c: &Conditions, now: SystemTime) -> bool {
 mod tests {
     use super::*;
     use crate::failure::{FetchFailure, classify_fetch};
+
+    const INTERVAL: Duration = Duration::from_secs(5 * 60);
 
     fn opened() -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000)
@@ -57,6 +61,7 @@ mod tests {
             has_remotes: true,
             action_running: false,
             paused_for_sign_in: false,
+            interval: INTERVAL,
             opened_at: opened(),
             last_fetch: None,
         };
@@ -78,6 +83,9 @@ mod tests {
         let c = conditions(|c| c.last_fetch = Some(last));
         assert!(!is_due(&c, last + INTERVAL - Duration::from_secs(1)));
         assert!(is_due(&c, last + INTERVAL));
+        let c = conditions(|c| (c.last_fetch, c.interval) = (Some(last), INTERVAL * 3));
+        assert!(!is_due(&c, last + INTERVAL));
+        assert!(is_due(&c, last + INTERVAL * 3));
     }
 
     #[test]

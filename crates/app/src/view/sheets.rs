@@ -25,6 +25,7 @@ use crate::theme::{self, Palette, alpha};
 
 pub(super) mod merge;
 mod publish;
+mod delete_branch;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SheetKind {
@@ -48,14 +49,14 @@ pub enum SheetKind {
     RequestReview { branch: String },
     /// TeamSheet: handle, name and email per member; inputs come in threes.
     Team,
-    /// RenameWorkspaceSheet.
-    RenameWorkspace { old: String },
     /// CreatePullSheet: title, description, base, draft; pushes first if needed.
     CreatePull { branch: String },
     /// Merge Pull Request (this app's own): asks GitHub, then merges.
     MergePull { number: i64 },
     /// It is merged: what is left of it and can be deleted.
     PullMerged { number: i64 },
+    /// Delete a branch: here, on the server, with its worktree.
+    DeleteBranch { name: String },
     /// CreateReleaseSheet: a release for `tag`, or for a new tag at `sha`.
     /// The tag is pushed first; the release's page opens afterwards.
     CreateRelease { tag: Option<String>, sha: String },
@@ -100,6 +101,8 @@ pub struct Sheet {
     publish: Option<publish::PublishState>,
     /// Merge Pull Request: what GitHub says about it, later what is left.
     merge: Option<merge::MergeSheet>,
+    /// Delete a branch: how it stands, and what is ticked.
+    delete: Option<delete_branch::DeleteBranch>,
     _subs: Vec<Subscription>,
 }
 
@@ -188,8 +191,7 @@ impl HistoryView {
             SheetKind::NewBranch { .. } => vec![field(tr("Branch name"), "", window, cx)],
             SheetKind::NewTag { .. } => vec![field(tr("Tag name, e.g. v1.2.0"), "", window, cx), field(tr("Message (optional, makes an annotated tag)"), "", window, cx)],
             SheetKind::RenameBranch(old) => vec![field(tr("New name"), old, window, cx)],
-            SheetKind::RenameWorkspace { old } => vec![field(tr("Name"), old, window, cx)],
-            SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => vec![],
+            SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } | SheetKind::DeleteBranch { .. } => vec![],
             SheetKind::Stash => vec![field(tr("Message (optional)"), "", window, cx)],
             // "Use for all repositories" starts on.
             SheetKind::Identity => vec![field(tr("Name"), &full_user_name(), window, cx), field(tr("Email"), "", window, cx)],
@@ -328,6 +330,7 @@ impl HistoryView {
             start: Vec::new(),
             publish: None,
             merge: None,
+            delete: None,
             _subs: subs,
         });
         publish::opened(self, cx);
@@ -444,8 +447,8 @@ impl HistoryView {
             }
             SheetKind::Stash => (true, None),
             SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => (merge::state(s), None),
+            SheetKind::DeleteBranch { .. } => (!busy && delete_branch::state(s), None),
             SheetKind::Identity => (!v0.trim().is_empty() && s.value(1, cx).contains('@'), None),
-            SheetKind::RenameWorkspace { old } => (!v0.trim().is_empty() && v0.trim() != old, None),
             SheetKind::NewTask { .. } => (!v0.trim().is_empty(), None),
             SheetKind::StartTask { id, .. } => {
                 let branch = self.cowork.task(id).and_then(git_cowork_core::task_start::branch_name);
@@ -520,14 +523,6 @@ impl HistoryView {
                 }
                 cx.notify();
                 self.run_start_sheet(id, branch, check, chosen, window, cx);
-            }
-            SheetKind::RenameWorkspace { .. } => {
-                let name = v0.trim().to_string();
-                if let Some(state) = self.workspace.clone() {
-                    state.update(cx, |w, cx| w.update(move |w| w.name = name, cx));
-                }
-                self.close_sheet(window, cx);
-                cx.emit(super::tabs::TabEvent::WorkspacesChanged);
             }
             SheetKind::Team => {
                 let members: Vec<TeamMember> = team_rows(s, cx)
@@ -743,6 +738,7 @@ impl HistoryView {
             }
             SheetKind::Publish { .. } => publish::submit(self, window, cx),
             SheetKind::MergePull { .. } | SheetKind::PullMerged { .. } => merge::submit(self, window, cx),
+            SheetKind::DeleteBranch { name } => delete_branch::submit(self, name, window, cx),
             SheetKind::AddRemote { then_push } => {
                 let url = v1.trim().to_string();
                 let name = v0.clone();
@@ -979,10 +975,6 @@ impl HistoryView {
             SheetKind::RenameBranch(old) => {
                 body = body.child(field(&s.inputs[0], p)).children(note.clone().map(error_text));
                 (trf("Rename %@", &[&old]), tr("Rename"))
-            }
-            SheetKind::RenameWorkspace { .. } => {
-                body = body.child(field(&s.inputs[0], p));
-                (tr("Rename Workspace").into(), tr("Rename"))
             }
             SheetKind::StartTask { id, .. } => {
                 use super::task_start::Place;
@@ -1343,6 +1335,11 @@ impl HistoryView {
             }
             SheetKind::PullMerged { number } => {
                 let (title, content, confirm) = merge::merged_body(self, s, *number, p, cx);
+                body = body.child(content);
+                (title, confirm)
+            }
+            SheetKind::DeleteBranch { name } => {
+                let (title, content, confirm) = delete_branch::body(s, name, p, cx);
                 body = body.child(content);
                 (title, confirm)
             }
@@ -1932,7 +1929,7 @@ pub(super) fn field(state: &Entity<InputState>, p: &Palette) -> Div {
 }
 
 /// NSButton (push button): white with a hairline, the default one blue.
-pub(super) fn push_button(id: &'static str, title: &'static str, default: bool, enabled: bool, p: &Palette) -> Stateful<Div> {
+pub(super) fn push_button(id: impl Into<ElementId>, title: &'static str, default: bool, enabled: bool, p: &Palette) -> Stateful<Div> {
     let (bg, fg) = match (default, enabled) {
         (true, true) => (p.accent, theme::white(1., 1.)),
         (_, false) => (if p.dark { theme::white(1., 0.05) } else { theme::white(0., 0.03) }, p.tertiary),
@@ -1988,6 +1985,29 @@ pub(super) fn check_box(on: bool, p: &Palette) -> Div {
         .when(on, |d| d.bg(p.accent))
         .when(!on, |d| d.border_1().border_color(p.tertiary))
         .when(on, |d| d.child(icon("check", 11., theme::white(1., 1.))))
+}
+
+/// One thing that can go, in the sheets that delete several: the tick, what
+/// it is, and under it what to know about it.
+fn tick_row(id: &'static str, title: impl Into<SharedString>, on: bool, enabled: bool, details: Vec<(String, Rgba)>, p: &Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .when(!enabled, |d| d.opacity(0.45))
+        .when(enabled, |d| d.cursor_pointer())
+        .child(div().pt(px(1.)).child(check_box(on, p)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(text(title, 13., p.text).line_height(px(16.)))
+                .children(details.into_iter().map(|(t, c)| text(t, 11., c).line_height(px(14.)))),
+        )
 }
 
 /// NSFullUserName: the full name from the password database (the GECOS

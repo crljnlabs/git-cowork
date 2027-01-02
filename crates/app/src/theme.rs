@@ -169,6 +169,9 @@ pub struct Palette {
     pub secondary: Rgba,
     pub tertiary: Rgba,
     pub separator: Rgba,
+    /// Between the window's panels: the separator alone hardly shows on
+    /// some screens (this app's own, asked for by the user).
+    pub panel_divider: Rgba,
     pub accent: Rgba,
     pub card_fill: Rgba,
     pub card_border: Rgba,
@@ -248,6 +251,7 @@ impl Palette {
             secondary: white(0.0, 0.50),
             tertiary: white(0.0, 0.26),
             separator: white(0.0, 0.10),
+            panel_divider: white(0.0, 0.20),
             accent,
             card_fill: white(0.0, 0.067),
             card_border: white(0.0, 0.08),
@@ -278,6 +282,7 @@ impl Palette {
             secondary: white(1.0, 0.55),
             tertiary: white(1.0, 0.28),
             separator: white(1.0, 0.10),
+            panel_divider: white(1.0, 0.24),
             accent,
             card_fill: white(1.0, 0.04),
             card_border: white(1.0, 0.08),

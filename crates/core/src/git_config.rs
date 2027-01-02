@@ -25,6 +25,23 @@ pub const PULL_REBASE: &str = "pull.rebase";
 pub const PUSH_AUTO_SETUP_REMOTE: &str = "push.autoSetupRemote";
 pub const FETCH_PRUNE: &str = "fetch.prune";
 pub const COMMIT_SIGN: &str = "commit.gpgsign";
+pub const TAG_SIGN: &str = "tag.gpgsign";
+pub const SIGNING_KEY: &str = "user.signingkey";
+pub const SIGNING_FORMAT: &str = "gpg.format";
+/// No commit without an email set here, instead of one made up from the
+/// computer's name.
+pub const USE_CONFIG_ONLY: &str = "user.useConfigOnly";
+/// How a conflict was solved is remembered, and the result staged when the
+/// same one comes up again.
+pub const REUSE_SOLVED: &str = "rerere.enabled";
+pub const REUSE_STAGES: &str = "rerere.autoUpdate";
+/// What git writes into a file with a conflict.
+pub const CONFLICT_STYLE: &str = "merge.conflictStyle";
+pub const LINE_ENDINGS: &str = "core.autocrlf";
+pub const EDITOR: &str = "core.editor";
+pub const DIFF_TOOL: &str = "diff.tool";
+pub const MERGE_TOOL: &str = "merge.tool";
+pub const IGNORE_FILE: &str = "core.excludesFile";
 
 /// One `key=value` line; `value` is None for a bare `key` (true to git).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +86,7 @@ fn is_false(v: &str) -> bool {
 
 /// git's key equality: section and name without case, a subsection
 /// (between the first and the last dot) as written.
-fn same_key(a: &str, b: &str) -> bool {
+pub fn same_key(a: &str, b: &str) -> bool {
     let split = |k: &str| -> (String, String, String) {
         match (k.find('.'), k.rfind('.')) {
             (Some(i), Some(j)) if i < j => (k[..i].to_ascii_lowercase(), k[i + 1..j].to_string(), k[j + 1..].to_ascii_lowercase()),
@@ -163,6 +180,105 @@ pub fn write(scope: Scope, key: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// Adds `key` at the end of the file, next to values it has already.
+pub fn add(scope: Scope, key: &str, value: &str) -> Result<(), String> {
+    done(git(scope, &["--add", key, value]), &[])
+}
+
+/// Removes `key` where it has exactly this value.
+pub fn remove(scope: Scope, key: &str, value: &str) -> Result<(), String> {
+    // A pattern, not --fixed-value: that needs git 2.30.
+    let mut pattern = String::from("^");
+    for c in value.chars() {
+        if r"\.[{()*+?^$|".contains(c) {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    done(git(scope, &["--unset-all", key, &(pattern + "$")]), &[5])
+}
+
+fn done(mut c: Command, fine: &[i32]) -> Result<(), String> {
+    let out = c.output().map_err(|e| e.to_string())?;
+    if out.status.success() || out.status.code().is_some_and(|c| fine.contains(&c)) { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+/// What a signing key is, for gpg.format: an SSH key (itself, or the path
+/// of its file) or one of GPG's.
+pub fn signing_format(key: &str) -> &'static str {
+    let ssh = ["ssh-", "key::", "ecdsa-", "sk-"].iter().any(|p| key.starts_with(p)) || key.ends_with(".pub") || key.contains(".ssh/") || key.contains(".ssh\\");
+    if ssh { "ssh" } else { "openpgp" }
+}
+
+/// Whether a conflict also shows the text before both sides changed it.
+pub fn shows_before(config: &Config) -> bool {
+    matches!(config.text(CONFLICT_STYLE), "diff3" | "zdiff3")
+}
+
+/// The style for that: zdiff3 keeps lines both sides changed alike out of
+/// the conflict. git before 2.35 stops at a style it doesn't know, so there
+/// it is diff3. Starts git.
+pub fn style_with_before() -> &'static str {
+    let out = crate::run::program("git").arg("--version").stdin(Stdio::null()).output();
+    if out.is_ok_and(|o| version(&String::from_utf8_lossy(&o.stdout)) >= (2, 35)) { "zdiff3" } else { "diff3" }
+}
+
+/// "git version 2.54.0 (Apple Git-157)": 2 and 54.
+fn version(out: &str) -> (u32, u32) {
+    let mut numbers = out.split_whitespace().nth(2).unwrap_or("").split('.').map(|n| n.parse().unwrap_or(0));
+    (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0))
+}
+
+/// "The same line endings for everyone", as git has it on this system: text
+/// is stored with LF. Windows gets its own line ends in the files, and back
+/// to LF in a commit; elsewhere only a stray CRLF is turned into LF.
+pub const SAME_LINE_ENDINGS: &str = if cfg!(windows) { "true" } else { "input" };
+
+/// Whether that is on. Git for Windows sets it for the whole computer.
+/// Asks git when the user's config doesn't say: not for the UI's thread.
+pub fn same_line_endings(config: &Config) -> bool {
+    if config.get(LINE_ENDINGS).is_some() {
+        return config.on(LINE_ENDINGS);
+    }
+    let mut c = crate::run::program("git");
+    c.args(["config", "--system", "--get", LINE_ENDINGS]).stdin(Stdio::null());
+    c.output().is_ok_and(|o| o.status.success() && !is_false(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// The ignore file for every repository: the one set, else git's default.
+pub fn ignore_file(config: &Config) -> Option<PathBuf> {
+    let set = config.text(IGNORE_FILE);
+    if !set.is_empty() {
+        return Some(crate::dirs::untilde(set));
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| crate::dirs::home().map(|h| h.join(".config")))?;
+    Some(base.join("git").join("ignore"))
+}
+
+/// The tools `git difftool` or `git mergetool` (`which`) can start here.
+/// git asks each of them, which takes seconds: not for the UI's thread.
+pub fn tools(which: &str) -> Vec<String> {
+    let mut c = crate::run::program("git");
+    c.args([which, "--tool-help"]).env("LC_ALL", "C.UTF-8").stdin(Stdio::null());
+    if let Some(home) = crate::dirs::home() {
+        c.current_dir(home);
+    }
+    c.output().map(|o| parse_tools(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+fn parse_tools(help: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    // First those that can run, then a second list of those that can't.
+    for line in help.lines().take_while(|l| !l.contains("not currently available")) {
+        let Some(name) = line.strip_prefix("\t\t").and_then(|l| l.split_whitespace().next()) else { continue };
+        let name = name.strip_suffix(".cmd").unwrap_or(name).to_string();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 /// A switch: "true" or "false" (written out, so a true from the system
 /// config can be turned off here).
 pub fn write_on(scope: Scope, key: &str, on: bool) -> Result<(), String> {
@@ -228,6 +344,128 @@ mod tests {
         let c = read(scope).unwrap();
         assert!(!c.on(PUSH_AUTO_SETUP_REMOTE));
         assert_eq!(c.get(NAME), None);
+    }
+
+    #[test]
+    fn only_tools_that_can_run_are_offered() {
+        let help = "'git mergetool --tool=<tool>' may be set to one of the following:\n\t\tmeld             Use Meld\n\t\tvimdiff          Use Vim\n\n\tuser-defined:\n\t\tmine.cmd echo hi\n\nThe following tools are valid, but not currently available:\n\t\taraxis           Use Araxis Merge\n";
+        assert_eq!(parse_tools(help), ["meld", "vimdiff", "mine"]);
+    }
+
+    #[test]
+    fn signing_keys_say_what_they_are() {
+        for (key, format) in [("ssh-ed25519 AAAA", "ssh"), ("~/.ssh/id_ed25519.pub", "ssh"), ("~/.ssh/work", "ssh"), (r"C:\Users\Sam\.ssh\id", "ssh"), ("key::sk-ssh AAAA", "ssh"), ("0A1B2C3D4E5F", "openpgp"), ("", "openpgp")] {
+            assert_eq!(signing_format(key), format, "{key}");
+        }
+    }
+
+    /// A throwaway repository with these settings of its own.
+    fn repo(name: &str, config: &[(&str, &str)]) -> (TempDir, impl Fn(&[&str]) -> String) {
+        let t = TempDir::new(name);
+        let dir = t.path.clone();
+        let git = move |args: &[&str]| {
+            let o = crate::run::program("git").arg("-C").arg(&dir).args(args).env("GIT_EDITOR", "true").output().unwrap();
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        for (k, v) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null"), ("core.autocrlf", "false")].iter().chain(config) {
+            git(&["config", k, v]);
+        }
+        (t, git)
+    }
+
+    #[test]
+    fn windows_line_ends_are_stored_like_everyones() {
+        let (t, git) = repo("lineends", &[]);
+        let file = |name: &str, text: &str| std::fs::write(t.path.join(name), text).unwrap();
+        file("old.txt", "one\r\ntwo\r\n");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "before"]);
+        git(&["config", LINE_ENDINGS, SAME_LINE_ENDINGS]);
+
+        file("new.txt", "one\r\ntwo\r\n");
+        file("picture.bin", "\0\r\n\0");
+        git(&["add", "."]);
+        assert_eq!(git(&["cat-file", "blob", ":new.txt"]), "one\ntwo\n");
+        assert_eq!(git(&["cat-file", "blob", ":picture.bin"]), "\0\r\n\0");
+        // One stored with them before doesn't turn up as changed.
+        file("old.txt", "one\r\ntwo\r\nthree\r\n");
+        git(&["add", "."]);
+        assert_eq!(git(&["diff", "--cached", "--numstat", "old.txt"]).split_whitespace().take(2).collect::<Vec<_>>(), ["1", "0"]);
+    }
+
+    #[test]
+    fn the_style_fits_the_git_there_is() {
+        assert_eq!(version("git version 2.54.0 (Apple Git-157)\n"), (2, 54));
+        assert_eq!(version("git version 2.34.1.windows.1\n"), (2, 34));
+        assert_eq!(version(""), (0, 0));
+        // The one here takes what it gets.
+        let (t, git) = repo("style", &[]);
+        git(&["config", CONFLICT_STYLE, style_with_before()]);
+        let commit = |text: &str| {
+            std::fs::write(t.path.join("a.txt"), text).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", text.trim()]);
+        };
+        commit("start\n");
+        git(&["checkout", "-qb", "feature"]);
+        commit("theirs\n");
+        git(&["checkout", "-q", "main"]);
+        commit("mine\n");
+        git(&["merge", "feature"]);
+        let now = std::fs::read_to_string(t.path.join("a.txt")).unwrap();
+        assert!(now.contains("\nmine\n|||||||") && now.contains("\nstart\n=======\ntheirs\n"), "{now}");
+    }
+
+    #[test]
+    fn a_conflict_solved_once_is_solved_again() {
+        let (t, git) = repo("rerere", &[(REUSE_SOLVED, "true"), (REUSE_STAGES, "true")]);
+        let file = t.path.join("a.txt");
+        let commit = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", text.trim()]);
+        };
+        commit("start\n");
+        git(&["checkout", "-qb", "feature"]);
+        commit("theirs\n");
+        git(&["checkout", "-q", "main"]);
+        commit("mine\n");
+
+        git(&["merge", "feature"]);
+        assert!(!git(&["ls-files", "-u"]).is_empty());
+        commit("both\n");
+
+        // The same merge again: it stops, with nothing left to solve.
+        git(&["reset", "-q", "--hard", "HEAD~1"]);
+        git(&["merge", "feature"]);
+        assert!(git(&["ls-files", "-u"]).is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "both\n");
+        assert!(t.path.join(".git/MERGE_HEAD").exists());
+        git(&["merge", "--abort"]);
+
+        // And in a rebase.
+        git(&["checkout", "-q", "feature"]);
+        git(&["rebase", "main"]);
+        assert!(git(&["ls-files", "-u"]).is_empty());
+        assert!(t.path.join(".git/rebase-merge").exists());
+        git(&["rebase", "--continue"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "both\n");
+        assert_eq!(git(&["rev-list", "--count", "main..feature"]).trim(), "1");
+    }
+
+    #[test]
+    fn a_value_is_removed_by_itself() {
+        let t = TempDir::new("gitconfig");
+        let file = t.path.join("config");
+        let scope = Scope::File(&file);
+        for v in ["~/a (1)/b.c", "~/a (1)/bxc"] {
+            add(scope, "include.path", v).unwrap();
+        }
+        remove(scope, "include.path", "~/a (1)/b.c").unwrap();
+        remove(scope, "include.path", "not there").unwrap();
+        assert_eq!(read(scope).unwrap().entries.iter().filter_map(|e| e.value.as_deref()).collect::<Vec<_>>(), ["~/a (1)/bxc"]);
     }
 
     #[test]

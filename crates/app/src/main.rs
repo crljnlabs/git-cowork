@@ -14,6 +14,8 @@ mod net;
 mod publish;
 mod accounts;
 mod app_menu;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod avatars;
 mod browser_sign_in;
 mod credentials;
@@ -50,6 +52,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     login_path::apply();
     git_cowork_core::i18n::init(git_cowork_core::settings::current().language);
+    git_cowork_core::shortcuts::init(git_cowork_core::settings::current().shortcuts);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let force_dark = if args.iter().any(|a| a == "--dark") {
         Some(true)
@@ -164,14 +167,20 @@ fn main() {
         view::bind_keys(cx);
         view::welcome::bind_welcome_keys(cx);
         view::settings_window::bind_settings_keys(cx);
+        view::cleanup_window::bind_cleanup_keys(cx);
         view::tabs::bind_tab_keys(cx);
+        view::rebase_sheet::bind_rebase_keys(cx);
         // From the menu bar or the ⋮ menu with no repository in front (a
         // welcome tab); a repository tab handles them itself.
         cx.on_action(|_: &view::OpenSettings, cx| view::settings_window::open_settings(None, cx));
         cx.on_action(|_: &view::CheckForUpdates, cx| view::updater::check_and_prompt(cx));
         // After every bind_keys: the menu bar shows their shortcuts.
         app_menu::init(cx);
+        #[cfg(target_os = "macos")]
+        menu_bar::apply(cx);
         view::updater::Updater::start_automatic_checks(cx);
+        view::auto_fetch::start_for_workspaces(cx);
+        view::workspace::move_identities(cx);
 
         // GitCoworkApp.openFromCommandLine: the tabs open at the last quit
         // (Settings › Reopen repositories), then the folder from the command

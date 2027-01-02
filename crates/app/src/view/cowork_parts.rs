@@ -75,10 +75,12 @@ pub fn avatar(person: Option<&TeamMember>, size: f32, p: &Palette) -> Div {
         Some(m) => {
             let letters = git::initials(&display_name(m));
             crate::avatars::over(
-                div().flex().flex_none().items_center().justify_center().size(px(size)).rounded_full().bg(theme::person(&m.email)),
+                div().flex().flex_none().items_center().justify_center().size(px(size)).rounded_full(),
+                theme::person(&m.email),
                 move || text(letters.clone(), size * 0.4, theme::white(1., 1.)).font_weight(FontWeight::SEMIBOLD).into_any_element(),
                 &m.email,
                 size,
+                p,
             )
         }
         None => div().flex().flex_none().items_center().justify_center().size(px(size)).child(icon("circle-user", size * 0.9, p.tertiary)),

@@ -472,7 +472,9 @@ pub fn working_diff(root: &Path, change: &FileChange) -> DiffDocument {
             }
         }
     };
-    DiffDocument::parse(data)
+    let mut doc = DiffDocument::parse(data);
+    doc.rebasing = change.area == Area::Conflicted && RepoOperation::detect(root) == Some(RepoOperation::Rebase);
+    doc
 }
 
 /// Diff of one file of a commit against its first parent. Read-only, so

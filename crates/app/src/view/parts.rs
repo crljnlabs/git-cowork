@@ -6,7 +6,7 @@ use git_cowork_core::i18n::{tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use git_cowork_core::git;
+use git_cowork_core::{git, log};
 use git_cowork_core::status::{ChangeCounts, FileChange, FileStatus};
 
 use super::changes::{DiffTarget, neutral_button, primary_button};
@@ -46,13 +46,14 @@ pub fn author_block(name: &str, email: &str, stamp: &str, committed: Option<Stri
                 .size(px(40.))
                 .flex_none()
                 .rounded_full()
-                .bg(avatar_c)
                 .flex()
                 .items_center()
                 .justify_center(),
+            avatar_c,
             move || text(letters.clone(), 16., theme::readable_text(avatar_c)).font_weight(FontWeight::SEMIBOLD).into_any_element(),
             email,
             40.,
+            p,
         ))
         .child(
             div()
@@ -90,13 +91,14 @@ pub fn co_author_list(authors: &[git_cowork_core::commit_text::CoAuthor], p: &Pa
                         .size(px(18.))
                         .flex_none()
                         .rounded_full()
-                        .bg(c)
                         .flex()
                         .items_center()
                         .justify_center(),
+                    c,
                     move || text(letters.clone(), 8., theme::readable_text(c)).font_weight(FontWeight::SEMIBOLD).into_any_element(),
                     &a.email,
                     18.,
+                    p,
                 ))
                 .child(text(a.name.clone(), 11., p.text).whitespace_nowrap())
         })),
@@ -323,8 +325,20 @@ impl HistoryView {
         let log_button = |cx: &mut Context<Self>| {
             neutral_button("alert-log", tr("Command Log"), p).on_click(cx.listener(|this, _, _, cx| {
                 this.confirm = None;
-                this.show_log = true;
+                super::change_panels(|s| s.log_visible = true, cx);
                 cx.notify();
+            }))
+        };
+        // To pass on: what the sheet says and every command of the action,
+        // the app's own checks too. The sheet stays.
+        let copy_button = |cx: &mut Context<Self>| {
+            let (ic, help) = if self.log_copied.is_some() { ("check", tr("Copied")) } else { ("copy", tr("Copy this message and the commands that were run")) };
+            div().id("alert-copy").flex_none().p(px(4.)).rounded(px(5.)).cursor_pointer().hover(|d| d.bg(p.hover)).tooltip(super::help::help(help, p.dark)).child(icon(ic, 14., p.secondary)).on_click(cx.listener(|this, _, _, cx| {
+                let Some(c) = this.confirm.as_ref() else { return };
+                let (before, after) = this.last_action;
+                let ran: Vec<_> = log::all_entries().into_iter().filter(|e| e.id > before && e.id <= after && e.directory == this.repo.path).collect();
+                let parts = [c.title.clone(), c.message.clone(), log::transcript(&ran)];
+                this.copy_log(parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"), cx);
             }))
         };
         let top = if problem.is_some() { 0. } else { 8. };
@@ -404,7 +418,8 @@ impl HistoryView {
                     .items_start()
                     .gap(px(12.))
                     .child(icon(if info { "info" } else { "triangle-alert" }, 26., if info { p.accent } else { p.modified }))
-                    .child(head),
+                    .child(head)
+                    .child(copy_button(cx)),
                 None => head,
             })
             .children(details)

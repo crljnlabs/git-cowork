@@ -122,7 +122,7 @@ fn selected(dir: &Path, args: &[&str], all: &[HostAccount]) -> Vec<HostAccount> 
 fn prepare(repo: &Path, args: &[&str]) -> git_cowork_core::run::NetworkSetup {
     let mut setup = git_cowork_core::run::NetworkSetup::default();
     let all = accounts::all();
-    if all.is_empty() {
+    if all.is_empty() && crate::ssh_keys::agent().is_none() {
         return setup;
     }
     let Some(d) = dir() else { return setup };
