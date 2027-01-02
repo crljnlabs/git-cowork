@@ -1,7 +1,8 @@
 //! HistoryBadgeHover.swift: resting the mouse on a row's branch badges when
 //! some are cut or behind "+N" shows all of them, full width, one per line,
 //! over the rows below. Right-click on one: only that branch's items plus
-//! the commit's (contextMenu(forRow:onlyBadge:)). Clicks act on the row.
+//! the commit's (contextMenu(forRow:onlyBadge:)), with the list still open
+//! behind the menu. Clicks act on the row.
 //! Also the rows' double-click (HistoryTable.doubleClick).
 
 use std::time::Duration;
@@ -87,7 +88,6 @@ impl HistoryView {
                     cx.stop_propagation();
                     this.select(ix, cx);
                     let items = this.commit_menu_for(i, Some(&name));
-                    this.close_badge_list(cx);
                     this.open_menu(ev.position, items, cx);
                 }))
         });
@@ -109,7 +109,6 @@ impl HistoryView {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 this.select(ix, cx);
                 let items = this.row_menu(ix);
-                this.close_badge_list(cx);
                 this.open_menu(ev.position, items, cx);
             }))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -120,7 +119,9 @@ impl HistoryView {
                     this.double_click(ix, window, cx);
                 }
             }))
-            // Leaving the list or scrolling closes it (never chases the rows).
+            // Leaving the list or scrolling closes it (never chases the rows),
+            // but not while a menu opened from it is there: what it is about
+            // stays in sight (this app's own; the Mac app closes the list).
             .child(
                 canvas(
                     |_, _, _| (),
@@ -128,13 +129,13 @@ impl HistoryView {
                         let me2 = me.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble && !bounds.contains(&ev.position) {
-                                me2.update(cx, |this, cx| this.close_badge_list(cx)).ok();
+                                me2.update(cx, |this, cx| if this.menu.is_none() { this.close_badge_list(cx) }).ok();
                             }
                         });
                         let me3 = me.clone();
                         window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
-                                me3.update(cx, |this, cx| this.close_badge_list(cx)).ok();
+                                me3.update(cx, |this, cx| if this.menu.is_none() { this.close_badge_list(cx) }).ok();
                             }
                         });
                     },

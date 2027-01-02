@@ -89,6 +89,7 @@ impl HistoryView {
         if let Some(MenuItem::Action { action, .. }) = item
             && let Some(action) = action.take()
         {
+            self.close_badge_list(cx);
             action(self, window, cx);
         }
         cx.notify();
@@ -99,22 +100,26 @@ impl HistoryView {
         // Taller than the window: the menu scrolls (NSMenu shows scroll arrows).
         let max_h = window.viewport_size().height - px(16.);
         let card = self.menu_card(&menu.items, None, menu.open_sub, max_h, p, cx);
+        // All of it above the expanded badge list, which stays open below.
         Some(
-            div()
-                .id("menu-backdrop")
-                .occlude()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.close_menu(cx);
-                }))
-                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
-                    this.close_menu(cx);
-                }))
-                .child(deferred(anchored().position(menu.at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1))
-                .into_any_element(),
+            deferred(
+                div()
+                    .id("menu-backdrop")
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.close_menu(cx);
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                        this.close_menu(cx);
+                    }))
+                    .child(anchored().position(menu.at).snap_to_window_with_margin(px(8.)).child(card)),
+            )
+            .with_priority(2)
+            .into_any_element(),
         )
     }
 }
