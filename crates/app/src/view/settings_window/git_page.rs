@@ -849,7 +849,7 @@ impl SettingsView {
         if s.removing {
             let own = s.old.as_ref().is_none_or(|e| e.own);
             let file = s.old.as_ref().map(|e| shown_path(&e.file)).unwrap_or_default();
-            body = div().child(text(if own { tr("The settings above count there again.").to_string() } else { trf("The settings above count there again. The file %@ stays, git just doesn't read it any more.", &[&file]) }, 13., p.text).line_height(px(17.)));
+            body = div().child(text(if own { tr("The general settings count there again.").to_string() } else { trf("The general settings count there again. The file %@ stays, git just doesn't read it any more.", &[&file]) }, 13., p.text).line_height(px(17.)));
         }
         let (ready, free) = (who.is_some() && !s.working, !s.working);
         let buttons = div()

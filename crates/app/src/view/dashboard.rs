@@ -433,6 +433,7 @@ impl Dashboard {
         if from.is_empty() {
             return self.add_to(to, path, cx);
         }
+        let (id, moved) = (to.clone(), path.clone());
         if to.is_empty() {
             // Or it would be nowhere on this page.
             remember_repo(Path::new(&path));
@@ -449,6 +450,8 @@ impl Dashboard {
             },
             cx,
         );
+        let own = cx.background_executor().spawn(async move { kept_note(&identity::keep_their_own(&Place::user(), &id, &[moved])) });
+        self.show_note(own, cx);
     }
 
     /// Takes a repository dragged onto this element into group `g`, and

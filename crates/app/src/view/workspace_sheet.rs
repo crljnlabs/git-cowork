@@ -114,7 +114,11 @@ impl WorkspaceSheet {
             return;
         }
         let wanted = self.wanted(cx);
-        if wanted.is_empty() || new.repos.is_empty() {
+        // Another name or color is no reason to ask. Saving it unchanged is:
+        // that is how to get at repositories that kept their own.
+        let same = identity::changes(&self.before, wanted.clone()).iter().all(|(k, v)| self.before.text(k) == v);
+        let only_looks = same && (new.name != self.old.name || new.color != self.old.color);
+        if wanted.is_empty() || new.repos.is_empty() || only_looks {
             self.write(false, cx);
             return;
         }

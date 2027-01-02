@@ -674,8 +674,8 @@
 "Off" = "Aus";
 "Empty: the same as everywhere else." = "Leer: wie überall sonst.";
 "Empty: the same as everywhere else. This is yours from %@, and it is saved there." = "Leer: wie überall sonst. Das ist deine eigene aus %@ und wird dort gespeichert.";
-"The settings above count there again." = "Dort gelten dann wieder die Einstellungen oben.";
-"The settings above count there again. The file %@ stays, git just doesn't read it any more." = "Dort gelten dann wieder die Einstellungen oben. Die Datei %@ bleibt, Git liest sie nur nicht mehr.";
+"The general settings count there again." = "Dort gelten dann wieder die allgemeinen Einstellungen.";
+"The general settings count there again. The file %@ stays, git just doesn't read it any more." = "Dort gelten dann wieder die allgemeinen Einstellungen. Die Datei %@ bleibt, Git liest sie nur nicht mehr.";
 "Remove…" = "Entfernen…";
 "Remove the exception?" = "Ausnahme entfernen?";
 "Key %@" = "Schlüssel %@";
