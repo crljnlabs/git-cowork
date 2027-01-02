@@ -15,6 +15,7 @@ pub mod branch_double_click;
 pub mod task_start;
 pub mod ignored_paths;
 pub mod diff;
+pub mod exceptions;
 pub mod failure;
 pub mod file_tree;
 pub mod git;

@@ -47,6 +47,14 @@ fn application_support() -> Option<PathBuf> {
     home().map(|h| h.join("Library").join("Application Support"))
 }
 
+/// The path a git config means: `~/` is the home folder.
+pub fn untilde(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), home()) {
+        (Some(rest), Some(h)) => h.join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
 /// `path` with the home folder shown as `~`.
 pub fn tilde(path: &str) -> String {
     match home() {

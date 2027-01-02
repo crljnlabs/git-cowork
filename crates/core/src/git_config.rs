@@ -25,6 +25,17 @@ pub const PULL_REBASE: &str = "pull.rebase";
 pub const PUSH_AUTO_SETUP_REMOTE: &str = "push.autoSetupRemote";
 pub const FETCH_PRUNE: &str = "fetch.prune";
 pub const COMMIT_SIGN: &str = "commit.gpgsign";
+pub const TAG_SIGN: &str = "tag.gpgsign";
+pub const SIGNING_KEY: &str = "user.signingkey";
+pub const SIGNING_FORMAT: &str = "gpg.format";
+/// No commit without an email set here, instead of one made up from the
+/// computer's name.
+pub const USE_CONFIG_ONLY: &str = "user.useConfigOnly";
+pub const AUTO_STASH: &str = "rebase.autoStash";
+pub const EDITOR: &str = "core.editor";
+pub const DIFF_TOOL: &str = "diff.tool";
+pub const MERGE_TOOL: &str = "merge.tool";
+pub const IGNORE_FILE: &str = "core.excludesFile";
 
 /// One `key=value` line; `value` is None for a bare `key` (true to git).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +80,7 @@ fn is_false(v: &str) -> bool {
 
 /// git's key equality: section and name without case, a subsection
 /// (between the first and the last dot) as written.
-fn same_key(a: &str, b: &str) -> bool {
+pub fn same_key(a: &str, b: &str) -> bool {
     let split = |k: &str| -> (String, String, String) {
         match (k.find('.'), k.rfind('.')) {
             (Some(i), Some(j)) if i < j => (k[..i].to_ascii_lowercase(), k[i + 1..j].to_string(), k[j + 1..].to_ascii_lowercase()),
@@ -163,6 +174,70 @@ pub fn write(scope: Scope, key: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// Adds `key` at the end of the file, next to values it has already.
+pub fn add(scope: Scope, key: &str, value: &str) -> Result<(), String> {
+    done(git(scope, &["--add", key, value]), &[])
+}
+
+/// Removes `key` where it has exactly this value.
+pub fn remove(scope: Scope, key: &str, value: &str) -> Result<(), String> {
+    // A pattern, not --fixed-value: that needs git 2.30.
+    let mut pattern = String::from("^");
+    for c in value.chars() {
+        if r"\.[{()*+?^$|".contains(c) {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    done(git(scope, &["--unset-all", key, &(pattern + "$")]), &[5])
+}
+
+fn done(mut c: Command, fine: &[i32]) -> Result<(), String> {
+    let out = c.output().map_err(|e| e.to_string())?;
+    if out.status.success() || out.status.code().is_some_and(|c| fine.contains(&c)) { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+}
+
+/// What a signing key is, for gpg.format: an SSH key (itself, or the path
+/// of its file) or one of GPG's.
+pub fn signing_format(key: &str) -> &'static str {
+    let ssh = ["ssh-", "key::", "ecdsa-", "sk-"].iter().any(|p| key.starts_with(p)) || key.ends_with(".pub") || key.contains(".ssh/");
+    if ssh { "ssh" } else { "openpgp" }
+}
+
+/// The ignore file for every repository: the one set, else git's default.
+pub fn ignore_file(config: &Config) -> Option<PathBuf> {
+    let set = config.text(IGNORE_FILE);
+    if !set.is_empty() {
+        return Some(crate::dirs::untilde(set));
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| crate::dirs::home().map(|h| h.join(".config")))?;
+    Some(base.join("git").join("ignore"))
+}
+
+/// The tools `git difftool` or `git mergetool` (`which`) can start here.
+/// git asks each of them, which takes seconds: not for the UI's thread.
+pub fn tools(which: &str) -> Vec<String> {
+    let mut c = crate::run::program("git");
+    c.args([which, "--tool-help"]).env("LC_ALL", "C.UTF-8").stdin(Stdio::null());
+    if let Some(home) = crate::dirs::home() {
+        c.current_dir(home);
+    }
+    c.output().map(|o| parse_tools(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+fn parse_tools(help: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    // First those that can run, then a second list of those that can't.
+    for line in help.lines().take_while(|l| !l.contains("not currently available")) {
+        let Some(name) = line.strip_prefix("\t\t").and_then(|l| l.split_whitespace().next()) else { continue };
+        let name = name.strip_suffix(".cmd").unwrap_or(name).to_string();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 /// A switch: "true" or "false" (written out, so a true from the system
 /// config can be turned off here).
 pub fn write_on(scope: Scope, key: &str, on: bool) -> Result<(), String> {
@@ -228,6 +303,32 @@ mod tests {
         let c = read(scope).unwrap();
         assert!(!c.on(PUSH_AUTO_SETUP_REMOTE));
         assert_eq!(c.get(NAME), None);
+    }
+
+    #[test]
+    fn only_tools_that_can_run_are_offered() {
+        let help = "'git mergetool --tool=<tool>' may be set to one of the following:\n\t\tmeld             Use Meld\n\t\tvimdiff          Use Vim\n\n\tuser-defined:\n\t\tmine.cmd echo hi\n\nThe following tools are valid, but not currently available:\n\t\taraxis           Use Araxis Merge\n";
+        assert_eq!(parse_tools(help), ["meld", "vimdiff", "mine"]);
+    }
+
+    #[test]
+    fn signing_keys_say_what_they_are() {
+        for (key, format) in [("ssh-ed25519 AAAA", "ssh"), ("~/.ssh/id_ed25519.pub", "ssh"), ("~/.ssh/work", "ssh"), ("key::sk-ssh AAAA", "ssh"), ("0A1B2C3D4E5F", "openpgp"), ("", "openpgp")] {
+            assert_eq!(signing_format(key), format, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_removed_by_itself() {
+        let t = TempDir::new("gitconfig");
+        let file = t.path.join("config");
+        let scope = Scope::File(&file);
+        for v in ["~/a (1)/b.c", "~/a (1)/bxc"] {
+            add(scope, "include.path", v).unwrap();
+        }
+        remove(scope, "include.path", "~/a (1)/b.c").unwrap();
+        remove(scope, "include.path", "not there").unwrap();
+        assert_eq!(read(scope).unwrap().entries.iter().filter_map(|e| e.value.as_deref()).collect::<Vec<_>>(), ["~/a (1)/bxc"]);
     }
 
     #[test]

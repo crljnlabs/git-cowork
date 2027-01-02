@@ -1,31 +1,54 @@
 //! Who commits in a workspace's repositories and with which accounts (this
 //! app's own): a workspace may have a name, an email and one account per
-//! server. They are written into each repository's own git config, so git in
-//! the terminal uses them too. What someone set there by hand is never
-//! replaced without asking.
+//! server. They are an exception in the user's git config (`exceptions`),
+//! so git in the terminal uses them too, and nothing is written into the
+//! repositories. What someone set in a repository by hand beats them, and
+//! isn't taken away without asking.
 
 use std::path::Path;
 
-use crate::git_config::{EMAIL, NAME};
+use crate::exceptions::{self, Place, Who};
+use crate::git_config::{Config, EMAIL, NAME};
 use crate::host::repo_accounts::config_key;
 use crate::run::{self, GitError};
 use crate::workspace::Workspace;
 
-/// The config a workspace gives its repositories: key and value.
-pub fn wanted(w: &Workspace) -> Vec<(String, String)> {
+/// The settings for a name, an email and accounts ("user@host").
+pub fn wanted(name: &str, email: &str, accounts: &[String]) -> Vec<(String, String)> {
     let mut out = vec![];
-    for (key, value) in [(NAME, &w.user_name), (EMAIL, &w.user_email)] {
+    for (key, value) in [(NAME, name), (EMAIL, email)] {
         if !value.is_empty() {
-            out.push((key.to_string(), value.clone()));
+            out.push((key.to_string(), value.to_string()));
         }
     }
-    for id in &w.accounts {
-        // "user@host"; a user name may have an @ itself.
+    for id in accounts {
+        // A user name may have an @ itself.
         if let Some((user, host)) = id.rsplit_once('@') {
             out.push((config_key(host), user.to_string()));
         }
     }
     out
+}
+
+/// The accounts in there, as "user@host".
+pub fn accounts(values: &Config) -> Vec<String> {
+    values
+        .entries
+        .iter()
+        .filter_map(|e| {
+            let host = e.key.strip_prefix("cowork.")?.strip_suffix(".account")?;
+            Some(format!("{}@{host}", e.value.as_deref()?))
+        })
+        .collect()
+}
+
+/// From `before` to `wanted`, for `exceptions::save`: what is no longer
+/// wanted goes, anything else set for the workspace stays.
+pub fn changes(before: &Config, wanted: Vec<(String, String)>) -> Vec<(String, String)> {
+    let ours = |key: &str| key == NAME || key == EMAIL || (key.starts_with("cowork.") && key.ends_with(".account"));
+    let gone = before.entries.iter().filter(|e| ours(&e.key) && !wanted.iter().any(|(k, _)| *k == e.key)).map(|e| (e.key.clone(), String::new()));
+    let gone: Vec<_> = gone.collect();
+    wanted.into_iter().chain(gone).collect()
 }
 
 /// The value in the repository's own config (not the global one).
@@ -34,89 +57,58 @@ fn local(repo: &str, key: &str) -> Option<String> {
     out.ok().then(|| out.text().trim_end_matches('\n').to_string())
 }
 
-/// What stands in the way of `wanted` in this repository: values of its own
-/// that `before` (what the workspace gave it so far) doesn't explain.
-pub fn conflicts(repo: &str, wanted: &[(String, String)], before: &[(String, String)]) -> Vec<(String, String)> {
-    wanted
-        .iter()
-        .filter_map(|(key, value)| {
-            let have = local(repo, key)?;
-            let ours = have == *value || before.iter().any(|(k, v)| k == key && *v == have);
-            (!ours).then(|| (key.clone(), have))
-        })
-        .collect()
+/// Other values the repository has of its own, which beat `wanted`.
+pub fn conflicts(repo: &str, wanted: &[(String, String)]) -> Vec<(String, String)> {
+    wanted.iter().filter_map(|(key, value)| local(repo, key).filter(|have| have != value).map(|have| (key.clone(), have))).collect()
 }
 
-/// Writes `wanted`, and takes back what `before` gave and `wanted` no longer
-/// has. Values set by hand stay unless `overwrite`.
-pub fn apply(repo: &str, wanted: &[(String, String)], before: &[(String, String)], overwrite: bool) -> Result<(), GitError> {
-    let dir = Path::new(repo);
-    let keep = if overwrite { vec![] } else { conflicts(repo, wanted, before) };
-    for (key, value) in wanted {
-        if keep.iter().any(|(k, _)| k == key) || local(repo, key).as_ref() == Some(value) {
-            continue;
-        }
-        crate::log::run(dir, &["config", "--local", "--replace-all", key, value], None)?;
-    }
-    for (key, value) in before {
-        if !wanted.iter().any(|(k, _)| k == key) && local(repo, key).as_ref() == Some(value) {
-            crate::log::run(dir, &["config", "--local", "--unset-all", key], None)?;
+/// Takes the repository's own values out, so the workspace's count there.
+pub fn clear(repo: &str, wanted: &[(String, String)]) -> Result<(), GitError> {
+    for (key, _) in wanted {
+        if local(repo, key).is_some() {
+            crate::log::run(Path::new(repo), &["config", "--local", "--unset-all", key], None)?;
         }
     }
     Ok(())
 }
 
-/// For repositories just added to `w`: gives them its identity. Returns the
-/// ones that keep one of their own, or couldn't be written.
-pub fn welcome(w: &Workspace, repos: &[String]) -> Vec<String> {
-    let wanted = wanted(w);
-    if wanted.is_empty() {
-        return vec![];
-    }
-    let clashes = |r: &String| {
-        let clash = !conflicts(r, &wanted, &[]).is_empty();
-        apply(r, &wanted, &[], false).is_err() || clash
-    };
-    repos.iter().filter(|r| clashes(r)).cloned().collect()
+/// For repositories just added to the workspace with this id: those that
+/// keep a name, email or account of their own.
+pub fn keep_their_own(place: &Place, id: &str, repos: &[String]) -> Vec<String> {
+    let values = exceptions::of_workspace(place, id);
+    let set = wanted(values.text(NAME), values.text(EMAIL), &accounts(&values));
+    if set.is_empty() { vec![] } else { repos.iter().filter(|r| !conflicts(r, &set).is_empty()).cloned().collect() }
 }
 
-/// What the workspaces `all` give this repository, the first of them first.
-fn given(repo: &str, all: &[Workspace]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = vec![];
-    for (key, value) in all.iter().filter(|w| w.repos.iter().any(|r| r == repo)).flat_map(wanted) {
-        if !out.iter().any(|(k, _)| *k == key) {
-            out.push((key, value));
+/// Workspaces saved before this had the identity themselves and wrote it
+/// into each repository. It becomes their exception, and what they gave the
+/// repositories goes. Returns whether any had one: then save them.
+pub fn move_into_exceptions(place: &Place, all: &mut [Workspace]) -> Result<bool, String> {
+    let mut moved = false;
+    for i in 0..all.len() {
+        let w = all[i].clone();
+        let set = wanted(&w.user_name, &w.user_email, &w.accounts);
+        if set.is_empty() {
+            continue;
         }
+        let who = Who::Workspace(w.id.clone());
+        if exceptions::of_workspace(place, &w.id).entries.is_empty() {
+            exceptions::save(place, &who, &set, all)?;
+        }
+        for r in &w.repos {
+            let given: Vec<_> = set.iter().filter(|(k, v)| local(r, k).as_ref() == Some(v)).cloned().collect();
+            clear(r, &given).map_err(|e| e.message)?;
+        }
+        (all[i].user_name, all[i].user_email, all[i].accounts) = Default::default();
+        moved = true;
     }
-    out
-}
-
-/// The repositories that left a workspace between `old` and `new`: taken
-/// out, moved to another one, or the workspace is deleted.
-pub fn left(old: &[Workspace], new: &[Workspace]) -> Vec<String> {
-    let still = |w: &Workspace, r: &String| new.iter().any(|n| n.id == w.id && n.repos.contains(r));
-    let mut out: Vec<String> = old.iter().flat_map(|w| w.repos.iter().filter(move |r| !still(w, r))).cloned().collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// Takes back what a workspace gave those that `left` it, or replaces it
-/// with what the one they are in now gives. Otherwise they would go on
-/// committing under a customer's name. Returns the ones that keep something
-/// of their own, or couldn't be written.
-pub fn follow(repos: &[String], old: &[Workspace], new: &[Workspace]) -> Vec<String> {
-    let clashes = |r: &String| {
-        let (before, after) = (given(r, old), given(r, new));
-        let clash = !conflicts(r, &after, &before).is_empty();
-        apply(r, &after, &before, false).is_err() || clash
-    };
-    repos.iter().filter(|r| clashes(r)).cloned().collect()
+    Ok(moved)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_config::{COMMIT_SIGN, Scope, parse};
     use crate::host::credentials::tests::TempDir;
 
     fn repo(t: &TempDir, name: &str) -> String {
@@ -126,67 +118,66 @@ mod tests {
         dir.to_string_lossy().into_owned()
     }
 
-    fn work() -> Workspace {
-        Workspace { user_name: "Sam".into(), user_email: "sam@work.example".into(), accounts: vec!["sam@corp@git.example.com".into()], ..Default::default() }
+    fn set(repo: &str, key: &str, value: &str) {
+        run::execute(Path::new(repo), &["config", key, value], None);
+    }
+
+    fn work(repos: Vec<String>) -> Workspace {
+        Workspace { id: "1".into(), name: "Work".into(), repos, user_name: "Sam".into(), user_email: "sam@work.example".into(), accounts: vec!["sam@corp@git.example.com".into()], ..Default::default() }
     }
 
     #[test]
-    fn a_new_repository_gets_the_workspaces_identity() {
-        let t = TempDir::new("identity");
-        let r = repo(&t, "a");
-        assert!(welcome(&work(), std::slice::from_ref(&r)).is_empty());
-        assert_eq!(local(&r, NAME).as_deref(), Some("Sam"));
-        assert_eq!(local(&r, EMAIL).as_deref(), Some("sam@work.example"));
-        assert_eq!(local(&r, "cowork.git.example.com.account").as_deref(), Some("sam@corp"));
+    fn accounts_read_back_as_written() {
+        let set = wanted("Sam", "", &["sam@corp@git.example.com".into()]);
+        assert_eq!(set, [(NAME.to_string(), "Sam".to_string()), ("cowork.git.example.com.account".to_string(), "sam@corp".to_string())]);
+        assert_eq!(accounts(&parse("cowork.git.example.com.account\nsam@corp\0cowork.workspace\n1\0")), ["sam@corp@git.example.com"]);
     }
 
     #[test]
-    fn a_value_set_by_hand_stays_until_overwritten() {
-        let t = TempDir::new("identity");
-        let r = repo(&t, "a");
-        run::execute(Path::new(&r), &["config", EMAIL, "me@home.example"], None);
-        assert_eq!(welcome(&work(), std::slice::from_ref(&r)), [r.clone()]);
-        assert_eq!(local(&r, EMAIL).as_deref(), Some("me@home.example"));
-        // What doesn't clash is set all the same.
-        assert_eq!(local(&r, NAME).as_deref(), Some("Sam"));
-        assert_eq!(conflicts(&r, &wanted(&work()), &[]), [(EMAIL.to_string(), "me@home.example".to_string())]);
-        apply(&r, &wanted(&work()), &[], true).unwrap();
-        assert_eq!(local(&r, EMAIL).as_deref(), Some("sam@work.example"));
+    fn a_change_leaves_what_else_is_set_for_the_workspace() {
+        let before = parse("user.name\nSam\0commit.gpgsign\ntrue\0cowork.git.example.com.account\nsam\0");
+        let to = changes(&before, wanted("", "sam@work.example", &[]));
+        assert_eq!(to, [(EMAIL.to_string(), "sam@work.example".to_string()), (NAME.to_string(), String::new()), ("cowork.git.example.com.account".to_string(), String::new())]);
+        assert!(!to.iter().any(|(k, _)| k == COMMIT_SIGN));
     }
 
     #[test]
-    fn changing_the_workspace_replaces_only_what_it_gave() {
+    fn a_value_set_by_hand_is_named_and_cleared_only_when_asked() {
         let t = TempDir::new("identity");
-        let r = repo(&t, "a");
-        let old = wanted(&work());
-        apply(&r, &old, &[], false).unwrap();
-        run::execute(Path::new(&r), &["config", NAME, "By Hand"], None);
-        let new = wanted(&Workspace { user_email: "new@work.example".into(), ..Default::default() });
-        assert!(conflicts(&r, &new, &old).is_empty());
-        apply(&r, &new, &old, false).unwrap();
-        assert_eq!(local(&r, EMAIL).as_deref(), Some("new@work.example"));
-        assert_eq!(local(&r, NAME).as_deref(), Some("By Hand"));
-        assert_eq!(local(&r, "cowork.git.example.com.account"), None);
+        let (a, b) = (repo(&t, "a"), repo(&t, "b"));
+        set(&a, EMAIL, "me@home.example");
+        let main = t.path.join("gitconfig");
+        let place = Place { main: Scope::File(&main), dir: t.path.join("git") };
+        let w = [Workspace { user_name: String::new(), user_email: String::new(), accounts: vec![], ..work(vec![a.clone(), b.clone()]) }];
+        let all = wanted("Sam", "sam@work.example", &[]);
+        exceptions::save(&place, &Who::Workspace("1".into()), &all, &w).unwrap();
+        assert_eq!(keep_their_own(&place, "1", &w[0].repos), [a.clone()]);
+        assert_eq!(keep_their_own(&place, "2", &w[0].repos), [String::new(); 0]);
+        assert_eq!(conflicts(&a, &all), [(EMAIL.to_string(), "me@home.example".to_string())]);
+        clear(&a, &all).unwrap();
+        assert!(keep_their_own(&place, "1", &w[0].repos).is_empty());
+        assert_eq!(local(&a, EMAIL), None);
     }
 
-    /// A customer's email must not stay behind when its workspace goes.
+    /// Nothing a workspace wrote into a repository stays behind there.
     #[test]
-    fn leaving_a_workspace_takes_its_identity_back() {
+    fn an_older_workspaces_identity_moves_out_of_its_repositories() {
         let t = TempDir::new("identity");
-        let (a, b, c) = (repo(&t, "a"), repo(&t, "b"), repo(&t, "c"));
-        let customer = Workspace { id: "1".into(), repos: vec![a.clone(), b.clone(), c.clone()], ..work() };
-        let other = Workspace { id: "2".into(), user_email: "me@other.example".into(), ..Default::default() };
-        welcome(&customer, &customer.repos);
-        run::execute(Path::new(&c), &["config", EMAIL, "by@hand.example"], None);
-        let old = [customer.clone(), other.clone()];
-        // a goes, b moves, and then the workspace is deleted.
-        let new = [Workspace { repos: vec![c.clone()], ..customer }, Workspace { repos: vec![b.clone()], ..other }];
-        assert_eq!(left(&old, &new), [a.clone(), b.clone()]);
-        assert!(follow(&left(&old, &new), &old, &new).is_empty());
-        assert_eq!((local(&a, NAME), local(&a, EMAIL), local(&a, "cowork.git.example.com.account")), (None, None, None));
-        assert_eq!((local(&b, NAME), local(&b, EMAIL).as_deref()), (None, Some("me@other.example")));
-        assert_eq!(left(&new, &new[1..]), [c.clone()]);
-        follow(std::slice::from_ref(&c), &new, &new[1..]);
-        assert_eq!((local(&c, NAME), local(&c, EMAIL).as_deref()), (None, Some("by@hand.example")));
+        let (a, b) = (repo(&t, "a"), repo(&t, "b"));
+        for (k, v) in wanted("Sam", "sam@work.example", &["sam@corp@git.example.com".into()]) {
+            set(&a, &k, &v);
+            set(&b, &k, &v);
+        }
+        set(&b, EMAIL, "by@hand.example");
+        let main = t.path.join("gitconfig");
+        let place = Place { main: Scope::File(&main), dir: t.path.join("git") };
+        let mut all = [work(vec![a.clone(), b.clone()]), Workspace { id: "2".into(), ..Default::default() }];
+        assert!(move_into_exceptions(&place, &mut all).unwrap());
+        assert_eq!((all[0].user_name.as_str(), all[0].user_email.as_str(), all[0].accounts.len()), ("", "", 0));
+        assert_eq!([NAME, EMAIL, "cowork.git.example.com.account"].map(|k| local(&a, k)), [None, None, None]);
+        assert_eq!(local(&b, EMAIL).as_deref(), Some("by@hand.example"));
+        let values = exceptions::of_workspace(&place, "1");
+        assert_eq!((values.text(NAME), values.text(EMAIL), accounts(&values)), ("Sam", "sam@work.example", vec!["sam@corp@git.example.com".to_string()]));
+        assert!(!move_into_exceptions(&place, &mut all).unwrap());
     }
 }

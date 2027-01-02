@@ -42,9 +42,11 @@ pub struct Workspace {
     /// Tree nodes whose open/closed state differs from the default (folders
     /// open, repositories closed); the Mac's workspaceCollapsed(id) key.
     pub toggled: Vec<String>,
-    /// This app's own: its color, and what its repositories commit as and
-    /// sign in with (`identity`). Empty: nothing is set.
+    /// This app's own: its color.
     pub color: crate::tab_groups::Color,
+    /// Only in files of before 2027: what its repositories commit as and
+    /// sign in with. It is in the git config now
+    /// (`identity::move_into_exceptions`).
     pub user_name: String,
     pub user_email: String,
     /// Accounts as "user@host", one per server.
