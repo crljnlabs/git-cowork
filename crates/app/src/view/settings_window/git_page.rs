@@ -144,7 +144,8 @@ impl GitPage {
                     if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let v = st.read(cx).value().trim().to_string();
                         this.save_git_text(key, v, cx);
-                        if this.git.typing == Some(key) {
+                        // Not on Blur: the ID may be copied from another app.
+                        if this.git.typing == Some(key) && matches!(e, InputEvent::PressEnter { .. }) {
                             this.git.typing = None;
                             cx.notify();
                         }
