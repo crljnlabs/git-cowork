@@ -248,9 +248,16 @@ fn change_panels(change: impl FnOnce(&mut git_cowork_core::settings::Settings), 
 }
 
 /// Every panel around the history away, or all of them back.
+/// The workspace list comes back only if it was there.
 fn toggle_panels(s: &mut git_cowork_core::settings::Settings) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HAD_WORKSPACE: AtomicBool = AtomicBool::new(false);
     let show = !(s.workspace_visible || s.sidebar_visible || s.inspector_visible || s.log_visible);
-    (s.workspace_visible, s.sidebar_visible, s.inspector_visible) = (show, show, show);
+    if !show {
+        HAD_WORKSPACE.store(s.workspace_visible, Ordering::Relaxed);
+    }
+    s.workspace_visible = show && HAD_WORKSPACE.load(Ordering::Relaxed);
+    (s.sidebar_visible, s.inspector_visible) = (show, show);
     // The log only goes away with them: it is off by default.
     s.log_visible = false;
 }
@@ -469,7 +476,7 @@ struct DividerFrame {
 /// ResizeDivider: the one-point line, with a wider invisible grip that
 /// takes the drag.
 fn divider(id: &'static str, panel: Panel, p: &Palette) -> Div {
-    div().relative().w(px(1.)).h_full().flex_none().bg(p.separator).child(
+    div().relative().w(px(1.)).h_full().flex_none().bg(p.panel_divider).child(
         div()
             .id(id)
             .absolute()
@@ -2159,8 +2166,9 @@ impl Render for HistoryView {
             .bg(p.content)
             .child(self.toolbar(&p, window, cx))
             .child(
-                // RepoWindow.workspaceSplit: the tree runs from the toolbar to
-                // the bottom; log and status bar belong to the repository beside it.
+                // RepoWindow.workspaceSplit: the tree stands beside the
+                // repository and its log. The status bar runs below all of
+                // it, from edge to edge (the Mac app's starts beside the tree).
                 div()
                     .flex()
                     .flex_1()
@@ -2185,10 +2193,10 @@ impl Render for HistoryView {
                                     .child(div().relative().flex().flex_1().min_w_0().h_full().child(center).children(self.undo_hint(&p, cx)))
                                     .when(show_inspector, |d| d.child(divider("divider-inspector", Panel::Inspector, &p)).child(div().w(px(inspector_w)).flex_none().h_full().child(inspector))),
                             )
-                            .when(saved.log_visible, |d| d.child(log_panel::log_divider(&p)).child(self.log_panel(&p, cx)))
-                            .child(self.statusbar(&p, cx)),
+                            .when(saved.log_visible, |d| d.child(log_panel::log_divider(&p)).child(self.log_panel(&p, cx))),
                     ),
             )
+            .child(self.statusbar(&p, cx))
             .relative()
             .children(self.sheet_overlay(&p, window, cx))
             .children(self.rebase.as_ref().map(|(s, _)| s.clone()))

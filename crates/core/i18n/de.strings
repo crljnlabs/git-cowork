@@ -420,7 +420,6 @@
 "%@ is already used for “%@”." = "%@ wird schon für „%@“ verwendet.";
 "%@ needs a modifier like Ctrl or ⌘, or a function key." = "%@ braucht eine Zusatztaste wie Strg oder ⌘, oder eine Funktionstaste.";
 "Projects" = "Projekte";
-"Start Page" = "Startseite";
 "Show or Hide All Panels" = "Alle Leisten ein-/ausblenden";
 "Panels and Views" = "Leisten und Ansichten";
 "Projects and Tabs" = "Projekte und Tabs";

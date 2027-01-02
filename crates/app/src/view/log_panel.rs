@@ -64,8 +64,9 @@ impl HistoryView {
     /// within CommandLogHeight.range; the height is saved once the line rests.
     /// `column` holds the panels, the log and the status bar.
     pub(super) fn drag_log_divider(&mut self, column: Bounds<Pixels>, y: f32, cx: &mut Context<Self>) {
-        let available = f32::from(column.size.height) - m::STATUSBAR;
-        let bottom = f32::from(column.bottom()) - m::STATUSBAR;
+        // The column ends above the status bar.
+        let available = f32::from(column.size.height);
+        let bottom = f32::from(column.bottom());
         let (lo, hi) = command_log_height::range(available);
         let height = (bottom - y).clamp(lo, hi).round();
         if height == settings::current().command_log_height {

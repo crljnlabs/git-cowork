@@ -53,7 +53,7 @@ pub enum TabEvent {
     Reveal,
 }
 
-actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository, NewRepository, ShowProjects, GoHome, NewWorkspace]);
+actions!(tabs, [NewTab, CloseTab, NextTab, PreviousTab, ScanFolder, CloneRepository, NewRepository, ShowProjects, NewWorkspace]);
 
 /// File › Open Workspace › a workspace (the menu bar and the ⋮ menu).
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -62,8 +62,8 @@ pub struct OpenWorkspaceById {
     pub id: String,
 }
 
-/// The house's width with its gap, before the tabs.
-const HOME_BUTTON: f32 = ROW_INSET + TAB_HEIGHT;
+/// The search button's width with its gap, before the tabs.
+const SEARCH_BUTTON: f32 = ROW_INSET + TAB_HEIGHT;
 /// The ⋮ button's width with its gap, in the tab row of Linux and Windows.
 const APP_BUTTON: f32 = TAB_HEIGHT + 6.;
 
@@ -77,7 +77,6 @@ fn app_button_shown() -> bool {
 pub fn bind_tab_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-p"), ShowProjects, Some("Tabs")),
-        KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-h"), GoHome, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-shift-n"), NewWorkspace, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-t"), NewTab, Some("Tabs")),
         KeyBinding::new(git_cowork_core::shortcuts::binding("ctrl-w"), CloseTab, Some("Tabs")),
@@ -209,7 +208,6 @@ pub(super) fn open_tab_paths(cx: &App) -> Vec<PathBuf> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FromMenuBar {
     Projects,
-    Home,
     Repo(PathBuf),
     Workspace(String),
 }
@@ -222,7 +220,6 @@ pub fn show_from_menu_bar(what: FromMenuBar, cx: &mut App) {
         tabs.update(cx, |t, cx| match what {
             FromMenuBar::Projects if t.projects.is_some() => {}
             FromMenuBar::Projects => t.show_projects(window, cx),
-            FromMenuBar::Home => t.go_home(window, cx),
             FromMenuBar::Repo(path) => t.open_in_tab(path, None, window, cx),
             FromMenuBar::Workspace(id) => t.open_workspace(id, None, window, cx),
         });
@@ -438,8 +435,9 @@ impl TabsView {
                 if let Some(tab) = tab.take() {
                     v.active = v.tabs.len();
                     v.tabs.push(tab);
-                    if let Some(id) = t.workspace {
-                        v.give_tree(v.active, &id, cx);
+                    match t.workspace {
+                        Some(id) => v.give_tree(v.active, &id, cx),
+                        None => v.adopt(v.active, cx),
                     }
                 }
             } else if let Some(t) = v.unloaded_tab(t, cx) {
@@ -449,6 +447,7 @@ impl TabsView {
         if let Some(t) = tab {
             v.active = v.tabs.len();
             v.tabs.push(t);
+            v.adopt(v.active, cx);
         }
         v.restore_groups(&groups, cx);
         v.save_session(cx);
@@ -516,7 +515,9 @@ impl TabsView {
     /// workspace tab without a folder starts at the workspace's start
     /// repository; None when there is nothing left to show.
     fn unloaded_tab(&mut self, t: TabTarget, cx: &mut Context<Self>) -> Option<Tab> {
-        let Some(id) = t.workspace else { return t.path.map(|p| Tab::new(Content::Unloaded(p), None, vec![])) };
+        let Some(id) = t.workspace.or_else(|| t.path.as_deref().and_then(workspace_of).map(|w| w.id)) else {
+            return t.path.map(|p| Tab::new(Content::Unloaded(p), None, vec![]));
+        };
         let saved = git_cowork_core::workspace::load().into_iter().find(|w| w.id == id);
         let path = match (t.path, &saved) {
             (Some(p), _) => p,
@@ -883,6 +884,7 @@ impl TabsView {
     }
 
     fn reload_workspaces(&mut self, cx: &mut Context<Self>) {
+        self.follow_workspaces(cx);
         // Their tab groups are called and colored like them.
         for w in git_cowork_core::workspace::load() {
             if let Some(g) = self.groups.iter_mut().find(|g| g.id.strip_prefix(WORKSPACE_GROUP) == Some(w.id.as_str())) {
@@ -1000,6 +1002,57 @@ impl TabsView {
         tab.workspace = Some(state);
     }
 
+    /// The workspace's list beside a tab whose repository is in one.
+    fn adopt(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(w) = self.tabs[ix].path(cx).and_then(|p| workspace_of(&p)) {
+            self.give_tree(ix, &w.id, cx);
+        }
+    }
+
+    /// A repository was added to a workspace, taken out or moved to another
+    /// one: its tab changes its list and its group along with it. Comes
+    /// before the lists are read again: they still know what was in them.
+    fn follow_workspaces(&mut self, cx: &mut Context<Self>) {
+        let all = git_cowork_core::workspace::load();
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        let mut joined = vec![];
+        for id in self.tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
+            let Some(mut ix) = self.tabs.iter().position(|t| t.id == id) else { continue };
+            let Some(path) = self.tabs[ix].path(cx).filter(|p| !p.as_os_str().is_empty()) else { continue };
+            if let Some(old) = self.tabs[ix].workspace.as_ref().and_then(|w| w.read(cx).workspace.clone()) {
+                // Deleted as a whole, or a submodule shown in its tab: stays.
+                let out = all.iter().find(|w| w.id == old.id).is_some_and(|new| holds(&old, &path) && !holds(new, &path));
+                if !out {
+                    continue;
+                }
+                if self.tabs[ix].group.as_deref().and_then(|g| g.strip_prefix(WORKSPACE_GROUP)) == Some(old.id.as_str()) {
+                    let to = tab_groups::index_leaving_group(ix, &self.group_row());
+                    let mut tab = self.tabs.remove(ix);
+                    tab.group = None;
+                    self.tabs.insert(to, tab);
+                    ix = to;
+                }
+                self.tabs[ix].workspace = None;
+                if let Content::Repo(v) = &self.tabs[ix].content {
+                    v.update(cx, |v, cx| v.set_workspace(None, cx));
+                }
+            }
+            self.adopt(ix, cx);
+            if self.tabs[ix].group.is_none()
+                && let Some(w) = workspace_of(&path).filter(|w| !joined.contains(w))
+            {
+                joined.push(w);
+            }
+        }
+        if let Some(ix) = active.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
+            self.active = ix;
+        }
+        for w in joined {
+            self.gather(&w, cx);
+        }
+        self.tidy_groups();
+    }
+
     /// Brings the workspace's tabs that are in no group into its own, made
     /// if there is none. Returns the group's id.
     fn gather(&mut self, w: &git_cowork_core::workspace::Workspace, cx: &App) -> String {
@@ -1029,7 +1082,7 @@ impl TabsView {
     /// one instead, as every new tab does. Returns where it is; the caller
     /// selects it.
     fn put_tab(&mut self, replace: Option<usize>, mut tab: Tab, ws: Option<git_cowork_core::workspace::Workspace>, cx: &mut Context<Self>) -> usize {
-        let tree = ws.as_ref().map(|w| w.id.clone()).filter(|id| self.tabs.iter().any(|t| t.workspace.as_ref().is_some_and(|w| w.read(cx).id == *id)));
+        let tree = ws.as_ref().map(|w| w.id.clone());
         let (at, beside) = match replace {
             Some(ix) => {
                 let old = self.tabs.remove(ix);
@@ -1057,7 +1110,7 @@ impl TabsView {
         };
         let at = if tab.group == beside { at } else { tab_groups::place(&self.group_row(), at, tab.group.as_deref()) };
         self.tabs.insert(at, tab);
-        // Like the workspace's other tabs here.
+        // However it was opened: the list can be shown beside it.
         if let Some(id) = tree {
             self.give_tree(at, &id, cx);
         }
@@ -1264,18 +1317,6 @@ impl TabsView {
         let at = (self.active + 1).min(self.tabs.len());
         let at = self.insert_tab(at, tab);
         self.select(at, window, cx);
-    }
-
-    /// The start page: its tab if one is open here, else a new one.
-    fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_home = |t: &Tab| matches!(t.content, Content::Welcome(_));
-        if self.tabs.get(self.active).is_some_and(is_home) {
-            return self.focus_active(window, cx);
-        }
-        match self.tabs.iter().position(is_home) {
-            Some(ix) => self.select(ix, window, cx),
-            None => self.new_tab(window, cx),
-        }
     }
 
     /// The clone sheet with `url` typed in (--demo clone:URL, snapshots).
@@ -2419,11 +2460,11 @@ impl TabsView {
 }
 
 impl TabsView {
-    /// The house before the tabs: back to the start page.
-    fn home_button(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The magnifier before the tabs: every project, to search (⌘P).
+    fn search_button(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hover_fill = if p.dark { theme::white(1., 0.07) } else { theme::white(0., 0.07) };
         div()
-            .id("home")
+            .id("search-projects")
             .flex_none()
             .size(px(TAB_HEIGHT))
             .ml(px(ROW_INSET))
@@ -2434,11 +2475,12 @@ impl TabsView {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(move |s| s.bg(hover_fill))
-            .tooltip(super::help::help(git_cowork_core::shortcuts::labels(&format!("{} (Ctrl+Shift+H)", tr("Start Page"))), p.dark))
+            .tooltip(super::help::help(git_cowork_core::shortcuts::labels(&format!("{} (Ctrl+P)", tr("Search projects"))), p.dark))
             // A click, not a window move (frame::title_bar).
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(icon("house", 14., p.text))
-            .on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx)))
+            .when(self.projects.is_some(), |d| d.bg(hover_fill))
+            .child(icon("search", 14., p.text))
+            .on_click(cx.listener(|this, _, window, cx| this.show_projects(window, cx)))
     }
 
     /// The ⋮ button at the end of the tab row (Linux, Windows).
@@ -2587,7 +2629,7 @@ impl Render for TabsView {
         let width = f32::from(window.viewport_size().width)
             - super::frame::horizontal_inset(window)
             - super::frame::buttons_width(window, cx)
-            - HOME_BUTTON
+            - SEARCH_BUTTON
             - if app_button_shown() { APP_BUTTON } else { 0. };
         // Each group's label takes its room before the group's first tab.
         let labels: Vec<(String, f32)> = self
@@ -2712,7 +2754,7 @@ impl Render for TabsView {
                 }))
                 .bg(p.toolbar)
                 .children(super::frame::window_buttons(true, &p, window, cx))
-                .child(self.home_button(&p, cx))
+                .child(self.search_button(&p, cx))
                 .child(
                     div()
                         .flex_1()
@@ -2751,11 +2793,6 @@ impl Render for TabsView {
                 move |s, _, _, _| s.border_2().border_color(accent)
             })
             .on_action(cx.listener(|this, _: &ShowProjects, window, cx| this.show_projects(window, cx)))
-            .on_action(cx.listener(|this, _: &GoHome, window, cx| {
-                this.projects = None;
-                this.go_home(window, cx);
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
                 // Not over a workspace sheet with something typed in.
                 if this.edit.is_none() {

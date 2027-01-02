@@ -10,7 +10,7 @@ use git_cowork_core::workspace::Workspace;
 use gpui_kit::*;
 
 use crate::Quit;
-use crate::view::tabs::{CloneRepository, CloseTab, GoHome, NewRepository, NewTab, NewWorkspace, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder, ShowProjects};
+use crate::view::tabs::{CloneRepository, CloseTab, NewRepository, NewTab, NewWorkspace, NextTab, OpenWorkspaceById, PreviousTab, ScanFolder, ShowProjects};
 use crate::view::{
     AddWorktree, BranchPull, CheckForUpdates, CleanUpBranches, CollapseSidebar, Fetch, FocusSearch, NewBranch, NewTask, OpenEditor, OpenOnHost, OpenRepository, OpenSettings, OpenTerminal, PopStash,
     PullAction, PushAction, RebaseFromHere, Refresh, RequestReview, RevealInFiles, ShowBoard, ShowHistory, ShowReviews, ShowUncommitted,
@@ -35,7 +35,7 @@ pub fn init(cx: &mut App) {
     }
     refresh(cx);
     if cfg!(target_os = "macos") {
-        cx.set_dock_menu(vec![item(tr("Projects"), ShowProjects), item(tr("Start Page"), GoHome), item(tr("New Tab"), NewTab)]);
+        cx.set_dock_menu(vec![item(tr("Projects"), ShowProjects), item(tr("New Tab"), NewTab)]);
     }
 }
 
@@ -77,7 +77,6 @@ pub fn menus(workspaces: &[Workspace]) -> Vec<Menu> {
             item(tr("Clone Repository…"), CloneRepository),
             item(tr("New Repository…"), NewRepository),
             MenuItem::separator(),
-            item(tr("Start Page"), GoHome),
             item(tr("Projects"), ShowProjects),
             item(tr("New Workspace…"), NewWorkspace),
             item(tr("Scan Folder…"), ScanFolder),

@@ -79,7 +79,6 @@ fn entries(projects: &[(String, WorktreeInfo)], pulls: &[MenuPull], workspaces: 
     if !workspaces.is_empty() {
         out.push(Entry::Menu(tr("Open Workspace").into(), workspaces.iter().map(|w| (w.name.clone(), Does::Show(FromMenuBar::Workspace(w.id.clone())))).collect()));
     }
-    out.push(Entry::Item(tr("Start Page").into(), Does::Show(FromMenuBar::Home)));
     out.push(Entry::Item(tr("Settings…").into(), Does::Settings));
     out.push(Entry::Line);
     out.push(Entry::Item(tr("Quit git-cowork").into(), Does::Quit));
@@ -270,7 +269,7 @@ mod tests {
         let ws = Workspace { id: "1".into(), name: "Work".into(), ..Default::default() };
         let all = entries(&projects, &[pull], &[ws]);
         let items: Vec<&str> = all.iter().filter_map(|e| if let Entry::Item(t, _) = e { Some(t.as_str()) } else { None }).collect();
-        assert_eq!(items, ["Search projects…", "shop  –  4 changed, ↑1 ↓2", "shop #7  Fix it ✓", "Start Page", "Settings…", "Quit git-cowork"]);
+        assert_eq!(items, ["Search projects…", "shop  –  4 changed, ↑1 ↓2", "shop #7  Fix it ✓", "Settings…", "Quit git-cowork"]);
         assert!(all.contains(&Entry::Menu("Open Workspace".into(), vec![("Work".into(), Does::Show(FromMenuBar::Workspace("1".into())))])));
         assert!(entries(&[], &[], &[]).contains(&Entry::Title("Nothing waiting in your projects".into())));
         assert_eq!(short("größer", 4), "grö…");

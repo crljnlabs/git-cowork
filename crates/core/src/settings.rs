@@ -47,7 +47,10 @@ pub struct Settings {
     /// Open the last session's tabs when started without a folder (Prefs.reopenRepos).
     pub reopen_repos: bool,
     /// The workspace tree beside a workspace tab's repository, and its width
-    /// (Prefs.workspaceVisible / workspaceWidth; shared by every tab).
+    /// (Prefs.workspaceVisible / workspaceWidth; shared by every tab). Hidden
+    /// until asked for: every repository has its own tab here. Saved as
+    /// `workspace_list`, so an old `workspace_visible = true` that nobody
+    /// picked doesn't count.
     pub workspace_visible: bool,
     pub workspace_width: f32,
     /// The sidebar, the panel on the right and the command log, shown or
@@ -100,7 +103,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: true, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default(), fetch_minutes: 5, ssh_agent: String::new(), closed_projects: vec![], menu_bar: true, sidebar_collapsed: ["stashes", "tags", "team"].map(String::from).into() }
+        Self { appearance: Appearance::System, editor: String::new(), terminal: String::new(), host_overrides: String::new(), cowork_auto_sync: true, auto_fetch: true, check_updates: true, file_view: FileViewMode::Path, file_sort: FileSortMode::Path, reopen_repos: true, workspace_visible: false, workspace_width: 260., sidebar_visible: true, inspector_visible: true, log_visible: false, log_all: false, scan_depth: 1, workspace_show_branch: true, language: Language::System, sidebar_width: 300., inspector_width: 440., branch_column: 180., command_log_height: crate::command_log_height::IDEAL, history_hidden_columns: vec!["author".into(), "sha".into()], clone_parent: String::new(), shortcuts: Default::default(), fetch_minutes: 5, ssh_agent: String::new(), closed_projects: vec![], menu_bar: true, sidebar_collapsed: ["stashes", "tags", "team"].map(String::from).into() }
     }
 }
 
@@ -153,7 +156,7 @@ impl Settings {
                 "auto_fetch" => s.auto_fetch = flag(&v).unwrap_or(true),
                 "check_updates" => s.check_updates = flag(&v).unwrap_or(true),
                 "reopen_repos" => s.reopen_repos = flag(&v).unwrap_or(true),
-                "workspace_visible" => s.workspace_visible = flag(&v).unwrap_or(true),
+                "workspace_list" => s.workspace_visible = flag(&v).unwrap_or(false),
                 "sidebar_visible" => s.sidebar_visible = flag(&v).unwrap_or(true),
                 "inspector_visible" => s.inspector_visible = flag(&v).unwrap_or(true),
                 "log_visible" => s.log_visible = flag(&v).unwrap_or(false),
@@ -226,7 +229,7 @@ impl Settings {
             FileSortMode::Status => "status",
         };
         format!(
-            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\ncheck_updates = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_visible = {}\nworkspace_width = {}\nsidebar_visible = {}\ninspector_visible = {}\nlog_visible = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\nclone_parent = {}\n",
+            "appearance = {a}\neditor = {}\nterminal = {}\nhost_overrides = {}\ncowork_auto_sync = {}\nauto_fetch = {}\ncheck_updates = {}\nfile_view = {view}\nfile_sort = {sort}\nreopen_repos = {}\nworkspace_list = {}\nworkspace_width = {}\nsidebar_visible = {}\ninspector_visible = {}\nlog_visible = {}\nscan_depth = {}\nworkspace_show_branch = {}\nlanguage = {lang}\nsidebar_width = {}\ninspector_width = {}\ncommand_log_height = {}\nhistory_hidden_columns = {}\nclone_parent = {}\n",
             escape(&self.editor),
             escape(&self.terminal),
             escape(&self.host_overrides),
@@ -318,7 +321,7 @@ mod tests {
             file_view: FileViewMode::Tree,
             file_sort: FileSortMode::Status,
             reopen_repos: false,
-            workspace_visible: false,
+            workspace_visible: true,
             workspace_width: 312.5,
             sidebar_visible: false,
             inspector_visible: false,
