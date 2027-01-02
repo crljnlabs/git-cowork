@@ -19,6 +19,7 @@
 //! it the workspaces come after the servers: a customer's email beats the
 //! one for github.com.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::dirs;
@@ -216,9 +217,14 @@ pub fn read(place: &Place) -> Result<Vec<Exception>, String> {
     Ok(out)
 }
 
+/// What each workspace sets, by its id.
+pub fn by_workspace(place: &Place) -> HashMap<String, Config> {
+    own(place).into_iter().filter_map(|e| if let Who::Workspace(id) = e.who { Some((id, e.values)) } else { None }).collect()
+}
+
 /// What the workspace with this id sets, if anything.
 pub fn of_workspace(place: &Place, id: &str) -> Config {
-    own(place).into_iter().find(|e| e.who == Who::Workspace(id.to_string())).map(|e| e.values).unwrap_or_default()
+    by_workspace(place).remove(id).unwrap_or_default()
 }
 
 /// A file name from a server or a workspace's name.

@@ -3,6 +3,7 @@
 //! Clicking a repository or worktree shows it in this tab; the column (and
 //! its state) belongs to the tab and stays while the next repository loads.
 
+use git_cowork_core::exceptions::{self, Place};
 use git_cowork_core::i18n::{tr, trf};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -113,7 +114,7 @@ impl WorkspaceState {
             cx,
         )
         .map(|(w, follow)| {
-            follow.detach();
+            report(follow, cx);
             w
         });
         let before = self.workspace.as_ref().map(|w| w.repos.clone());
@@ -261,25 +262,61 @@ fn tilde(path: &str) -> String {
     git_cowork_core::dirs::tilde(path)
 }
 
-/// Saves a change to the workspaces. Repositories that leave one by it stop
-/// committing and signing in as it says (`identity::follow`), in the
-/// background: the task has those that kept something of their own.
-pub(super) fn save_workspaces<T>(change: impl FnOnce(&mut Vec<Workspace>) -> T, cx: &mut App) -> std::io::Result<(T, Task<Vec<String>>)> {
-    let (value, old, new) = ws::update(|all| {
-        let old = all.clone();
+/// Changes the exceptions in the user's git config, one change at a time,
+/// with the workspaces as they are saved then. Runs git: not for the UI's
+/// thread, apart from single clicks.
+pub(super) fn with_exceptions<T>(f: impl FnOnce(&Place, &[Workspace]) -> Result<T, String>) -> Result<T, String> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    f(&Place::user(), &ws::load())
+}
+
+/// Saves a change to the workspaces. What one sets for its repositories (an
+/// exception in the git config) follows those that came or went, in the
+/// background: the task says what went wrong.
+pub(super) fn save_workspaces<T>(change: impl FnOnce(&mut Vec<Workspace>) -> T, cx: &mut App) -> std::io::Result<(T, Task<Option<String>>)> {
+    let (value, moved) = ws::update(|all| {
+        let who = |all: &[Workspace]| all.iter().map(|w| (w.id.clone(), w.repos.clone())).collect::<Vec<_>>();
+        let old = who(all);
         let value = change(all);
-        (value, old, all.clone())
+        (value, old != who(all))
     })?;
-    let left = git_cowork_core::identity::left(&old, &new);
-    let follow = if left.is_empty() { Task::ready(vec![]) } else { cx.background_executor().spawn(async move { git_cowork_core::identity::follow(&left, &old, &new) }) };
+    let follow = if moved { cx.background_executor().spawn(async { with_exceptions(exceptions::apply).err() }) } else { Task::ready(None) };
     Ok((value, follow))
+}
+
+/// At the start: the name, email and accounts of workspaces saved by an
+/// older version move into the git config.
+pub fn move_identities(cx: &mut App) {
+    let old = |w: &Workspace| !(w.user_name.is_empty() && w.user_email.is_empty() && w.accounts.is_empty());
+    if !ws::load().iter().any(old) {
+        return;
+    }
+    let move_all = || with_exceptions(|place, _| ws::update(|all| git_cowork_core::identity::move_into_exceptions(place, all)).map_err(|e| e.to_string())?);
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(e) = move_all() {
+                eprintln!("could not move the workspaces' identity: {e}");
+            }
+        })
+        .detach();
+}
+
+/// For changes with no place to show what went wrong afterwards.
+pub(super) fn report(follow: Task<Option<String>>, cx: &mut App) {
+    cx.background_executor()
+        .spawn(async move {
+            if let Some(e) = follow.await {
+                eprintln!("could not update the exceptions in the git config: {e}");
+            }
+        })
+        .detach();
 }
 
 /// What deleting a workspace does, for the question before it.
 pub(super) fn deletes_what(id: &str) -> String {
     let list = tr("Only the list goes. The repositories stay where they are, and open tabs keep showing theirs.");
-    let gives = ws::load().iter().any(|w| w.id == id && !git_cowork_core::identity::wanted(w).is_empty());
-    if gives { format!("{list} {}", tr("The name, email and accounts it gave them go too.")) } else { list.into() }
+    if !exceptions::of_workspace(&Place::user(), id).entries.is_empty() { format!("{list} {}", tr("The name, email and accounts it gave them go too.")) } else { list.into() }
 }
 
 impl HistoryView {
@@ -410,7 +447,7 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 let mut added = 0;
                 state.update(cx, |s, cx| s.update(|w| added = w.add(&new), cx));
-                this.give_identity(new, cx);
+                this.name_exceptions(new, cx);
                 let chosen: Vec<String> = chosen.iter().map(|p| tilde(&p.to_string_lossy())).collect();
                 if found.is_empty() {
                     this.inform(tr("No git repositories found").into(), chosen.join("\n"), cx);
@@ -423,13 +460,13 @@ impl HistoryView {
         .detach();
     }
 
-    /// Repositories just added commit and sign in as the workspace says;
-    /// those set up differently by hand stay as they are, and are named.
-    fn give_identity(&mut self, added: Vec<String>, cx: &mut Context<Self>) {
+    /// Names those just added that are set up differently by hand: what the
+    /// workspace sets doesn't count there.
+    fn name_exceptions(&mut self, added: Vec<String>, cx: &mut Context<Self>) {
         let Some(w) = self.workspace.as_ref().and_then(|s| s.read(cx).workspace.clone()) else { return };
         let added: Vec<String> = added.into_iter().filter(|r| w.repos.contains(r)).collect();
         cx.spawn(async move |this, cx| {
-            let own = cx.background_executor().spawn(async move { git_cowork_core::identity::welcome(&w, &added) }).await;
+            let own = cx.background_executor().spawn(async move { git_cowork_core::identity::keep_their_own(&Place::user(), &w.id, &added) }).await;
             this.update(cx, |this, cx| {
                 if let Some(note) = super::dashboard::kept_note(&own) {
                     this.inform(tr("Identity not changed").into(), note, cx);
@@ -453,7 +490,7 @@ impl HistoryView {
             this.update(cx, |this, cx| {
                 let mut added = 0;
                 state.update(cx, |s, cx| s.update(|w| added = w.add_scanned(&found), cx));
-                this.give_identity(found, cx);
+                this.name_exceptions(found, cx);
                 let title = match added {
                     0 => tr("No new repositories found").to_string(),
                     1 => tr("Added 1 repository").to_string(),
@@ -473,7 +510,7 @@ impl HistoryView {
             tr("Delete Workspace"),
             move |this, _, cx| {
                 match save_workspaces(|all| all.retain(|w| w.id != id), cx) {
-                    Ok(((), follow)) => follow.detach(),
+                    Ok(((), follow)) => report(follow, cx),
                     Err(e) => this.inform(tr("Couldn't delete the workspace").into(), e.to_string(), cx),
                 }
                 if let Some(state) = &this.workspace {

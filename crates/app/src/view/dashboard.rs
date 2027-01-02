@@ -2,6 +2,8 @@
 //! workspace, with branch, changes and commits to push or pull. On the
 //! start page, and over any tab with ⌘P to get somewhere quickly.
 
+use git_cowork_core::exceptions::{self, Place};
+use git_cowork_core::git_config::EMAIL;
 use git_cowork_core::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -120,13 +122,14 @@ fn load_groups() -> Vec<Group> {
         // A worktree belongs where its repository is.
         .filter(|p| !known.contains(p) && !ws::main_worktree_of(p).is_some_and(|m| known.contains(&m)))
         .collect();
+    let sets = exceptions::by_workspace(&Place::user());
     let name = if all.is_empty() { tr("Recent") } else { tr("Without Workspace") };
     let mut groups: Vec<Group> = all
         .iter()
         .map(|w| {
             let mut repos = w.repos.clone();
             repos.sort_by(|a, b| ws::cmp_names(name_of(a), name_of(b)));
-            Group { id: w.id.clone(), name: w.name.clone(), color: w.color, email: w.user_email.clone(), root: w.scan_root.clone(), repos }
+            Group { id: w.id.clone(), name: w.name.clone(), color: w.color, email: sets.get(&w.id).map(|s| s.text(EMAIL).to_string()).unwrap_or_default(), root: w.scan_root.clone(), repos }
         })
         .collect();
     if !loose.is_empty() {
@@ -380,7 +383,7 @@ impl Dashboard {
             Ok((v, follow)) => {
                 self.reload(cx);
                 cx.emit(DashboardEvent::WorkspacesChanged);
-                self.note_kept(follow, cx);
+                self.show_note(follow, cx);
                 Some(v)
             }
             Err(e) => {
@@ -403,14 +406,14 @@ impl Dashboard {
             cx,
         );
         let Some(Some(w)) = added else { return };
-        let own = cx.background_executor().spawn(async move { identity::welcome(&w, &[repo]) });
-        self.note_kept(own, cx);
+        let own = cx.background_executor().spawn(async move { kept_note(&identity::keep_their_own(&Place::user(), &w.id, &[repo])) });
+        self.show_note(own, cx);
     }
 
-    /// Says which repositories kept a name, email or account of their own.
-    fn note_kept(&mut self, own: Task<Vec<String>>, cx: &mut Context<Self>) {
+    /// Says what the task found to say, if anything.
+    fn show_note(&mut self, note: Task<Option<String>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let text = kept_note(&own.await)?;
+            let text = note.await?;
             this.update(cx, |this, cx| {
                 this.note = Some(text);
                 cx.notify();

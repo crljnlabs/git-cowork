@@ -1,7 +1,8 @@
 //! New Workspace… and Edit Workspace… (this app's own): name, color, and
-//! what its repositories commit as and sign in with (core::identity). Before
-//! any repository's git config changes, the sheet says how many it is and
-//! which have values of their own.
+//! what its repositories commit as and sign in with (core::identity). That
+//! is an exception in the user's git config, the same one Settings › Git
+//! shows. Where a repository has values of its own, which would beat it, the
+//! sheet asks what to do with them.
 
 use git_cowork_core::i18n::{tr, trf};
 
@@ -9,11 +10,14 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use git_cowork_core::exceptions::{self, Place, Who};
+use git_cowork_core::git_config::{Config, EMAIL, NAME};
 use git_cowork_core::tab_groups::Color;
 use git_cowork_core::workspace::{self as ws, Workspace};
 use git_cowork_core::{dirs, identity};
 
 use super::sheets::{field, push_button};
+use super::workspace::with_exceptions;
 use super::{icon, text};
 use crate::theme::{self, Palette, alpha};
 
@@ -32,7 +36,9 @@ pub struct WorkspaceSheet {
     user_email: Entity<InputState>,
     color: Color,
     accounts: Vec<String>,
-    /// Asking before the repositories' configs change: those with values of their own.
+    /// What is set for it in the git config, as it was when the sheet opened.
+    before: Config,
+    /// Asking what to do with the repositories that have values of their own.
     confirm: Option<Vec<String>>,
     working: bool,
     error: Option<String>,
@@ -76,8 +82,9 @@ impl WorkspaceSheet {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
         let name = input(tr("Workspace name"), &old.name);
-        let user_name = input(tr("As in your git config"), &old.user_name);
-        let user_email = input(tr("As in your git config"), &old.user_email);
+        let before = exceptions::of_workspace(&Place::user(), &old.id);
+        let user_name = input(tr("As in your git config"), before.text(NAME));
+        let user_email = input(tr("As in your git config"), before.text(EMAIL));
         let subs = [&name, &user_name, &user_email]
             .map(|i| {
                 cx.subscribe_in(i, window, |this, _, e: &InputEvent, window, cx| match e {
@@ -87,17 +94,18 @@ impl WorkspaceSheet {
             })
             .into();
         name.update(cx, |s, cx| s.focus(window, cx));
-        let (color, accounts) = (old.color, old.accounts.clone());
-        Self { force_dark, old, is_new, name, user_name, user_email, color, accounts, confirm: None, working: false, error: None, focus: cx.focus_handle(), _task: None, _subs: subs }
+        let (color, accounts) = (old.color, identity::accounts(&before));
+        Self { force_dark, old, is_new, name, user_name, user_email, color, accounts, before, confirm: None, working: false, error: None, focus: cx.focus_handle(), _task: None, _subs: subs }
     }
 
     fn edited(&self, cx: &App) -> Workspace {
         let value = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
-        Workspace { name: value(&self.name), color: self.color, user_name: value(&self.user_name), user_email: value(&self.user_email), accounts: self.accounts.clone(), ..self.old.clone() }
+        Workspace { name: value(&self.name), color: self.color, ..self.old.clone() }
     }
 
-    fn before(&self) -> Vec<(String, String)> {
-        if self.is_new { vec![] } else { identity::wanted(&self.old) }
+    fn wanted(&self, cx: &App) -> Vec<(String, String)> {
+        let value = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
+        identity::wanted(&value(&self.user_name), &value(&self.user_email), &self.accounts)
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -105,16 +113,20 @@ impl WorkspaceSheet {
         if new.name.is_empty() || self.working || self.confirm.is_some() {
             return;
         }
-        let (wanted, before) = (identity::wanted(&new), self.before());
-        if wanted == before || new.repos.is_empty() {
-            self.write(None, cx);
+        let wanted = self.wanted(cx);
+        if wanted.is_empty() || new.repos.is_empty() {
+            self.write(false, cx);
             return;
         }
         self.working = true;
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let own = cx.background_executor().spawn(async move { new.repos.into_iter().filter(|r| !identity::conflicts(r, &wanted, &before).is_empty()).collect::<Vec<_>>() }).await;
+            let own = cx.background_executor().spawn(async move { new.repos.into_iter().filter(|r| !identity::conflicts(r, &wanted).is_empty()).collect::<Vec<_>>() }).await;
             this.update_in(cx, |this, window, cx| {
                 this.working = false;
+                if own.is_empty() {
+                    this.write(false, cx);
+                    return;
+                }
                 this.confirm = Some(own);
                 window.focus(&this.focus, cx);
                 cx.notify();
@@ -124,15 +136,15 @@ impl WorkspaceSheet {
         cx.notify();
     }
 
-    /// Saves the workspace; with `overwrite` given, also gives its
-    /// repositories the identity (true: over values of their own).
-    fn write(&mut self, overwrite: Option<bool>, cx: &mut Context<Self>) {
-        let new = self.edited(cx);
-        let (wanted, before) = (identity::wanted(&new), self.before());
-        let (is_new, repos) = (self.is_new, new.repos.clone());
+    /// Saves the workspace and what it sets in the git config; `clear`: and
+    /// takes out what its repositories have of their own instead.
+    fn write(&mut self, clear: bool, cx: &mut Context<Self>) {
+        let (new, wanted) = (self.edited(cx), self.wanted(cx));
+        let (is_new, who, repos) = (self.is_new, Who::Workspace(new.id.clone()), new.repos.clone());
+        let changes = identity::changes(&self.before, wanted.clone());
         let saved = ws::update(|all| match all.iter_mut().find(|w| w.id == new.id) {
             // Only what this sheet edits: the rest may have changed meanwhile.
-            Some(w) => (w.name, w.color, w.user_name, w.user_email, w.accounts) = (new.name, new.color, new.user_name, new.user_email, new.accounts),
+            Some(w) => (w.name, w.color) = (new.name, new.color),
             None if is_new => all.push(new),
             None => {}
         });
@@ -142,15 +154,15 @@ impl WorkspaceSheet {
             cx.notify();
             return;
         }
-        let Some(overwrite) = overwrite else {
-            cx.emit(WorkspaceEvent::Saved);
-            return;
-        };
         self.working = true;
         self._task = Some(cx.spawn(async move |this, cx| {
             let failed = cx
                 .background_executor()
-                .spawn(async move { repos.iter().filter_map(|r| identity::apply(r, &wanted, &before, overwrite).err().map(|e| format!("{}: {}", dirs::tilde(r), e.message.trim()))).collect::<Vec<_>>() })
+                .spawn(async move {
+                    let set = with_exceptions(|place, all| exceptions::save(place, &who, &changes, all));
+                    let own = repos.iter().filter(|_| clear).filter_map(|r| identity::clear(r, &wanted).err().map(|e| format!("{}: {}", dirs::tilde(r), e.message.trim())));
+                    set.err().into_iter().chain(own).collect::<Vec<_>>()
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.working = false;
@@ -160,7 +172,7 @@ impl WorkspaceSheet {
                     // Saved as it is now: trying again only does the rest.
                     this.is_new = false;
                     this.confirm = None;
-                    this.error = Some(trf("The workspace is saved, but some repositories couldn't be changed:\n%@", &[&failed.join("\n")]));
+                    this.error = Some(trf("The workspace is saved, but the git config couldn't be changed:\n%@", &[&failed.join("\n")]));
                 }
                 cx.notify();
             })
@@ -237,22 +249,20 @@ impl WorkspaceSheet {
             }
             body = body.child(div().flex().flex_col().gap(px(5.)).child(text(trf("Account on %@", &[&host]), 11., p.secondary).font_weight(FontWeight::MEDIUM)).child(pills));
         }
-        body.child(text(tr("Goes into the git config of each repository in the workspace, also of those you add later. Leave it empty to change nothing there."), 11., p.secondary).line_height(px(14.)))
+        body.child(text(tr("Goes into your git config as an exception for these repositories, also for those you add later. Empty: as everywhere else. More under Settings > Git."), 11., p.secondary).line_height(px(14.)))
     }
 
     fn question(&self, own: &[String], p: &Palette) -> Div {
-        let n = self.old.repos.len();
-        let mut body = div().flex().flex_col().gap(px(10.)).child(
-            text(if n == 1 { tr("This changes the git config of 1 repository.").to_string() } else { trf("This changes the git config of %lld repositories.", &[&n]) }, 13., p.text).line_height(px(17.)),
-        );
-        if !own.is_empty() {
-            let mut list = div().id("workspace-own").flex().flex_col().gap(px(4.)).p(px(8.)).max_h(px(140.)).overflow_y_scroll().rounded(px(6.)).bg(p.card_fill);
-            for r in own {
-                list = list.child(text(dirs::tilde(r), 11., p.text).flex_none().truncate());
-            }
-            body = body.child(text(tr("These already have a different name, email or account of their own:"), 13., p.text).line_height(px(17.))).child(list);
+        let mut list = div().id("workspace-own").flex().flex_col().gap(px(4.)).p(px(8.)).max_h(px(140.)).overflow_y_scroll().rounded(px(6.)).bg(p.card_fill);
+        for r in own {
+            list = list.child(text(dirs::tilde(r), 11., p.text).flex_none().truncate());
         }
-        body
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(text(tr("These already have a different name, email or account of their own, which comes first there:"), 13., p.text).line_height(px(17.)))
+            .child(list)
     }
 }
 
@@ -267,15 +277,13 @@ impl Render for WorkspaceSheet {
                 self.form(&p, cx),
                 vec![push_button("workspace-save", if self.is_new { tr("Create Workspace") } else { tr("Save") }, true, ok, &p).when(ok, |d| d.on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))],
             ),
-            Some(own) => {
-                let mut buttons = vec![];
-                if !own.is_empty() {
-                    buttons.push(push_button("workspace-replace", tr("Replace Them"), false, ok, &p).when(ok, |d| d.on_click(cx.listener(|this, _, _, cx| this.write(Some(true), cx)))));
-                }
-                let keep = if own.is_empty() { tr("Change") } else { tr("Keep Theirs") };
-                buttons.push(push_button("workspace-keep", keep, true, ok, &p).when(ok, |d| d.on_click(cx.listener(|this, _, _, cx| this.write(Some(false), cx)))));
-                (self.question(own, &p), buttons)
-            }
+            Some(own) => (
+                self.question(own, &p),
+                vec![
+                    push_button("workspace-replace", tr("Replace Them"), false, ok, &p).when(ok, |d| d.on_click(cx.listener(|this, _, _, cx| this.write(true, cx)))),
+                    push_button("workspace-keep", tr("Keep Theirs"), true, ok, &p).when(ok, |d| d.on_click(cx.listener(|this, _, _, cx| this.write(false, cx)))),
+                ],
+            ),
         };
         let card = div()
             .id("workspace-card")

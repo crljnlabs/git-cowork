@@ -180,6 +180,7 @@ fn main() {
         menu_bar::apply(cx);
         view::updater::Updater::start_automatic_checks(cx);
         view::auto_fetch::start_for_workspaces(cx);
+        view::workspace::move_identities(cx);
 
         // GitCoworkApp.openFromCommandLine: the tabs open at the last quit
         // (Settings › Reopen repositories), then the folder from the command

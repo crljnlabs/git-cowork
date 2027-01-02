@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use git_cowork_core::workspace::{self as ws, Workspace};
 
+use super::workspace::save_workspaces;
 use super::sheets::{check_box, field, push_button};
 use super::{icon, text};
 use crate::theme::{self, Palette, alpha};
@@ -165,27 +166,33 @@ impl ScanSheet {
         }
         let chosen = self.chosen();
         let saved = match &self.target {
-            Some(id) => ws::update(|all| {
-                let w = all.iter_mut().find(|w| w.id == *id)?;
-                w.add(&chosen);
-                Some(w.clone())
-            }),
+            Some(id) => save_workspaces(
+                |all| {
+                    let w = all.iter_mut().find(|w| w.id == *id)?;
+                    w.add(&chosen);
+                    Some(w.clone())
+                },
+                cx,
+            ),
             None => {
                 let root = ws::real(&self.folder);
                 let mut w = Workspace::from_scan(&self.trimmed_name(cx), &root, self.depth, self.found.as_deref().unwrap_or(&[]), &chosen);
-                ws::update(|all| {
-                    // One workspace per folder scans it again.
-                    if all.iter().any(|o| o.scan_root == w.scan_root) {
-                        (w.scan_root, w.scan_depth, w.removed) = (None, None, vec![]);
-                    }
-                    all.push(w.clone());
-                    Some(w)
-                })
+                save_workspaces(
+                    |all| {
+                        // One workspace per folder scans it again.
+                        if all.iter().any(|o| o.scan_root == w.scan_root) {
+                            (w.scan_root, w.scan_depth, w.removed) = (None, None, vec![]);
+                        }
+                        all.push(w.clone());
+                        Some(w)
+                    },
+                    cx,
+                )
             }
         };
-        let w = match saved {
-            Ok(Some(w)) => w,
-            Ok(None) => {
+        let (w, follow) = match saved {
+            Ok((Some(w), follow)) => (w, follow),
+            Ok((None, _)) => {
                 // Deleted meanwhile, in another window.
                 self.workspaces = ws::sorted(ws::load());
                 self.target = None;
@@ -201,10 +208,11 @@ impl ScanSheet {
         self.working = true;
         self._task = Some(cx.spawn(async move |this, cx| {
             let id = w.id.clone();
-            let own = cx.background_executor().spawn(async move { git_cowork_core::identity::welcome(&w, &chosen) }).await;
+            let problem = follow.await;
+            let own = cx.background_executor().spawn(async move { git_cowork_core::identity::keep_their_own(&git_cowork_core::exceptions::Place::user(), &w.id, &chosen) }).await;
             this.update(cx, |this, cx| {
                 this.working = false;
-                match super::dashboard::kept_note(&own) {
+                match problem.or_else(|| super::dashboard::kept_note(&own)) {
                     Some(note) => this.done = Some((id, note)),
                     None => cx.emit(ScanEvent::Open(id)),
                 }
