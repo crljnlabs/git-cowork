@@ -304,16 +304,11 @@
 "Automatic: the default app" = "Automatisch: Standard-App";
 
 /* Settings › Git: the global git config (this app's own). */
-"Global git config" = "Globale Git-Konfiguration";
 "Default branch" = "Standard-Branch";
-"Rebase when pulling" = "Beim Pull rebasen";
-"Set the upstream on the first push" = "Upstream beim ersten Push setzen";
 "Remove deleted remote branches on fetch" = "Gelöschte Remote-Branches beim Fetch entfernen";
 "Sign commits" = "Commits signieren";
 "For every repository on this computer, unless one sets its own. git-cowork saves it with git config --global, as the terminal would." = "Gilt für jedes Repository auf diesem Computer, außer es legt selbst etwas fest. git-cowork speichert es mit git config --global, wie im Terminal.";
-"Config file" = "Konfigurationsdatei";
 "Everything in it" = "Alles darin";
-"In git-cowork" = "In git-cowork";
 
 /* New Repository (this app's own). */
 "Ctrl+N" = "Strg+N";
@@ -453,15 +448,10 @@
 "As in your git config" = "Wie in deiner git-Konfiguration";
 "Account on %@" = "Account auf %@";
 "Decide per repository" = "Pro Repository";
-"Goes into the git config of each repository in the workspace, also of those you add later. Leave it empty to change nothing there." = "Kommt in die git-Konfiguration jedes Repositorys der Projektmappe, auch der später hinzugefügten. Leer lassen, um dort nichts zu ändern.";
-"This changes the git config of 1 repository." = "Das ändert die git-Konfiguration von 1 Repository.";
-"This changes the git config of %lld repositories." = "Das ändert die git-Konfiguration von %lld Repositorys.";
-"These already have a different name, email or account of their own:" = "Diese haben schon einen eigenen, anderen Namen, eine andere E-Mail oder einen anderen Account:";
 "Replace Them" = "Ersetzen";
 "Keep Theirs" = "Eigene behalten";
 "Change" = "Ändern";
 "Couldn't save the workspace: %@" = "Projektmappe konnte nicht gesichert werden: %@";
-"The workspace is saved, but some repositories couldn't be changed:\n%@" = "Die Projektmappe ist gesichert, aber einige Repositorys konnten nicht geändert werden:\n%@";
 "Identity not changed" = "Identität nicht geändert";
 "Kept their own name, email or account: %@. Save the workspace again under Edit Workspace… to replace them." = "Name, E-Mail oder Account blieben unverändert: %@. Zum Ersetzen unter „Projektmappe bearbeiten …“ erneut sichern.";
 
@@ -631,3 +621,68 @@
 "%lld commits only here" = "%lld Commits nur hier";
 "This deletes the branches on the server for everyone." = "Das löscht die Branches auf dem Server für alle.";
 "Commits that are only here are lost with their branch." = "Commits, die nur hier sind, gehen mit ihrem Branch verloren.";
+
+/* Settings > Git */
+"GPG key ID, or an SSH key" = "GPG-Schlüssel-ID oder SSH-Schlüssel";
+"Deleted workspace" = "Gelöschter Workspace";
+"Every repository" = "Jedes Repository";
+"Signed" = "Signiert";
+"Not signed" = "Nicht signiert";
+"Pull: Merge" = "Pull: Merge";
+"Pull: Rebase" = "Pull: Rebase";
+"Don't commit without an email" = "Ohne E-Mail nicht committen";
+"Where none is set, git refuses to commit instead of making one up from this computer's name." = "Ist keine eingestellt, verweigert Git den Commit, statt sich eine aus dem Namen des Computers auszudenken.";
+"Signing key" = "Schlüssel zum Signieren";
+"Sign tags" = "Tags signieren";
+"Ask" = "Fragen";
+"What the first branch of a new repository is called." = "So heißt der erste Branch in einem neuen Repository.";
+"When pulling" = "Beim Pull";
+"When you and the server both have new commits." = "Wenn du und der Server beide neue Commits habt.";
+"Link the branch on the first push" = "Branch beim ersten Push verknüpfen";
+"Stash changes during a rebase" = "Änderungen beim Rebase zwischenlagern";
+"git-cowork always does these three. The switches make git in the terminal and other programs do them too." = "git-cowork macht diese drei Dinge immer. Mit den Schaltern macht es auch Git im Terminal und in anderen Programmen.";
+"Opens in the terminal when git needs a text, such as a commit message." = "Öffnet sich im Terminal, wenn Git einen Text braucht, zum Beispiel eine Commit-Nachricht.";
+"Diff tool" = "Diff-Programm";
+"Merge tool" = "Merge-Programm";
+"Looking for the tools installed here…" = "Suche die hier installierten Programme…";
+"For git difftool and git mergetool. The arrows list those installed here." = "Für git difftool und git mergetool. Die Pfeile zeigen die hier installierten.";
+"Keeps large files outside the history, in repositories that use it." = "Hält große Dateien aus dem Verlauf heraus, in Repositories, die es nutzen.";
+"Ignored in every repository" = "In jedem Repository ignoriert";
+"Name and signing" = "Name und Signatur";
+"Branches and syncing" = "Branches und Abgleich";
+"Editor and tools" = "Editor und Programme";
+"Files" = "Dateien";
+"Exceptions" = "Ausnahmen";
+"Set up" = "Eingerichtet";
+"Installed, not set up" = "Installiert, nicht eingerichtet";
+"Set Up" = "Einrichten";
+"Not installed" = "Nicht installiert";
+"Get It…" = "Holen…";
+"Edit…" = "Bearbeiten…";
+"For one server or one workspace. Where an exception applies, it comes before the settings above." = "Für einen Server oder einen Workspace. Wo eine Ausnahme gilt, geht sie den Einstellungen oben vor.";
+"Add Exception…" = "Ausnahme hinzufügen…";
+"Add Exception" = "Ausnahme hinzufügen";
+"Exception for %@" = "Ausnahme für %@";
+"As above" = "Wie oben";
+"As above: %@" = "Wie oben: %@";
+"Workspace" = "Workspace";
+"Every workspace has one already, or there is none yet." = "Jeder Workspace hat schon eine, oder es gibt noch keinen.";
+"There is one for %@ already. What you fill in here changes it." = "Für %@ gibt es schon eine. Was du hier ausfüllst, ändert sie.";
+"Sign commits and tags" = "Commits und Tags signieren";
+"On" = "An";
+"Off" = "Aus";
+"Empty: as above." = "Leer: wie oben.";
+"Empty: as above. This is yours from %@, and it is saved there." = "Leer: wie oben. Das ist deine eigene aus %@ und wird dort gespeichert.";
+"The settings above count there again." = "Dort gelten dann wieder die Einstellungen oben.";
+"The settings above count there again. The file %@ stays, git just doesn't read it any more." = "Dort gelten dann wieder die Einstellungen oben. Die Datei %@ bleibt, Git liest sie nur nicht mehr.";
+"Remove…" = "Entfernen…";
+"Remove the exception?" = "Ausnahme entfernen?";
+"Key %@" = "Schlüssel %@";
+"Account %@" = "Account %@";
+"One pattern per line, as in a .gitignore. Saved in %@." = "Ein Muster pro Zeile, wie in einer .gitignore. Gespeichert in %@.";
+"Yours, in %@. git-cowork leaves it alone." = "Deine eigene, in %@. git-cowork lässt sie in Ruhe.";
+"Fetching" = "Abrufen";
+"Git program" = "Git-Programm";
+"Goes into your git config as an exception for these repositories, also for those you add later. Empty: as everywhere else. More under Settings > Git." = "Kommt als Ausnahme für diese Repositories in deine Git-Konfiguration, auch für die, die du später hinzufügst. Leer: wie überall sonst. Mehr unter Einstellungen > Git.";
+"These already have a different name, email or account of their own, which comes first there:" = "Diese haben schon einen eigenen Namen, eine eigene E-Mail oder einen eigenen Account, und der geht dort vor:";
+"The workspace is saved, but the git config couldn't be changed:\n%@" = "Der Workspace ist gespeichert, aber die Git-Konfiguration konnte nicht geändert werden:\n%@";

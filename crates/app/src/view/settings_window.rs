@@ -12,6 +12,7 @@
 //! The first-launch setup (Linux addition, `onboarding`) is this view in
 //! another window: steps instead of the form, over the same sign-in sheets.
 
+mod git_page;
 mod onboarding;
 pub use onboarding::{onboarding_open, open_onboarding};
 
@@ -87,11 +88,8 @@ pub struct SettingsView {
     auto_names: [String; 2],
     hosts: Entity<TextareaState>,
     git_path: String,
-    /// Settings › Git: the global git config as last read, its three text
-    /// fields (key, field), and what went wrong reading or saving it.
-    git_config: git_config::Config,
-    git_fields: Vec<(&'static str, Entity<InputState>)>,
-    git_error: Option<String>,
+    /// Settings › Git.
+    git: git_page::GitPage,
     /// New Connection's menu is open.
     connect_menu: bool,
     /// Add Access Token, while open.
@@ -293,36 +291,18 @@ impl SettingsView {
             }),
         ];
         let git_path = which("git").unwrap_or_else(|| "git".into());
-        // The global git config. Its text fields save on Return, when they
-        // lose focus, on another tab and when the window closes; not on
-        // every key, which would write half-typed names into the file.
-        let (git_cfg, git_error) = match git_config::read(Scope::Global) {
-            Ok(c) => (c, None),
-            Err(e) => (git_config::Config::default(), Some(e)),
-        };
-        let git_fields: Vec<(&'static str, Entity<InputState>)> = [(git_config::NAME, ""), (git_config::EMAIL, ""), (git_config::DEFAULT_BRANCH, "master")]
-            .into_iter()
-            .map(|(key, hint)| (key, cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(git_cfg.text(key).to_string()))))
-            .collect();
+        let git = git_page::GitPage::new(window, cx);
         let mut subs = subs;
-        for (key, st) in &git_fields {
-            let key = *key;
-            subs.push(cx.subscribe_in(st, window, move |this, st, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    let v = st.read(cx).value().trim().to_string();
-                    this.save_git_text(key, v, cx);
-                }
-            }));
-        }
+        subs.extend(git.subscribe(window, cx));
         if step.is_none() {
             let view = cx.entity().downgrade();
-            window.on_window_should_close(cx, move |_, cx| {
-                view.update(cx, |this, cx| this.save_git_fields(cx)).ok();
+            window.on_window_should_close(cx, move |window, cx| {
+                view.update(cx, |this, cx| this.save_git_fields(window, cx)).ok();
                 true
             });
         }
         let onboarding = step.map(|_| onboarding::Onboarding::new(window, cx));
-        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git_config: git_cfg, git_fields, git_error, connect_menu: false, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, agent, recording: None, shortcut_error: None, shortcut_search, _subs: subs };
+        let mut this = Self { force_dark, tab: SettingsTab::default(), editor, terminal, editors: crate::external::installed_editors(), terminals: crate::external::installed_terminals(), app_menu: None, auto_names, hosts, git_path, git, connect_menu: false, token_sheet: None, browser_sheet: None, gh_sheet: None, gh_installed: accounts::gh::installed(), key_sheet: None, key_creating: None, account_error: None, focus: cx.focus_handle(), onboarding, agent, recording: None, shortcut_error: None, shortcut_search, _subs: subs };
         if let Some(step) = step {
             this.go_to_step(step, window, cx);
         }
@@ -1456,7 +1436,7 @@ impl Render for SettingsView {
                 tr("Each repository syncs with the remote in git config cowork.remote, the same one git cowork uses. Without it, git-cowork picks a remote that already has tasks, else origin, and saves the choice there. To change it: git config cowork.remote <name>"),
                 &p,
             ));
-        let git = card(&f)
+        let fetching = card(&f)
             .child(row(tr("Fetch automatically"), switch("fetch", s.auto_fetch, &f, &p, |s, v| s.auto_fetch = v), &p))
             .child(separator(&f))
             .child(row(
@@ -1470,7 +1450,7 @@ impl Render for SettingsView {
                 &p,
             ))
             .child(separator(&f))
-            .child(row(tr("Executable"), text(self.git_path.clone(), 13., p.secondary), &p));
+            .child(row(tr("Git program"), text(self.git_path.clone(), 13., p.secondary), &p));
         let updates = card(&f)
             .child(row(tr("Check for updates automatically"), switch("updates", s.check_updates, &f, &p, |s, v| s.check_updates = v), &p))
             .child(separator(&f))
@@ -1483,28 +1463,22 @@ impl Render for SettingsView {
 
         let tab = self.tab;
         let page: Vec<Div> = match tab {
-            SettingsTab::General => vec![general, section(tr("Updates"), updates, &p)],
+            SettingsTab::General => vec![general, section(tr("Fetching"), fetching, &p), section(tr("Updates"), updates, &p)],
             SettingsTab::Accounts => vec![connections, section(tr("SSH agent"), self.agent_card(&s, &f, &p, window, cx), &p), section(tr("Self-hosted servers"), servers, &p)],
             SettingsTab::Apps => vec![apps],
             SettingsTab::Workspaces => vec![workspaces],
             SettingsTab::Cowork => vec![cowork],
             SettingsTab::Shortcuts => vec![self.shortcuts_card(&s, &f, &p, cx)],
-            SettingsTab::Git => {
-                let mut page = vec![section(tr("Global git config"), self.git_config_card(&f, &p, cx), &p).pt(px(0.))];
-                if !self.git_config.entries.is_empty() {
-                    page.push(section(tr("Everything in it"), self.git_config_list(&f, &p), &p));
-                }
-                page.push(section(tr("In git-cowork"), git, &p));
-                page
-            }
+            SettingsTab::Git => self.git_page(&f, &p, window, cx),
         };
         // Open suggestions and New Connection's menu close on a click anywhere else.
-        let backdrop = (self.app_menu.is_some() || self.connect_menu).then(|| {
+        let backdrop = (self.app_menu.is_some() || self.connect_menu || self.git.menu_open()).then(|| {
             div().id("app-menu-backdrop").occlude().absolute().top_0().left_0().size_full().on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.app_menu = None;
                     this.connect_menu = false;
+                    this.git.close_menu();
                     cx.notify();
                 }),
             )
@@ -1662,8 +1636,11 @@ impl SettingsView {
                 .when(!on, |d| d.hover(|s| s.bg(p.hover)))
                 .child(super::icon(ic, 18., color))
                 .child(text(label, 11., color).whitespace_nowrap())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.save_git_fields(cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.save_git_fields(window, cx);
+                    if tab == SettingsTab::Git && this.tab != tab {
+                        this.reread_git(window, cx);
+                    }
                     this.recording = None;
                     this.shortcut_error = None;
                     this.tab = tab;
@@ -1823,102 +1800,11 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Settings › Git's global git config: name, email and default branch
-    /// as fields, four switches, and where the file is.
-    fn git_config_card(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let labels = [tr("Name"), tr("Email"), tr("Default branch")];
-        let mut card = card(f).children(self.git_error.clone().map(|e| div().px(px(10.)).pt(px(8.)).child(text(e, 11., p.deleted).line_height(px(14.)))));
-        for (i, ((_, st), label)) in self.git_fields.iter().zip(labels).enumerate() {
-            if i > 0 {
-                card = card.child(separator(f));
-            }
-            card = card.child(row(label, div().w(px(260.)).child(super::sheets::field(st, p)), p));
-        }
-        let switches = [
-            (git_config::PULL_REBASE, tr("Rebase when pulling")),
-            (git_config::PUSH_AUTO_SETUP_REMOTE, tr("Set the upstream on the first push")),
-            (git_config::FETCH_PRUNE, tr("Remove deleted remote branches on fetch")),
-            (git_config::COMMIT_SIGN, tr("Sign commits")),
-        ];
-        for (key, label) in switches {
-            let on = self.git_config.on(key);
-            card = card.child(separator(f)).child(row(
-                label,
-                switch_look(key, on, f, p).on_click(cx.listener(move |this, _, _, cx| {
-                    let r = git_config::write_on(Scope::Global, key, !on);
-                    this.after_git_write(r, cx);
-                })),
-                p,
-            ));
-        }
-        let path = git_config::global_path();
-        let shown = path.as_ref().map(|p| shown_path(p)).unwrap_or_default();
-        let open = path.filter(|p| p.exists()).map(|path| {
-            super::sheets::push_button("git-config-open", tr("Open in Editor"), false, true, p).on_click(cx.listener(move |this, _, _, cx| {
-                this.git_error = crate::external::open_text_file(&path).err();
-                cx.notify();
-            }))
-        });
-        card.child(separator(f))
-            .child(note(tr("For every repository on this computer, unless one sets its own. git-cowork saves it with git config --global, as the terminal would."), p))
-            .child(separator(f))
-            // A long path is cut short, the button stays.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .min_h(px(40.))
-                    .px(px(10.))
-                    .child(text(tr("Config file"), 13., p.text).flex_none())
-                    .child(div().flex_1().min_w_0().flex().justify_end().child(text(shown, 13., p.secondary).min_w_0().truncate()))
-                    .children(open),
-            )
-    }
-
-    /// Every entry of the global config, as git lists it.
-    fn git_config_list(&self, f: &Form, p: &Palette) -> Div {
-        card(f).px(px(10.)).py(px(8.)).font_family(theme::MONO).children(self.git_config.entries.iter().map(|e| {
-            let line = match &e.value {
-                Some(v) => format!("{} = {}", e.key, v.replace('\n', "⏎")),
-                None => e.key.clone(),
-            };
-            div().text_size(px(11.)).line_height(px(16.)).text_color(p.secondary).whitespace_nowrap().truncate().child(line)
-        }))
-    }
-
-    /// A text field of the git config: saved when it differs from the file.
-    fn save_git_text(&mut self, key: &'static str, value: String, cx: &mut Context<Self>) {
-        if self.git_config.text(key) == value {
-            return;
-        }
-        let r = git_config::write(Scope::Global, key, &value);
-        self.after_git_write(r, cx);
-    }
-
-    /// Saves the git config's text fields that changed.
-    fn save_git_fields(&mut self, cx: &mut Context<Self>) {
-        let typed: Vec<(&'static str, String)> = self.git_fields.iter().map(|(k, st)| (*k, st.read(cx).value().trim().to_string())).collect();
-        for (key, value) in typed {
-            self.save_git_text(key, value, cx);
-        }
-    }
-
-    /// Reads the file again after a write, so the page shows what git has.
-    fn after_git_write(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
-        self.git_error = result.err();
-        match git_config::read(Scope::Global) {
-            Ok(c) => self.git_config = c,
-            Err(e) => self.git_error = Some(e),
-        }
-        cx.notify();
-    }
-
     /// The window around `body`: its title bar where it draws its own, Esc,
     /// and the open sheet on top.
     fn window_root(&self, title: &'static str, body: AnyElement, f: &Form, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The setup shows gh's sign-ins in its GitHub step, not as a sheet.
-        let sheet = self.token_sheet_view(f, p, cx).or_else(|| self.browser_sheet_view(p, cx)).or_else(|| self.key_sheet_view(p, cx)).or_else(|| if self.onboarding.is_none() { self.gh_sheet_view(p, cx) } else { None });
+        let sheet = self.token_sheet_view(f, p, cx).or_else(|| self.browser_sheet_view(p, cx)).or_else(|| self.key_sheet_view(p, cx)).or_else(|| self.exception_sheet_view(f, p, cx)).or_else(|| if self.onboarding.is_none() { self.gh_sheet_view(p, cx) } else { None });
         // Where the window draws its own frame (Linux, frame::decorations):
         // its own title bar, with its title and buttons.
         let title_bar = super::frame::plain_title_bar(title, f.window, p, window, cx);
@@ -1935,7 +1821,7 @@ impl SettingsView {
             // Esc closes an open sheet (SheetScaffold's Cancel).
             .on_action(cx.listener(|this, _: &SettingsCancel, _, cx| {
                 // In the setup, gh's sign-ins are part of a step: Esc leaves them.
-                if this.app_menu.take().is_some() || std::mem::take(&mut this.connect_menu) || this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || (this.onboarding.is_none() && this.gh_sheet.take().is_some()) {
+                if this.app_menu.take().is_some() || this.git.close_menu() || this.leave_exception() || std::mem::take(&mut this.connect_menu) || this.token_sheet.take().is_some() || this.browser_sheet.take().is_some() || this.key_sheet.take().is_some() || (this.onboarding.is_none() && this.gh_sheet.take().is_some()) {
                     cx.notify();
                 }
             }))

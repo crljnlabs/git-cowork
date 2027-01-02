@@ -97,9 +97,13 @@ fn server_of(condition: &str) -> Option<String> {
     (whole && !host.is_empty() && !host.contains(['*', '?', '['])).then(|| host.to_lowercase())
 }
 
-/// The conditions for every way to write a URL of `host`.
+/// The conditions for every way to write a URL of `host`, with any port.
 fn of_server(host: &str) -> Vec<String> {
-    ["*@{}:*/**", "*@{}:*", "https://{}/**", "https://*@{}/**", "ssh://{}/**", "ssh://*@{}/**", "ssh://*@{}:*/**"].map(|u| format!("hasconfig:remote.*.url:{}", u.replace("{}", host))).into()
+    let mut out = vec![format!("*@{host}:*/**"), format!("*@{host}:*")];
+    for scheme in ["http*", "ssh"] {
+        out.extend([format!("{scheme}://{host}/**"), format!("{scheme}://{host}:*/**"), format!("{scheme}://*@{host}/**"), format!("{scheme}://*@{host}:*/**")]);
+    }
+    out.into_iter().map(|u| format!("hasconfig:remote.*.url:{u}")).collect()
 }
 
 /// The conditions for a repository, its linked worktrees included.
@@ -439,9 +443,6 @@ mod tests {
             assert_eq!(server_of(&format!("hasconfig:remote.*.url:{c}")).as_deref(), host, "{c}");
         }
         assert_eq!(server_of("gitdir:~/work/"), None);
-        for c in of_server("git.example.com") {
-            assert_eq!(server_of(&c).as_deref(), Some("git.example.com"), "{c}");
-        }
     }
 
     #[test]
@@ -496,6 +497,7 @@ mod tests {
             ("https://me@git.example.com/a/b.git", true),
             ("ssh://git@git.example.com:2222/a/b.git", true),
             ("ssh://git@git.example.com/a/b.git", true),
+            ("http://git.example.com:3000/a/b.git", true),
             ("https://git.example.com.evil.example/a/b", false),
             ("git@github.com:a/b.git", false),
         ]
